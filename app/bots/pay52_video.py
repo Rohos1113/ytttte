@@ -669,10 +669,9 @@ async def poll_task(
                         video_url = first_item.strip()
                     elif isinstance(first_item, dict):
                         video_url = str(first_item.get("url") or first_item.get("video_url") or "").strip()
-                if video_url:
-                    return video_url
-                # Если статус completed, но url еще не записан, подождём 1 итерацию
-                await asyncio.sleep(2.0)
+                if not video_url:
+                    video_url = f"{pay52_base_url()}/videos/{task_id}/content"
+                return video_url
 
             if status in ("failed", "failure", "error", "fail"):
                 fail_reason = str(data.get("fail_reason") or data.get("error") or data.get("message") or "Video generation failed")
