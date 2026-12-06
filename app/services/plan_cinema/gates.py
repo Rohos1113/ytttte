@@ -464,6 +464,7 @@ def dialog_problems(
     registry_codes: Sequence[Any] | None = None,
     plan_text: Any = None,
     voiceover_text: Any = None,
+    max_replicas: int | None = SPEECH_MAX_REPLICAS,
 ) -> list[str]:
     """``R-DLG-FORM`` + ``R-DLG-SPEAKER`` + ``R-DLG-PLAN`` + ``R-DLG-VO``.
 
@@ -543,9 +544,10 @@ def dialog_problems(
         if len(replicas) != 1:
             problems.append(f"речь: монолог — ровно 1 реплика, пришло {len(replicas)}")
     else:
-        if not 2 <= len(replicas) <= SPEECH_MAX_REPLICAS:
+        if len(replicas) < 2 or (max_replicas is not None and len(replicas) > max_replicas):
+            limit = f"2–{max_replicas}" if max_replicas is not None else "минимум 2"
             problems.append(
-                f"речь: диалог — 2–{SPEECH_MAX_REPLICAS} реплик, пришло {len(replicas)}"
+                f"речь: диалог — {limit} реплик, пришло {len(replicas)}"
             )
         if len(set(speakers)) < 2:
             problems.append(

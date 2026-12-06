@@ -237,20 +237,34 @@ def _node_prompt_variant(project: Any, agent: str) -> str | None:
 
 
 def load_prompt(agent: str, project: Any | None = None) -> str:
-    """Промпт агента: сначала вариант ноды «Работа с GPT» (05_excel_gpt),
-    затем конвенция sd_<агент>.md там же, затем legacy scene_design/<агент>.md.
+    """Промпт агента: выбранный вариант ноды из библиотеки (БД → диск).
+
+    Только без выбора используются sd_<агент>.md и legacy scene_design.
+    Отсутствующий или пустой выбранный промпт — ошибка, не скрытый fallback.
     """
     text = ""
     excel_dir = _excel_gpt_prompts_dir()
     if project is not None:
         variant = _node_prompt_variant(project, agent)
         if variant:
-            from app.services.prompt_library import is_valid_prompt_name
+            from app.services.prompt_library import is_valid_prompt_name, read_prompt
+            from app.services.tenant import current_tenant, tenant_scope
 
-            if is_valid_prompt_name(variant):
-                p = excel_dir / f"{variant}.md"
-                if p.is_file():
-                    text = p.read_text(encoding="utf-8").strip()
+            clean = variant.removesuffix(".md")
+            if not is_valid_prompt_name(clean):
+                raise SceneDesignAgentError(f"scene_design: некорректный промпт {variant!r}")
+            tenant_id = getattr(project, "tenant_id", None)
+            try:
+                with tenant_scope(str(tenant_id) if tenant_id else current_tenant()):
+                    text = read_prompt("excel_gpt", clean, project=project).strip()
+            except FileNotFoundError as exc:
+                raise SceneDesignAgentError(
+                    f"scene_design: выбранный промпт {variant!r} агента {agent} не найден"
+                ) from exc
+            if not text:
+                raise SceneDesignAgentError(
+                    f"scene_design: выбранный промпт {variant!r} агента {agent} пуст"
+                )
     if not text:
         conv = excel_dir / f"sd_{agent}.md"
         if conv.is_file():

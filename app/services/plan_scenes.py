@@ -724,7 +724,7 @@ def check_plan_coverage(
     """Гейт R-PLAN-COVER: каждый пункт плана покрыт сценой, ссылки не убывают.
 
     Проверяется: покрытие всех ``P``, неубывающий порядок ссылок, отсутствие
-    ссылок на несуществующие пункты, число сцен 1..40. Сцена без ссылки на
+    ссылок на несуществующие пункты, непустой список сцен. Сцена без ссылки на
     пункт — ошибка, автопокрытия нет.
 
     Пара «врезка → возврат» (правило 13 ``plan_to_scenes.md``) сюда не входит:
@@ -745,8 +745,6 @@ def check_plan_coverage(
         errors.append("нет пунктов плана")
     if not scene_list:
         errors.append("в ответе нет ни одной сцены")
-    elif len(scene_list) > MAX_SCENES:
-        errors.append(f"сцен больше {MAX_SCENES}: {len(scene_list)}")
 
     prev = -1
     for pos, scene in enumerate(scene_list, 1):
@@ -809,12 +807,15 @@ def _point_codes(points: Sequence[tuple[str, str] | str]) -> list[str]:
 _POINT_CODE_RE = re.compile(r"^P[1-9]\d*$")
 
 
-def parse_plan_reply(raw: str) -> tuple[list[tuple[str, str]], list[dict]]:
+def parse_plan_reply(
+    raw: str, *, require_card: bool = False
+) -> tuple[list[tuple[str, str]], list[dict]]:
     """Разобрать ответ ноды «Сцены по плану»: пункты (её разбивка) и сцены.
 
     Контракт ответа: ``{"пункты": [{"код": "P1", "текст": "…"}, …],
     "сцены": [...]}``. Пункты — это разбивка сценария, которую делает сама
-    нода: коды P1…Pn подряд, текст пункта — дословный кусок входного текста.
+    нода: коды P1…Pn подряд, текст пункта — краткий смысл значимого действия.
+    ``require_card`` проверяет полную карточку до нормализации отсутствующих полей.
     Терпимо к markdown-обёртке и тексту вокруг JSON.
     """
 
@@ -850,6 +851,28 @@ def parse_plan_reply(raw: str) -> tuple[list[tuple[str, str]], list[dict]]:
         raise PlanScenesError("в ответе модели нет ключа «сцены»")
     if not isinstance(scenes_raw, list):
         raise PlanScenesError("«сцены» должен быть списком")
+    if require_card:
+        required = (
+            "номер", "id_плана", "место", "персонажи", "предметы", "событие",
+            "примечание", "сцена", "сцена_вставка", "возврат_к_сцене",
+            "продолжение_фона", "кадров_макс",
+        )
+        for pos, item in enumerate(scenes_raw, 1):
+            if not isinstance(item, dict):
+                raise PlanScenesError(f"сцена {pos}: элемент — не объект")
+            missing = [key for key in required if key not in item]
+            if missing:
+                raise PlanScenesError(f"сцена {pos}: отсутствуют поля {', '.join(missing)}")
+            for key in ("место", "событие", "сцена"):
+                if not isinstance(item[key], str) or not item[key].strip():
+                    raise PlanScenesError(f"сцена {pos}: {key} — обязательная непустая строка")
+            if not isinstance(item["примечание"], str):
+                raise PlanScenesError(f"сцена {pos}: примечание должно быть строкой")
+            for key in ("персонажи", "предметы"):
+                if not isinstance(item[key], list) or any(
+                    not isinstance(value, str) or not value.strip() for value in item[key]
+                ):
+                    raise PlanScenesError(f"сцена {pos}: {key} должен быть массивом имён")
     scenes = [_normalize_scene(item, pos) for pos, item in enumerate(scenes_raw, 1)]
     return points, scenes
 

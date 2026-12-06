@@ -192,11 +192,11 @@ def test_coverage_unknown_point():
     assert verdict["unknown"] == ["P7"]
 
 
-def test_coverage_too_many_scenes():
+def test_coverage_more_than_old_scene_limit_allowed():
     scenes = [_scene(i, ["P1"]) for i in range(1, MAX_SCENES + 2)]
     verdict = check_plan_coverage(_points(1), scenes)
-    assert verdict["passed"] is False
-    assert any(str(MAX_SCENES) in err for err in verdict["errors"])
+    assert verdict["passed"] is True
+    assert verdict["errors"] == []
 
 
 def test_coverage_exactly_max_scenes_ok():

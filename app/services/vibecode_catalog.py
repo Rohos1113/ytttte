@@ -17,7 +17,7 @@ PRICE_MARKUP_STABLE = PRICE_MARKUP
 
 _SNAPSHOT_PATH = Path(__file__).resolve().parent / "vibecode_models_snapshot.json"
 
-IMAGE_NODE_TYPES = frozenset({"images", "hero", "items", "hitl_images"})
+IMAGE_NODE_TYPES = frozenset({"images", "hero", "items", "locations", "backgrounds", "hitl_images"})
 VIDEO_NODE_TYPES = frozenset({"videos", "hitl_videos"})
 DEFAULT_TEXT_MODEL_ID = "gpt-6.1-sol"
 DEFAULT_IMAGE_MODEL_ID = "nano-banana-2"

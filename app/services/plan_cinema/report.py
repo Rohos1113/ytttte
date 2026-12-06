@@ -122,9 +122,23 @@ def _shots_table(kadry: list[Any]) -> str:
             continue
         prompt = _text(shot.get("промт_картинки") or shot.get("промт"))
         voice = ""
-        if _text(shot.get("реплика")):
+        if isinstance(shot.get("реплики"), list):
+            dialogue = []
+            for replica in shot["реплики"]:
+                if not isinstance(replica, dict):
+                    continue
+                recipient = (
+                    f" → {_esc(replica['адресат'])}" if replica.get("адресат") is not None else ""
+                )
+                dialogue.append(
+                    '<div style="white-space:pre-wrap">'
+                    f"{_esc(replica.get('кто'))}{recipient}: «{_esc(replica.get('текст'))}»</div>"
+                )
+            voice = "".join(dialogue)
+        elif _text(shot.get("реплика")):
             voice = (
-                f"{_esc(_text(shot.get('говорит')))}: «{_esc(_text(shot.get('реплика')))}»"
+                '<div style="white-space:pre-wrap">'
+                f"{_esc(shot.get('говорит'))}: «{_esc(shot.get('реплика'))}»</div>"
             )
         rows.append(
             "<tr>"

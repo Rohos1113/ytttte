@@ -42,16 +42,23 @@ from app.services.prompt_library import (
     DEFAULT_NAME,
     PROMPT_SOURCE_LABELS,
     STEP_FOLDERS,
+    delete_group_prompt,
     delete_prompt,
     get_prompt_saved_at,
+    group_prompt_file,
+    group_prompt_modified,
+    group_prompt_names,
+    group_step_id,
     is_excel_gpt_prompt_step,
     is_valid_prompt_name,
     list_prompts,
     prompt_path,
     prompts_writable,
+    read_group_prompt_text,
     read_prompt,
     resolve_excel_gpt_prompt_path,
     resolve_project_prompt_with_source,
+    write_group_prompt_text,
 )
 from app.web.deps import get_session
 
@@ -88,6 +95,9 @@ class PromptResolveInfo(BaseModel):
     source: str
     source_label: str
     modified: float | None
+    #: Где лежит файл варианта: ``library`` (05_excel_gpt) или ``group``
+    #: (templates/node_groups/<group_id>). Панель ноды открывает нужную папку.
+    folder: str | None = None
 
 
 class PromptFileSavePayload(BaseModel):
@@ -170,6 +180,80 @@ def _info(step_code: str, name: str, body: str) -> PromptFileContent:
         content=body,
         size=len(body.encode("utf-8")),
         modified=_prompt_modified(step_code, name, p),
+    )
+
+
+def _group_info(group_id: str, name: str) -> PromptFileInfo:
+    return PromptFileInfo(
+        name=name,
+        filename=f"{name}.md",
+        size=len(read_group_prompt_text(group_id, name).encode("utf-8")),
+        modified=group_prompt_modified(group_id, name),
+        is_default=False,
+        is_shared=True,
+    )
+
+
+def _group_list(group_id: str) -> list[PromptFileInfo]:
+    return [_group_info(group_id, name) for name in group_prompt_names(group_id)]
+
+
+async def _resolve_group_prompt_for_node(
+    group_id: str,
+    project_id: int | None,
+    node_key: str | None,
+    slot_id: str | None,
+    session: AsyncSession,
+) -> PromptResolveInfo:
+    """Промт ноды группы узлов: слот ноды → шаблон группы (как в прогоне).
+
+    Панель ноды спрашивает этот резолвер, чтобы показать настоящий активный
+    промт, а не `default` из библиотеки Excel: у нод ``plan_cinema`` мастер
+    живёт в ``templates/node_groups/plan_cinema/``.
+    """
+    from app.models import Project
+    from app.services.plan_cinema.nodes import (
+        CODE_ONLY_KINDS,
+        is_plan_cinema_node,
+        plan_cinema_node_spec,
+    )
+    from app.services.plan_cinema.prompt_resolution import (
+        GROUP_PROMPT_SOURCE_LABELS,
+        resolve_group_prompt_name,
+    )
+
+    if group_id != "plan_cinema":
+        raise HTTPException(
+            status_code=404, detail=f"у группы {group_id!r} нет резолвера промтов нод"
+        )
+    if not node_key or not is_plan_cinema_node(node_key):
+        raise HTTPException(status_code=400, detail="node_key ноды группы plan_cinema обязателен")
+    spec = plan_cinema_node_spec(node_key)
+    if spec is None:
+        raise HTTPException(status_code=404, detail=f"нода {node_key!r} не из группы")
+    if spec.kind in CODE_ONLY_KINDS:
+        return PromptResolveInfo(
+            name="",
+            source="code",
+            source_label=GROUP_PROMPT_SOURCE_LABELS["code"],
+            modified=None,
+        )
+    if project_id is None:
+        raise HTTPException(
+            status_code=400, detail="project_id обязателен: промт ноды группы зависит от ролика"
+        )
+    project = await session.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="project not found")
+    name, source, folder = resolve_group_prompt_name(
+        project, node_key, spec, slot_id=slot_id or "main"
+    )
+    return PromptResolveInfo(
+        name=name,
+        source=source,
+        source_label=GROUP_PROMPT_SOURCE_LABELS.get(source, source),
+        modified=group_prompt_modified(group_id, name) if folder == "group" else None,
+        folder=folder or None,
     )
 
 
@@ -292,6 +376,12 @@ async def resolve_prompt_for_project(
 ) -> PromptResolveInfo:
     from app.models import Project
 
+    group_id = group_step_id(step_code)
+    if group_id:
+        return await _resolve_group_prompt_for_node(
+            group_id, project_id, node_key, slot_id, session
+        )
+
     _ensure_step(step_code)
 
     # Без проекта — общий уровень: «какой вариант возьмёт шаг, если проектных
@@ -333,6 +423,9 @@ async def resolve_prompt_for_project(
 @router.get("/{step_code}", response_model=list[PromptFileInfo])
 async def list_prompt_files(step_code: str) -> list[PromptFileInfo]:
     """Варианты промта шага: из базы и с диска, одним списком."""
+    group_id = group_step_id(step_code)
+    if group_id:
+        return _group_list(group_id)
     _ensure_step(step_code)
     try:
         bootstrap_saved_at_from_history(step_code)
@@ -382,6 +475,20 @@ async def list_prompt_files(step_code: str) -> list[PromptFileInfo]:
 @router.get("/{step_code}/{name}/content", response_model=PromptFileContent)
 async def get_prompt_file(step_code: str, name: str) -> PromptFileContent:
     clean_name = name[:-3] if name.lower().endswith(".md") else name
+    group_id = group_step_id(step_code)
+    if group_id:
+        _ensure_name(clean_name)
+        try:
+            body = read_group_prompt_text(group_id, clean_name)
+        except FileNotFoundError as e:
+            raise HTTPException(status_code=404, detail="prompt not found") from e
+        return PromptFileContent(
+            name=clean_name,
+            filename=f"{clean_name}.md",
+            content=body,
+            size=len(body.encode("utf-8")),
+            modified=group_prompt_modified(group_id, clean_name),
+        )
     _ensure_step(step_code)
     _ensure_name(clean_name)
     return _info(step_code, clean_name, _content_of(step_code, clean_name))
@@ -389,6 +496,17 @@ async def get_prompt_file(step_code: str, name: str) -> PromptFileContent:
 
 @router.get("/{step_code}/{name}/download")
 async def download_prompt_file(step_code: str, name: str):
+    group_id = group_step_id(step_code)
+    if group_id:
+        _ensure_name(name)
+        path = group_prompt_file(group_id, name)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="prompt file not found")
+        return FileResponse(
+            path=str(path),
+            filename=f"{name}.md",
+            media_type="text/markdown; charset=utf-8",
+        )
     _ensure_step(step_code)
     _ensure_name(name)
     p = _disk_prompt_path(step_code, name)
@@ -419,6 +537,17 @@ async def save_prompt_file(
     session: AsyncSession = Depends(get_session),
 ) -> PromptFileContent:
     clean_name = name[:-3] if name.lower().endswith(".md") else name
+    group_id = group_step_id(step_code)
+    if group_id:
+        _ensure_name(clean_name)
+        write_group_prompt_text(group_id, clean_name, payload.content)
+        return PromptFileContent(
+            name=clean_name,
+            filename=f"{clean_name}.md",
+            content=payload.content,
+            size=len(payload.content.encode("utf-8")),
+            modified=group_prompt_modified(group_id, clean_name),
+        )
     _ensure_step(step_code)
     _ensure_name(clean_name)
     return await _apply_save(
@@ -438,6 +567,12 @@ async def delete_prompt_file(
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, bool]:
     clean_name = name[:-3] if name.lower().endswith(".md") else name
+    group_id = group_step_id(step_code)
+    if group_id:
+        _ensure_name(clean_name)
+        if not delete_group_prompt(group_id, clean_name):
+            raise HTTPException(status_code=404, detail="prompt file not found")
+        return {"removed": True}
     _ensure_step(step_code)
     _ensure_name(clean_name)
     if clean_name == DEFAULT_NAME:
@@ -473,6 +608,9 @@ async def delete_prompt_file(
 async def list_prompt_file_history(
     step_code: str, name: str, session: AsyncSession = Depends(get_session)
 ) -> list[PromptVersionInfo]:
+    if group_step_id(step_code):
+        # У промтов группы нет истории версий: SSoT — файл в репозитории и git.
+        return []
     _ensure_step(step_code)
     _ensure_name(name)
     return [PromptVersionInfo(**row) for row in await _versions(session, step_code, name)]
@@ -577,6 +715,23 @@ async def rename_prompt_file_route(
     payload: PromptRenamePayload,
     session: AsyncSession = Depends(get_session),
 ) -> PromptFileInfo:
+    group_id = group_step_id(step_code)
+    if group_id:
+        _ensure_name(name)
+        new_name = payload.new_name.strip()
+        if new_name.lower().endswith(".md"):
+            new_name = new_name[:-3]
+        if not new_name:
+            raise HTTPException(status_code=400, detail="new_name required")
+        _ensure_name(new_name)
+        src = group_prompt_file(group_id, name)
+        if not src.is_file():
+            raise HTTPException(status_code=404, detail="prompt file not found")
+        dst = group_prompt_file(group_id, new_name)
+        if dst.exists():
+            raise HTTPException(status_code=409, detail=f"промт с именем {new_name!r} уже существует")
+        src.rename(dst)
+        return _group_info(group_id, new_name)
     _ensure_step(step_code)
     _ensure_name(name)
     new_name = payload.new_name.strip()
@@ -679,9 +834,23 @@ async def upload_prompt_file(
     session: AsyncSession = Depends(get_session),
 ) -> PromptFileInfo:
     """Загрузить .md как новый вариант промта. Это обычное сохранение."""
-    _ensure_step(step_code)
+    group_id = group_step_id(step_code)
     if not file.filename:
         raise HTTPException(status_code=400, detail="filename required")
+    if group_id:
+        raw_name = (name or file.filename).strip()
+        if raw_name.lower().endswith(".md"):
+            raw_name = raw_name[:-3]
+        if not raw_name:
+            raise HTTPException(status_code=400, detail="empty prompt name")
+        _ensure_name(raw_name)
+        try:
+            text = (await file.read()).decode("utf-8")
+        except UnicodeDecodeError as e:
+            raise HTTPException(status_code=400, detail="file must be utf-8 text") from e
+        write_group_prompt_text(group_id, raw_name, text)
+        return _group_info(group_id, raw_name)
+    _ensure_step(step_code)
     raw_name = name or file.filename
     if raw_name.lower().endswith(".md"):
         raw_name = raw_name[:-3]

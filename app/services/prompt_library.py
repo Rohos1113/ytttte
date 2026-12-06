@@ -176,6 +176,86 @@ def node_group_prompts_dir(group_id: str) -> Path:
     return find_project_root() / "templates" / "node_groups" / group_id
 
 
+#: Шаг-«папка группы» для панели промтов ноды: ``group:plan_cinema``.
+#: Промты группы узлов лежат не в ``prompts/<шаг>/``, а в
+#: ``templates/node_groups/<group_id>/``, и панель ноды должна смотреть туда.
+GROUP_STEP_PREFIX = "group:"
+
+_GROUP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+def group_step_id(step_code: str | None) -> str | None:
+    """``group:<group_id>`` → group_id, иначе None (обычный шаг библиотеки)."""
+    raw = str(step_code or "").strip()
+    if not raw.startswith(GROUP_STEP_PREFIX):
+        return None
+    group_id = raw[len(GROUP_STEP_PREFIX) :].strip()
+    if not _GROUP_ID_RE.fullmatch(group_id):
+        return None
+    if not node_group_prompts_dir(group_id).is_dir():
+        return None
+    return group_id
+
+
+def group_prompt_file(group_id: str, name: str) -> Path:
+    """Путь к промту группы: ``templates/node_groups/<group_id>/<name>.md``.
+
+    Имя санитизируется тем же правилом, что и имя любого промта, — выйти за
+    папку группы нельзя.
+    """
+    if not _GROUP_ID_RE.fullmatch(str(group_id or "")):
+        raise ValueError(f"некорректный id группы промтов: {group_id!r}")
+    raw = str(name or "").strip()
+    if raw.lower().endswith(".md"):
+        raw = raw[:-3].rstrip()
+    # Строго, без «умной» санитизации: иначе запись уйдёт не в тот файл, что
+    # просили (``../evil`` превратилось бы в ``evil``), и панель молча соврёт.
+    if not raw or not is_valid_prompt_name(raw):
+        raise ValueError(f"некорректное имя промта группы: {name!r}")
+    return node_group_prompts_dir(group_id) / f"{raw}.md"
+
+
+def group_prompt_names(group_id: str) -> list[str]:
+    """Варианты промтов группы: ``*.md`` в её папке, без README и бэкапов."""
+    folder = node_group_prompts_dir(group_id)
+    if not folder.is_dir():
+        return []
+    names: list[str] = []
+    for path in sorted(folder.glob("*.md")):
+        if not path.is_file() or path.name.lower() == "readme.md":
+            continue
+        if ".bak" in path.name.lower():
+            continue
+        names.append(path.stem)
+    return names
+
+
+def read_group_prompt_text(group_id: str, name: str) -> str:
+    return group_prompt_file(group_id, name).read_text(encoding="utf-8")
+
+
+def write_group_prompt_text(group_id: str, name: str, text: str) -> Path:
+    path = group_prompt_file(group_id, name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def delete_group_prompt(group_id: str, name: str) -> bool:
+    path = group_prompt_file(group_id, name)
+    if not path.is_file():
+        return False
+    path.unlink()
+    return True
+
+
+def group_prompt_modified(group_id: str, name: str) -> float | None:
+    try:
+        return group_prompt_file(group_id, name).stat().st_mtime
+    except (OSError, ValueError):
+        return None
+
+
 def _script_frames_qc_style_path(name: str | None) -> Path | None:
     """Стиль ноды «Стиль» (fw_style): templates/node_groups/script_frames_qc/styles/style_*.md."""
     from app.services.frame_style import style_path

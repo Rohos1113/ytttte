@@ -12,6 +12,15 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import json
+import math
+import re
+import time
+import uuid
+from datetime import UTC, datetime
+from fractions import Fraction
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -21,10 +30,17 @@ from loguru import logger
 from app.bots.outsee import GenerationResult
 from app.settings import settings
 
+
+class ResponseContractMismatchError(RuntimeError):
+    """The provider ignored an explicit model/quality/size selection."""
+
+    abort_location_run = True
+
+
 _GENERATE_PATH = "/images/generations"
 _EDIT_PATH = "/images/edits"
 
-# gpt-image-2 принимает только эти три размера.
+# Legacy non-GPT adapter sizes; GPT Image uses explicit WIDTHxHEIGHT below.
 _SIZES = ("1024x1024", "1536x1024", "1024x1536")
 
 #: Seedream на 52pay: свой ключ (``PAY52_SEEDREAM_KEY``), тот же
@@ -78,33 +94,27 @@ def soften_prompt_for_moderation(text: str) -> str:
     return _SAFE_PREFIX + out
 
 
-
 def _slug(model_slug: str | None) -> str:
     return (model_slug or "").strip().lower().replace("_", "-")
 
 
-#: Каталожный slug → id модели шлюза для семейства GPT Image 2.
-#: Владелец 2026-11-21: картинки должны генерироваться моделью ``gpt-image-2-4k``
-#: на том же ключе и том же API. Проверено ``GET /v1/models`` (21.11.2026):
-#: шлюз отдаёт ``gpt-image-2``, ``gpt-image-2-4k``, ``gpt-image-2.5``,
-#: ``gpt-image-2.5-flare``, ``gpt-image-2-5``.
+#: Legacy VIP is a catalog alias; ordinary model IDs are sent unchanged.
 _GPT_IMAGE_API_MODELS: dict[str, str] = {
-    "gpt-image-2": "gpt-image-2-4k",
-    "gpt-image-2-vip": "gpt-image-2-4k",
+    "gpt-image-2-vip": "gpt-image-2",
 }
 
 
 def api_model_for(model_slug: str | None) -> str:
     """Slug каталога → id модели шлюза.
 
-    Seedream у 52pay зовётся ``doubao-*``, а GPT Image 2 уходит как
-    ``gpt-image-2-4k`` (картинки в 4K). Остальные slug идут как есть.
+    Seedream у 52pay зовётся ``doubao-*``. GPT Image model IDs are sent
+    unchanged, except the legacy VIP alias. Resolution never selects a model.
     """
     slug = _slug(model_slug)
     return (
         _SEEDREAM_API_MODELS.get(slug)
         or _GPT_IMAGE_API_MODELS.get(slug)
-        or (model_slug or "gpt-image-2-4k").strip()
+        or (model_slug or "gpt-image-2").strip()
     )
 
 
@@ -143,31 +153,100 @@ def _headers(*, model_slug: str | None = None, multipart: bool = False) -> dict[
 
 
 def native_aspect(aspect_ratio: str | None) -> str:
-    """Ближайший аспект, который gpt-image-2 реально умеет.
-
-    16:9/9:16 у модели нет — только 1:1, 3:2 и 2:3. Настройка обязана это
-    учитывать: приёмка кадра сверяет пропорцию PNG с выбранным аспектом, и
-    «16:9» на выходе 3:2 не пройдёт (aspect_mismatch). Поэтому аспект
-    приводим к нативному на входе, а не режем картинку после генерации.
-    """
-    ratio = _ratio(aspect_ratio)
-    if ratio is None:
-        return "3:2"
-    options = (("1:1", 1.0), ("3:2", 1.5), ("2:3", 1 / 1.5))
-    best = min(options, key=lambda item: abs(item[1] - ratio))
-    return best[0]
+    """Preserve the selected aspect; unsupported dimensions fail before a request."""
+    value = str(aspect_ratio or "3:2").strip().replace("_", ":").replace("x", ":").replace("х", ":")
+    if _ratio(value) is None:
+        raise ValueError(f"pay52: некорректное соотношение сторон {value!r}")
+    return value
 
 
-def size_for_aspect(aspect_ratio: str | None, *, default: str = "1536x1024") -> str:
-    """Нативный аспект → размер из списка gpt-image-2."""
-    ar = native_aspect(aspect_ratio)
-    if ar == "1:1":
-        return "1024x1024"
-    if ar == "2:3":
-        return "1024x1536"
-    if ar == "3:2":
-        return "1536x1024"
-    return default
+def _validate_size(size: str) -> tuple[int, int]:
+    match = re.fullmatch(r"(\d+)x(\d+)", size)
+    if not match:
+        raise ValueError("pay52: размер должен быть задан как WIDTHxHEIGHT")
+    width, height = map(int, match.groups())
+    if (
+        min(width, height) < 256
+        or max(width, height) > 3840
+        or width % 16
+        or height % 16
+        or width * height > 3840 * 2160
+        or not 1 / 3 <= width / height <= 3
+    ):
+        raise ValueError(f"pay52: неподдерживаемый размер {size}; параметры не подменены")
+    return width, height
+
+
+def size_for_aspect(
+    aspect_ratio: str | None,
+    *,
+    resolution: str | None = None,
+    default: str = "1536x1024",
+    validate: bool = True,
+) -> str:
+    """Exact ratio at a 1K/2K pixel budget; 2K 16:9 is 2560x1440."""
+    del default  # Invalid selections must not silently fall back to another shape.
+    aspect = native_aspect(aspect_ratio) if validate else str(aspect_ratio or "3:2").replace("_", ":")
+    left, right = aspect.split(":", 1)
+    ratio = Fraction(left) / Fraction(right)
+    if validate and not Fraction(1, 3) <= ratio <= 3:
+        raise ValueError(f"pay52: неподдерживаемое соотношение {aspect}")
+    if resolution is None:
+        legacy = {Fraction(1): "1024x1024", Fraction(3, 2): "1536x1024", Fraction(2, 3): "1024x1536"}
+        if ratio in legacy:
+            return legacy[ratio]
+    level = str(resolution or "1K").strip().upper()
+    if validate and level not in {"1K", "2K"}:
+        raise ValueError(f"pay52: неподдерживаемое разрешение {level!r}; параметры не подменены")
+    pixels = (1024 if level == "1K" else 2048) ** 2
+    unit = max(1, math.isqrt(pixels // (256 * ratio.numerator * ratio.denominator)))
+    width, height = 16 * unit * ratio.numerator, 16 * unit * ratio.denominator
+    size = f"{width}x{height}"
+    if validate:
+        _validate_size(size)
+    return size
+
+
+def _save_rejected_response(out_path: Path, raw: bytes, metadata: dict[str, Any]) -> Path:
+    """Retain every paid response; two separate calls never clobber one another."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    rejected = out_path.with_name(out_path.name + ".rejected")
+    while True:
+        manifest = rejected.with_name(rejected.name + ".json")
+        if manifest.exists():
+            rejected = out_path.with_name(out_path.name + f".{uuid.uuid4().hex}.rejected")
+            continue
+        try:
+            with rejected.open("xb") as handle:
+                handle.write(raw)
+        except FileExistsError:
+            rejected = out_path.with_name(out_path.name + f".{uuid.uuid4().hex}.rejected")
+            continue
+        break
+    record = {
+        "version": 1,
+        "provider": "pay52",
+        "created_at": datetime.now(UTC).isoformat(),
+        "raw_sha256": hashlib.sha256(raw).hexdigest(),
+        "raw_bytes": len(raw),
+        "raw_path": str(rejected),
+        **metadata,
+    }
+    with manifest.open("x", encoding="utf-8") as handle:
+        json.dump(record, handle, ensure_ascii=False, indent=2)
+    return rejected
+
+
+def _reference_provenance(refs: list[Path]) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for path in refs:
+        row: dict[str, Any] = {"path": str(path)}
+        try:
+            row["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError as exc:
+            row.update(sha256=None, error=type(exc).__name__)
+        records.append(row)
+    return records
 
 
 async def generate_image(
@@ -177,11 +256,14 @@ async def generate_image(
     model_slug: str = "gpt-image-2",
     aspect_ratio: str = "16:9",
     size: str | None = None,
+    resolution: str | None = None,
     quality: str | None = None,
     reference_images: list[Path] | None = None,
     timeout: float = 600.0,
     project_id: int | None = None,
     gen_id: str | None = None,
+    moderation_retry: bool = True,
+    validate_response: bool = True,
     **_unused: Any,
 ) -> GenerationResult:
     """Одна картинка: generations (или edits с референсом) → b64/url → файл.
@@ -189,18 +271,58 @@ async def generate_image(
     Референс нужен вариантам персонажа (c09/c11 — «тот же человек в другой
     одежде»): шлюз без картинки отвечает 400 «请重新上传角色参考图».
     """
-    payload_size = size if size in _SIZES else size_for_aspect(aspect_ratio)
+    is_gpt = _slug(model_slug).startswith("gpt-image-")
+    if not validate_response:
+        quality = normalize_quality(quality)
+        payload_size = size or size_for_aspect(aspect_ratio, resolution=resolution, validate=False)
+    elif is_gpt:
+        quality = normalize_quality(quality)
+        if quality is not None and quality not in {"low", "medium", "high", "auto"}:
+            raise ValueError(f"pay52: неподдерживаемое качество {quality!r}; параметры не подменены")
+        expected_size = (
+            size_for_aspect(aspect_ratio, resolution=resolution) if resolution is not None else None
+        )
+        if size is not None and expected_size is not None and size != expected_size:
+            raise ValueError("pay52: выбранные размер и разрешение не совпадают; параметры не подменены")
+        payload_size = size or expected_size or size_for_aspect(aspect_ratio)
+        width, height = _validate_size(payload_size)
+        ratio = _ratio(aspect_ratio)
+        if ratio is None or not math.isclose(width / height, ratio, rel_tol=1e-9):
+            raise ValueError("pay52: выбранные размер и аспект не совпадают")
+    else:
+        if size and size not in _SIZES:
+            raise ValueError(f"pay52: неподдерживаемый размер {size}; параметры не подменены")
+        payload_size = size or {"1:1": "1024x1024", "3:2": "1536x1024", "2:3": "1024x1536"}.get(
+            native_aspect(aspect_ratio), ""
+        )
+        if not payload_size:
+            raise ValueError("pay52: этот адаптер модели не поддерживает выбранный аспект")
     refs = [Path(p) for p in (reference_images or []) if p is not None]
-    refs = [p for p in refs if p.is_file()]
+    if validate_response and any(not p.is_file() for p in refs):
+        raise ValueError("pay52: переданный референс отсутствует; запрос без него запрещён")
+    reference_provenance = _reference_provenance(refs)
+    started = time.monotonic()
+    logger.info(
+        "pay52 images: request route={} model={} size={} resolution={} refs={} → {} project={}",
+        _EDIT_PATH if refs else _GENERATE_PATH,
+        api_model_for(model_slug),
+        payload_size,
+        resolution,
+        len(refs),
+        out_path.name,
+        project_id,
+    )
+    submitted_prompt = prompt
     raw, raw_url = await _post_once(
-        prompt=prompt,
+        prompt=submitted_prompt,
         payload_size=payload_size,
         model_slug=model_slug,
         quality=quality,
         refs=refs,
         timeout=timeout,
+        **({"validate_response": False} if not validate_response else {}),
     )
-    if len(raw) < 32:
+    if len(raw) < 32 and moderation_retry:
         # шлюз ответил 400 по модерации — один повтор со смягчённым текстом
         soft = soften_prompt_for_moderation(prompt)
         if soft.strip() != prompt.strip():
@@ -208,16 +330,67 @@ async def generate_image(
                 "pay52 images: модерация отбила промт {} — повтор со смягчённым",
                 out_path.name,
             )
+            submitted_prompt = soft
             raw, raw_url = await _post_once(
-                prompt=soft,
+                prompt=submitted_prompt,
                 payload_size=payload_size,
                 model_slug=model_slug,
                 quality=quality,
                 refs=refs,
                 timeout=timeout,
             )
+    logger.info(
+        "pay52 images: response model={} requested={} bytes={} elapsed={:.1f}s → {}",
+        api_model_for(model_slug),
+        payload_size,
+        len(raw),
+        time.monotonic() - started,
+        out_path.name,
+    )
     if len(raw) < 32:
-        raise RuntimeError("pay52 images: пустая картинка в ответе")
+        # Шлюз отбил промт по модерации (违规内容), и смягчение не помогло.
+        # Отдаём это наверх отдельным типом: вызывающий умеет переписать промт
+        # через GPT и повторить, а не хоронить проверку как «пустую картинку».
+        from app.bots.outsee import OutseeContentRejectedError
+
+        raise OutseeContentRejectedError(
+            "pay52 images: модерация отклонила промт (违规内容) — нужен переписанный текст"
+        )
+    if is_gpt and validate_response:
+        from PIL import Image
+
+        with Image.open(BytesIO(raw)) as image:
+            image.load()
+            expected = _validate_size(payload_size)
+            if image.size != expected:
+                # A paid provider response must not disappear on validation.
+                # Keep it separate from the accepted target; never crop or
+                # stretch it, and never submit another POST automatically.
+                rejected = _save_rejected_response(
+                    out_path,
+                    raw,
+                    {
+                        "reason": "response_size_mismatch",
+                        "expected": list(expected),
+                        "actual": [image.width, image.height],
+                        "requested_size": payload_size,
+                        "requested_model": model_slug,
+                        "api_model": api_model_for(model_slug),
+                        "resolution": resolution,
+                        "quality": normalize_quality(quality),
+                        "aspect_ratio": aspect_ratio,
+                        "prompt": submitted_prompt,
+                        "original_prompt": prompt,
+                        "references": reference_provenance,
+                        "project_id": project_id,
+                        "gen_id": gen_id,
+                        "elapsed_seconds": time.monotonic() - started,
+                    },
+                )
+                raise ResponseContractMismatchError(
+                    f"pay52: запрошен {payload_size}, получен {image.width}x{image.height}; "
+                    f"изображение не принято, без обрезки и растяжения; исходный ответ сохранён: {rejected.name}"
+                )
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(raw)
     logger.info(
@@ -287,6 +460,18 @@ def fit_aspect(raw: bytes, aspect_ratio: str | None, *, tolerance: float = 0.02)
         return raw
 
 
+def normalize_quality(quality: str | None) -> str | None:
+    """Translate UI labels without narrowing provider-specific quality values."""
+    if quality is None:
+        return None
+    value = quality.strip()
+    return {
+        "низкое": "low",
+        "среднее": "medium",
+        "высокое": "high",
+    }.get(value.casefold(), value)
+
+
 async def _post_once(
     *,
     prompt: str,
@@ -295,14 +480,14 @@ async def _post_once(
     quality: str | None,
     refs: list[Path],
     timeout: float,
+    validate_response: bool = True,
 ) -> tuple[bytes, str]:
     """Один запрос в шлюз. Пустые байты — отказ по модерации (повторят выше)."""
     model = api_model_for(model_slug)
+    quality = normalize_quality(quality)
     async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
         if refs:
-            files = [
-                ("image[]", (p.name or "ref.png", p.read_bytes(), "image/png")) for p in refs
-            ]
+            files = [("image[]", (p.name or "ref.png", p.read_bytes(), "image/png")) for p in refs]
             data: dict[str, Any] = {
                 "model": model,
                 "prompt": prompt,
@@ -341,6 +526,13 @@ async def _post_once(
         payload = r.json()
     except Exception:  # noqa: BLE001
         raise RuntimeError("pay52 images: не-JSON ответ шлюза") from None
+    if validate_response and isinstance(payload, dict) and model.startswith("gpt-image-"):
+        if payload.get("model") and payload["model"] != model:
+            raise RuntimeError(f"pay52: запрошена модель {model}, получена {payload['model']}")
+    if validate_response and isinstance(payload, dict) and quality and quality != "auto":
+        actual_quality = payload.get("quality")
+        if actual_quality and actual_quality != quality:
+            raise RuntimeError(f"pay52: запрошено качество {quality}, получено {actual_quality}")
     items = payload.get("data") if isinstance(payload, dict) else None
     first = items[0] if isinstance(items, list) and items else {}
     first = first if isinstance(first, dict) else {}

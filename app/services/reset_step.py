@@ -67,6 +67,8 @@ def _backup_artifact_file_before_wipe(project: Project, path: Path) -> Path | No
         sub = "scenes"
     elif "videos" in path.parts:
         sub = "videos"
+    elif "backgrounds" in path.parts:
+        sub = "backgrounds"
     else:
         sub = "refs"
     dest_dir = project.data_dir / "old" / sub
@@ -715,11 +717,52 @@ def _backup_backgrounds_before_wipe(project: Project, backgrounds_dir: Path) -> 
     return copied
 
 
+async def _wipe_background_artifacts(
+    session: AsyncSession, project: Project,
+) -> tuple[dict[str, int], set[Path]]:
+    from app.services.frame_audio import is_protected_voice_or_music_file
+    from app.services.plan_cinema.artifact_ownership import is_location_reference
+
+    artifacts = (await session.execute(select(Artifact).where(
+        Artifact.project_id == project.id, Artifact.kind == ArtifactKind.background_reference,
+    ))).scalars().all()
+    protected: set[Path] = set()
+    removed = files = 0
+    for artifact in artifacts:
+        if is_location_reference(artifact, project):
+            meta = artifact.meta if isinstance(artifact.meta, dict) else {}
+            for raw in (artifact.path, meta.get("manifest"), meta.get("path")):
+                if raw:
+                    protected.add(Path(raw).resolve())
+            continue
+        if artifact.path:
+            path = Path(artifact.path)
+            if path.is_file() and not is_protected_voice_or_music_file(path):
+                # Unlike the direct backgrounds/* backup, this also covers
+                # artifacts in nested render directories before unlinking.
+                _backup_artifact_file_before_wipe(project, path)
+                try:
+                    path.unlink()
+                    files += 1
+                except OSError as exc:
+                    logger.warning("[#{}] reset_step.bg: не смог удалить {}: {}", project.id, path, exc)
+        await session.delete(artifact)
+        removed += 1
+    published = (project.meta or {}).get("published_location_references") or {}
+    for entry in published.values():
+        if isinstance(entry, dict):
+            for key in ("path", "manifest"):
+                if entry.get(key):
+                    protected.add(Path(entry[key]).resolve())
+    return {"artifacts": removed, "files": files}, protected
+
+
 async def wipe_background_outputs(
     session: AsyncSession,
     project: Project,
     *,
     set_force_redraw: bool = True,
+    prune_cards: bool = False,
 ) -> dict[str, Any]:
     """Сброс выходов шага «Фоны» (``bg``): PNG, артефакты, meta-кэш.
 
@@ -731,13 +774,11 @@ async def wipe_background_outputs(
     """
     backgrounds_dir = project.data_dir / "backgrounds"
     backed_up = _backup_backgrounds_before_wipe(project, backgrounds_dir)
-    art_stats = await _wipe_artifacts_by_kind(
-        session, project, ArtifactKind.background_reference
-    )
+    art_stats, protected_paths = await _wipe_background_artifacts(session, project)
     extra_files = 0
     if backgrounds_dir.exists():
         for p in backgrounds_dir.iterdir():
-            if not p.is_file():
+            if not p.is_file() or p.resolve() in protected_paths:
                 continue
             if p.suffix.lower() not in _IMG_EXTENSIONS and not p.name.endswith(".json"):
                 # *.bak*, заметки и прочие входные файлы не трогаем.
@@ -766,9 +807,14 @@ async def wipe_background_outputs(
     # Карточки локаций прошлого прогона тоже снимаем с учёта: PNG и артефакты
     # уже стёрты, а реестр без этого жил дальше и показывал промты старых фонов
     # (после перезапуска в «Фонах» висели f10…f16).
-    from app.services.plan_cinema.backgrounds_render import prune_backgrounds
+    # Текстовые Entity(background) — вход рендера, а не его выход. При
+    # перезапуске PNG их оставляем активными; LLM-нода pk_backgrounds сама
+    # применяет/архивирует карточки после нового ответа.
+    pruned = {"archived": 0, "artifacts_removed": 0}
+    if prune_cards:
+        from app.services.plan_cinema.backgrounds_render import prune_backgrounds
 
-    pruned = await prune_backgrounds(session, project, [])
+        pruned = await prune_backgrounds(session, project, [])
     return {
         **art_stats,
         "backgrounds_backed_up": backed_up,

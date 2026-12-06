@@ -51,6 +51,8 @@ STATUS_ORDER: tuple[ProjectStatus, ...] = (
     ProjectStatus.enrich_4_ready,
     ProjectStatus.enriching_5,
     ProjectStatus.enrich_5_ready,
+    ProjectStatus.generating_locations,
+    ProjectStatus.locations_ready,
     ProjectStatus.generating_backgrounds,
     ProjectStatus.backgrounds_ready,
     ProjectStatus.generating_image_prompts,

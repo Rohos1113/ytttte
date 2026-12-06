@@ -28,6 +28,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import uuid
@@ -88,7 +89,7 @@ def backgrounds_dir(project: Any) -> Path:
 
 
 #: Имя PNG фона: строго код ``f0N`` (плюс сайдкар ``f0N.png.json`` с промтом).
-_BACKGROUND_PNG_RE = re.compile(r"^f\d+$", re.IGNORECASE)
+_BACKGROUND_PNG_RE = re.compile(r"^f\d+(?:-s\d{2,})?$", re.IGNORECASE)
 
 
 def _background_file_code(name: str) -> str:
@@ -155,9 +156,13 @@ async def prune_backgrounds(
         .scalars()
         .all()
     )
+    from app.services.plan_cinema.artifact_ownership import is_location_reference
+
     for artifact in artifacts:
+        if is_location_reference(artifact, project):
+            continue
         code = str((artifact.meta or {}).get("background") or "").strip().lower()
-        if code and code in keep:
+        if code and (code in keep or code.split("-s", 1)[0] in keep or code.removesuffix("-topdown") in keep):
             continue
         await session.delete(artifact)
         stats["artifacts_removed"] += 1
@@ -168,7 +173,7 @@ async def prune_backgrounds(
             if not path.is_file():
                 continue
             code = _background_file_code(path.name)
-            if not code or code in keep:
+            if not code or code in keep or code.split("-s", 1)[0] in keep:
                 continue
             try:
                 path.unlink()
@@ -467,8 +472,90 @@ def build_background_prompt(project: Any, attrs: dict[str, Any]) -> dict[str, An
     (``frame_style.compose_styled_prompt``), как у кадров.
     """
     from app.services import frame_style
+    from app.services.plan_cinema.background_reference import (
+        PANEL_REFERENCE_INSTRUCTION,
+        reference_info,
+    )
 
     card = _card_prompt(attrs)
+    layout_reference: dict[str, Any] = {}
+    # A ready location image must ride along with the background prompt: the four panels
+    # of one background sheet describe ONE set, so geometry has to be anchored. This is
+    # not gated on the legacy top-down flag any more: the approved 2x2 sheet is a valid
+    # geometry reference too, and its own instruction says how to read it.
+    try:
+        candidate = reference_info(project, attrs)
+    except Exception as exc:  # noqa: BLE001 — scoped references must never fail open
+        if attrs.get("location_reference_code"):
+            raise ValueError("Исходный референс частичного фона не прошёл проверку") from exc
+        logger.warning("[#{}] фон {}: референс локации недоступен: {}",
+                       getattr(project, "id", "?"), attrs.get("location_code") or attrs.get("id"), exc)
+        candidate = {}
+    if attrs.get("location_reference_code") and not candidate.get("ready"):
+        raise ValueError("Исходный референс частичного фона не готов")
+    if candidate.get("ready") or (candidate and attrs.get("location_topdown_required")):
+        layout_reference = candidate
+    if layout_reference.get("layout") == "two_views_9x16":
+        card = str(layout_reference["instruction"]) + "\n\n" + card
+    if layout_reference.get("layout") == "2x2" and attrs.get("view_id"):
+        # A background row for exactly one view must see only its audited panel, never
+        # the whole sheet: four cameras in one reference would mix the views.
+        from app.services.plan_cinema.image_prompt_refs_v2 import location_panel_reference
+
+        crop, panel = location_panel_reference(project, layout_reference, str(attrs["view_id"]))
+        layout_reference = {**layout_reference, "path": str(crop), "panel": panel,
+                            "instruction": PANEL_REFERENCE_INSTRUCTION}
+    elif layout_reference.get("layout") == "2x2":
+        # A four-view background sheet gets ONE overview panel, not the whole sheet. Live run
+        # 2026-11-28: handed the 2x2 sheet, the provider copied furniture and floor paint but
+        # re-invented the layout (door positions, table and lane counts). A single overview
+        # reads as a plan, so object placement finally follows the approved location.
+        from app.services.plan_cinema.background_reference import OVERVIEW_REFERENCE_INSTRUCTION
+        from app.services.plan_cinema.image_prompt_refs_v2 import location_panel_reference
+
+        overview_id = next(
+            (str(p.get("view_id")) for p in layout_reference.get("sheet_panels") or []
+             if str(p.get("position")) == "top-left" and p.get("view_id")),
+            "",
+        )
+        if overview_id and not attrs.get("view_id"):
+            crop, panel = location_panel_reference(project, layout_reference, overview_id)
+            layout_reference = {**layout_reference, "path": str(crop), "panel": panel,
+                                "instruction": OVERVIEW_REFERENCE_INSTRUCTION}
+    if attrs.get("background_sheet_version") == 1:
+        # Лист 2×2: сначала описание самой локации — иначе модель рисует общий
+        # стиль и все локации выходят одинаковыми. Дальше сетка, правило
+        # «предметы не двигаются без причины» и реальные ракурсы камеры панелей.
+        location_text = str(
+            attrs.get("appearance_source_prompt") or attrs.get("описание") or ""
+        ).strip()
+        if location_text:
+            card = (
+                "THE LOCATION (one fixed set, identical in all four panels — this is the room "
+                "the panels must show, not a generic interior):\n"
+                + location_text
+                + "\n\n"
+                + card
+            )
+    elif layout_reference.get("ready") and attrs.get("view_id"):
+        # A lone background of exactly one accepted view: the panel crop above is its
+        # geometry anchor. Older single backgrounds without a view keep their old prompt.
+        card = str(layout_reference["instruction"]) + "\n\n" + card
+    else:
+        layout_reference = {}
+    vertical_two_views = str(attrs.get("bg_layout") or "") == "two_views_9x16"
+    if vertical_two_views:
+        # The owner's layout: backgrounds follow the locations' vertical sheet with the
+        # SAME two opposite cameras. No 2x2 sheet is requested here at all.
+        card = (
+            "Generate ONE image containing EXACTLY TWO horizontal frames stacked one above the "
+            "other with one thin dividing line. This is NOT a 2x2 grid, NOT four panels and NOT a "
+            "collage: two frames only. Both frames depict THE SAME physical location; only the "
+            "specified camera/framing and explicitly specified state/light may differ.\n\n" + card
+        )
+    elif attrs.get("background_sheet_version") == 1:
+        # Grid only, никогда формат/размеры: они уже заданы параметрами запроса к модели.
+        pass
     style_name, style_text, style_source = project_style(project)
     block = _style_block(style_text) if style_text else ""
     info: dict[str, Any] = {
@@ -481,8 +568,19 @@ def build_background_prompt(project: Any, attrs: dict[str, Any]) -> dict[str, An
         "style_full_chars": len(style_text),
         "trimmed": False,
         "limit": frame_style.body_limit(),
+        "preserve_prompt": attrs.get("background_sheet_version") == 1,
+        "layout_reference": layout_reference,
+        "reference_attached": bool(layout_reference.get("ready")),
+        "reference_required": bool(layout_reference.get("ready") or attrs.get("location_topdown_required")),
     }
     if not card or not block:
+        return info
+    if attrs.get("background_sheet_version") == 1:
+        # Four full view prompts must never be squeezed into the legacy single-view budget.
+        info["prompt"] = f"{card}\n\n{block}"
+        info["card_used_chars"] = len(card)
+        info["preserve_prompt"] = True
+        info["limit"] = None
         return info
     try:
         final, scene_cut, trimmed = frame_style.compose_styled_prompt(card, block)
@@ -636,12 +734,16 @@ async def render_one(
     force: bool = False,
     style: str | None = None,
     record: bool = True,
+    preserve_prompt: bool = False,
+    layout_reference: dict[str, Any] | None = None,
+    media_settings: dict[str, Any] | None = None,
 ) -> Path | None:
     """Одна PNG фона. ``force`` — перерисовать поверх готовой.
 
     ``record=False`` — только файл, без записи артефакта: так параллельные
     отрисовки не дёргают общую сессию (её пишет вызывающий под замком).
     """
+    reference_path = Path(layout_reference["path"]) if layout_reference and layout_reference.get("path") else None
     path = background_path(project, code)
     if path.is_file() and path.stat().st_size > 32 and not force:
         return path
@@ -649,14 +751,12 @@ async def render_one(
     if not text:
         logger.warning("[#{}] фон {}: пустой промт — рисовать нечем", getattr(project, "id", "?"), code)
         return None
-    cfg = _background_media_settings(project)
+    cfg = dict(media_settings) if media_settings is not None else _background_media_settings(project)
     path.parent.mkdir(parents=True, exist_ok=True)
     # Рисуем в соседний .part и подменяем готовую PNG только после успеха:
     # иначе на время генерации (45–130 с) карточка пустая, а если провайдер
     # отказал или прогон отменили — старый фон терялся вовсе.
-    tmp = path.with_name(path.name + ".part")
-    if tmp.exists():
-        tmp.unlink()
+    tmp = path.with_name(f"{path.stem}-{uuid.uuid4().hex}.part.png")
     from app.services.outsee_retry import generate_image_with_retries
 
     logger.info(
@@ -668,37 +768,203 @@ async def render_one(
         style or "без стиля",
     )
     try:
-        await generate_image_with_retries(
-            None,
-            None,
-            prompt=text,
-            out_path=tmp,
-            max_attempts_per_prompt=2,
-            gpt_rewrite=False,
-            aspect_ratio=cfg["aspect_slug"],
-            model_slug=cfg["model_slug"],
-            resolution=cfg["resolution_slug"],
-            quality=cfg["quality_slug"],
-            project_id=getattr(project, "id", None),
-        )
-    except Exception:
-        if tmp.exists():
-            tmp.unlink(missing_ok=True)
+        rejected = next(iter(sorted(path.parent.glob(path.name + ".part*.rejected"))), None)
+        if rejected is not None:
+            # Restoring a leftover .part.rejected skips the paid request, so it may only
+            # happen for the SAME prompt: the sidecar next to the file holds that prompt.
+            # Without a matching sidecar the leftover is stale (measured 2026-11-28: three
+            # f16 leftovers from 13:33 kept being copied over every "regenerate" and the
+            # prompt edits never reached the provider).
+            saved = ""
+            sidecar = rejected.with_name(rejected.name + ".json")
+            if sidecar.is_file():
+                try:
+                    saved = str(json.loads(sidecar.read_text(encoding="utf-8")).get("prompt") or "")
+                except (OSError, ValueError):
+                    saved = ""
+            if not saved.strip() or saved.strip() != text:
+                logger.info(
+                    "[#{}] фон {}: пропускаю устаревший {} — промпт изменился",
+                    project.id,
+                    code,
+                    rejected.name,
+                )
+                rejected = None
+        if rejected is not None:
+            from types import SimpleNamespace
+
+            result = SimpleNamespace(file_path=rejected)
+            logger.info("[#{}] фон {}: восстанавливаю оплаченный результат {} без запроса", project.id, code, rejected.name)
+        else:
+            result = await generate_image_with_retries(
+                None,
+                None,
+                prompt=text,
+                out_path=tmp,
+                max_attempts_per_prompt=1 if preserve_prompt else 2,
+                gpt_rewrite=False,
+                preserve_prompt=preserve_prompt,
+                reference_image=reference_path,
+                aspect_ratio=cfg["aspect_slug"],
+                model_slug=cfg["model_slug"],
+                resolution=cfg["resolution_slug"],
+                quality=cfg["quality_slug"],
+                project_id=getattr(project, "id", None),
+            )
+        from PIL import Image
+
+        actual = Path(result.file_path)
+        if actual != tmp:
+            with Image.open(actual) as image:
+                image.load()
+                if image.format == "PNG":
+                    tmp.write_bytes(actual.read_bytes())
+                else:
+                    if image.mode not in {"1", "L", "LA", "P", "RGB", "RGBA", "I", "I;16"}:
+                        image = image.convert("RGB")
+                    image.save(tmp, format="PNG")
+        else:
+            with Image.open(tmp) as image:
+                image.load()
+                if image.format != "PNG":
+                    if image.mode not in {"1", "L", "LA", "P", "RGB", "RGBA", "I", "I;16"}:
+                        image = image.convert("RGB")
+                    image.save(tmp, format="PNG")
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
         raise
-    if not tmp.is_file() or tmp.stat().st_size <= 32:
-        if tmp.exists():
-            tmp.unlink(missing_ok=True)
-        raise RuntimeError("провайдер не вернул файл картинки")
-    os.replace(tmp, path)
     if record:
         await record_artifact(
             session,
             project,
             code=code,
             path=path,
-            extra={"prompt": text, "style": style or "", "prompt_chars": len(text)},
+            extra={"prompt": text, "style": style or "", "prompt_chars": len(text),
+                   "fingerprint": prompt_fingerprint(text, style or "", layout_reference, cfg),
+                   "media_settings": cfg,
+                   "layout_reference": layout_reference or {}},
         )
     return path
+
+
+
+
+def prompt_fingerprint(
+    prompt: str, style: str, reference: dict[str, Any] | None = None,
+    media: dict[str, Any] | None = None,
+) -> str:
+    import hashlib
+    import json
+
+    value = f"{style}|{prompt}"
+    if reference:
+        value += "|reference:" + str(reference.get("sha256") or "missing")
+    if media is not None:
+        value += "|media:" + json.dumps(media, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha1(value.encode()).hexdigest()
+
+
+async def _commit_background_results(
+    session: Any, project: Any, failures: dict[str, str], style_info: dict[str, Any],
+) -> None:
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.models import Project
+
+    if isinstance(session, AsyncSession) and isinstance(project, Project):
+        with session.no_autoflush:
+            saved = (await session.execute(select(Project.meta).where(Project.id == project.id))).scalar_one()
+        meta = dict(saved or {})
+    else:
+        meta = dict(getattr(project, "meta", None) or {})
+    if failures:
+        meta["background_render_failures"] = {"codes": sorted(failures), "errors": dict(failures),
+                                               "at": datetime.now(UTC).isoformat(timespec="seconds")}
+    else:
+        meta.pop("background_render_failures", None)
+    project.meta = meta
+    if style_info:
+        remember_style(project, style_info)
+    await session.commit()
+
+
+async def load_view_context(session: Any, project: Any, backgrounds: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Код локации → {id вида: шот «Камеры»}.
+
+    Панель фона обязана стоять на принятой камере шота, а не на пересказе «Фонов»,
+    и знать, где стоят персонажи: люди в фон не рисуются, но их экранные места
+    определяют кроп и расстановку мебели.
+    """
+    from sqlalchemy import select
+
+    from app.models import Frame
+
+    if not hasattr(session, "execute"):  # тестовые/предпросмотровые обёртки без БД
+        return {}
+    frames = (await session.execute(select(Frame).where(Frame.project_id == project.id))).scalars().all()
+    return view_context_from_scenes(frames, backgrounds)
+
+
+def view_context_from_scenes(scenes: Any, backgrounds: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """То же, что ``load_view_context``, но по уже загруженным сценам (без БД).
+
+    Нужен проверкам промтов картинок: они обязаны собирать текст листа ровно
+    так же, как рендер фона, иначе отпечаток промта не сходится.
+    """
+    from app.services.plan_cinema.shot_camera import camera_plan_from_attrs
+
+    shots: dict[str, dict[str, Any]] = {}
+    needed = {str(binding.get("shot_id") or "") for bg in (backgrounds or {}).values()
+              for binding in (bg or {}).get("покрытие") or [] if isinstance(binding, dict)}
+    scenes = list(scenes or [])
+    counts: dict[str, int] = {}
+    for frame in scenes:
+        attrs = dict(getattr(frame, "attrs", None) or {})
+        for card in attrs.get("кадры") or []:
+            if isinstance(card, dict):
+                sid = str(card.get("id") or "")
+                counts[sid] = counts.get(sid, 0) + 1
+    for sid in needed:
+        if not sid or counts.get(sid, 0) != 1:
+            raise ValueError(f"Фоны coverage: missing/non-unique current shot {sid!r}; перезапустите Фоны после Шотов")
+    revisions: dict[str, str] = {}
+    for frame in scenes:
+        attrs = dict(getattr(frame, "attrs", None) or {})
+        if not any(str(card.get("id") or "") in needed for card in attrs.get("кадры") or [] if isinstance(card, dict)):
+            continue
+        camera_plan = camera_plan_from_attrs(attrs)
+        for shot in camera_plan["шоты"]:
+            shot_id = str(shot["shot_id"])
+            shots[shot_id] = {**shot, "_camera_source": camera_plan["source"]}
+            revisions[shot_id] = camera_plan["source_key"]
+    context: dict[str, dict[str, Any]] = {}
+    for code, attrs in (backgrounds or {}).items():
+        starts: dict[str, dict[str, Any]] = {}
+        others: dict[str, dict[str, Any]] = {}
+        for binding in (attrs or {}).get("покрытие") or []:
+            if not isinstance(binding, dict):
+                continue
+            sid = str(binding.get("shot_id") or "")
+            shot = shots.get(sid)
+            if not shot:
+                continue
+            if revisions[sid] not in ((attrs or {}).get("camera_source_keys") or []):
+                raise ValueError(f"Фон {code}: stale camera_source_keys; перезапустите Фоны после Шотов")
+            start = binding.get("начало")
+            if isinstance(start, str) and start:
+                starts.setdefault(start, {**shot, "_camera_state": "начало"})
+            end = binding.get("конец")
+            if isinstance(end, str) and end:
+                others.setdefault(end, {**shot, "_camera_state": "конец"})
+            for key in (*(binding.get("путь") or []), *(binding.get("переход") or [])):
+                if isinstance(key, str) and key:
+                    others.setdefault(key, {**shot, "_camera_state": "начало"})
+        by_view = {**others, **starts}
+        if by_view:
+            context[str(code)] = by_view
+    return context
 
 
 async def render_missing(
@@ -708,6 +974,7 @@ async def render_missing(
     only: list[str] | None = None,
     force: bool = False,
     concurrency: int | None = None,
+    reference_retry_run: str | None = None,
 ) -> tuple[int, int]:
     """Дорисовать фоны без PNG. Возврат: (нарисовано, уже было).
 
@@ -724,21 +991,43 @@ async def render_missing(
     карточках больше не жжёт по 20 картинок за нажатие.
     """
     import asyncio
-    import hashlib
     import os
 
     from app.services.plan_cinema import apply as apply
+    from app.services.plan_cinema.background_sheets import expand_sheets
 
-    backgrounds = await apply.load_backgrounds(session, project)
+    raw_backgrounds = await apply.load_backgrounds(session, project)
+    from app.services.plan_cinema.scene_scope import select_scenes, selected_scene_numbers
+
+    numbers = selected_scene_numbers(project)
+    if numbers is not None:
+        scoped_frames = select_scenes(await apply.load_scenes(session, project), numbers)
+        codes: set[str] = set()
+        for frame in scoped_frames:
+            frame_attrs = frame.attrs or {}
+            binding = frame_attrs.get("постановка_фонов") or {}
+            code = str(binding.get("фон") or frame_attrs.get("фон") or "").strip()
+            if not code or code not in raw_backgrounds:
+                raise ValueError(f"Фоны: у выбранной сцены {frame.number} нет текущего фона")
+            codes.add(code)
+        raw_backgrounds = {code: attrs for code, attrs in raw_backgrounds.items() if code in codes}
+    backgrounds = expand_sheets(raw_backgrounds)
+    try:
+        view_context = await load_view_context(session, project, raw_backgrounds)
+    except Exception as exc:  # noqa: BLE001 — legacy backgrounds without coverage keep their old fallback
+        if any(bg.get("background_plan_version") == 2 and bg.get("покрытие") for bg in raw_backgrounds.values()):
+            raise
+        logger.warning("[#{}] фоны: контекст камеры шотов недоступен: {}", getattr(project, "id", "?"), exc)
+        view_context = {}
+    if view_context:
+        backgrounds = expand_sheets(raw_backgrounds, view_context=view_context)
     rendered = 0
     skipped = 0
     styled = 0
     style_info: dict[str, Any] = {}
     wanted = {c.strip() for c in (only or []) if c and c.strip()}
-    # Отпечатки уже нарисованных фонов: код → что было в промте и стиле.
-    # У старых артефактов отпечатка нет — сверяем сам текст промта и стиль.
+    # Only a fingerprint including media settings proves that an existing PNG is current.
     old_fingerprints: dict[str, str] = {}
-    old_prompts: dict[str, tuple[str, str]] = {}
     if not force:
         from sqlalchemy import select
 
@@ -764,11 +1053,9 @@ async def render_missing(
             fp = str(meta.get("fingerprint") or "")
             if fp:
                 old_fingerprints[code_key] = fp
-            old_prompts[code_key] = (
-                str(meta.get("style") or ""),
-                str(meta.get("prompt") or ""),
-            )
     todo: list[tuple[str, dict[str, Any]]] = []
+    failures: dict[str, str] = {}
+    reference_failures: dict[str, str] = {}
     for code, attrs in (backgrounds or {}).items():
         code = str(code or "").strip()
         if not code:
@@ -776,29 +1063,39 @@ async def render_missing(
         if wanted and code not in wanted:
             continue
         attrs = dict(attrs or {})
+        if attrs.get("location_topdown_required"):
+            from app.services.plan_cinema.background_reference import reference_info
+
+            location = str(attrs.get("location_code") or code)
+            if location not in reference_failures:
+                try:
+                    location_input = reference_info(project, attrs)
+                    if not location_input.get("ready"):
+                        raise ValueError("Нет готовой локации: сначала запусти ноду «Локации»")
+                except Exception as exc:  # noqa: BLE001
+                    reference_failures[location] = str(exc)[:300]
+                    logger.warning("[#{}] референс {}: {}", project.id, location, exc)
+            if location in reference_failures:
+                failures[code] = reference_failures[location]
+                continue
         info = build_background_prompt(project, attrs)
+        info["sheet_meta"] = {key: attrs[key] for key in
+                              ("location_code", "sheet_number", "sheet_panels", "source_key") if key in attrs}
         if info.get("style"):
             styled += 1
         if not style_info:
             style_info = info
-        fingerprint = hashlib.sha1(
-            f"{info.get('style') or ''}|{info['prompt']}".encode()
-        ).hexdigest()
+        media_settings = _background_media_settings(project)
+        fingerprint = prompt_fingerprint(info["prompt"], info.get("style") or "", info.get("layout_reference"), media_settings)
+        info["media_settings"] = media_settings
         info["fingerprint"] = fingerprint
         path = background_path(project, code)
-        old_style, old_prompt = old_prompts.get(code, ("", ""))
-        same = old_fingerprints.get(code) == fingerprint or (
-            code not in old_fingerprints
-            and bool(old_prompt)
-            and old_prompt == info["prompt"]
-            and old_style == (info.get("style") or "")
-        )
+        same = old_fingerprints.get(code) == fingerprint
         if path.is_file() and path.stat().st_size > 32 and not force and same:
             skipped += 1
             continue
         todo.append((code, info))
 
-    failures: dict[str, str] = {}
     if todo:
         limit = concurrency or int(os.getenv("BACKGROUNDS_CONCURRENCY", "3") or "3")
         sem = asyncio.Semaphore(max(1, limit))
@@ -816,13 +1113,20 @@ async def render_missing(
                         force=True,
                         style=info.get("style") or None,
                         record=False,
+                        preserve_prompt=bool(info.get("preserve_prompt")),
+                        layout_reference=info.get("layout_reference") or None,
+                        media_settings=info["media_settings"],
                     )
                 except Exception as exc:  # noqa: BLE001
                     failures[code] = str(exc)[:300]
                     logger.warning("[#{}] фон {}: генерация не удалась ({})", project.id, code, exc)
+                    async with db_lock:
+                        await _commit_background_results(session, project, failures, style_info)
                     return
             if made is None:
                 failures[code] = "пустой промт"
+                async with db_lock:
+                    await _commit_background_results(session, project, failures, style_info)
                 return
             async with db_lock:
                 await record_artifact(
@@ -835,33 +1139,25 @@ async def render_missing(
                         "style": info.get("style") or "",
                         "prompt_chars": len(info["prompt"]),
                         "fingerprint": info["fingerprint"],
+                        "media_settings": info["media_settings"],
+                        "layout_reference": info.get("layout_reference") or {},
+                        **info.get("sheet_meta", {}),
                     },
                 )
                 rendered += 1
+                await _commit_background_results(session, project, failures, style_info)
+                logger.info("[#{}] фон {}: PNG и артефакт опубликованы", project.id, code)
 
         await asyncio.gather(*(_draw(code, info) for code, info in todo))
-        if failures:
-            logger.warning(
-                "[#{}] фоны: не удалось {} из {} ({}), остальные готовы",
-                project.id,
-                len(failures),
-                len(todo),
-                ", ".join(sorted(failures)),
-            )
-        if isinstance(getattr(project, "meta", None), dict):
-            meta = dict(project.meta or {})
-            if failures:
-                meta["background_render_failures"] = {
-                    "codes": sorted(failures),
-                    "errors": failures,
-                    "at": datetime.now(UTC).isoformat(timespec="seconds"),
-                }
-            else:
-                meta.pop("background_render_failures", None)
-            project.meta = meta
-
-    if style_info:
-        remember_style(project, style_info)
+    if failures:
+        logger.warning(
+            "[#{}] фоны: не удалось {} из {} ({}), остальные готовы",
+            project.id,
+            len(failures),
+            len(backgrounds),
+            ", ".join(sorted(failures)),
+        )
+    await _commit_background_results(session, project, failures, style_info)
     if styled:
         logger.info(
             "[#{}] фоны: стиль {!r} лёг на {}/{} карточек",

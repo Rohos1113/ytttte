@@ -262,7 +262,8 @@ def test_prompt_forbids_net_when_plan_has_dialogue() -> None:
     assert "строки с тире" in text or "строка с тире" in text
     assert "`нет`" in text
     # признаки реплики в плане перечислены и в правилах, и в самопроверке
-    assert "цитата в кавычках" in text
+    assert "цитата (`«Где коробки?»`) или глагол речи" in text
+    assert "Нашёл хоть один признак — собери речь" in text
     assert "самопроверк" in text.lower() or "проверь" in text.lower()
 
 

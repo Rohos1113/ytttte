@@ -44,6 +44,8 @@ NODE_LABELS: dict[str, str] = {
     "enrich_5": "Доработка №5",
     "hero": "Персонажи",
     "items": "Предметы",
+    "locations": "Локации",
+    "backgrounds": "Фоны",
     "image_prompts": "Промты картинок",
     "images": "Картинки",
     "animation_prompts": "Промты анимации",

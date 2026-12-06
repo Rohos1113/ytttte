@@ -2083,39 +2083,57 @@ def _choice_text_piece(first: dict[str, Any]) -> str:
     return "".join(parts)
 
 
-def parse_chat_completions_sse_lines(lines: list[str]) -> tuple[str, str, dict[str, Any]]:
-    """Собрать текст из OpenAI-совместимого SSE ``chat/completions``."""
-    chunks: list[str] = []
-    finish = ""
-    last: dict[str, Any] = {}
-    envelope_err: GptApiError | None = None
-    for raw in lines:
+class ChatCompletionsSseAccumulator:
+    """Consume each SSE object once; message is a snapshot, delta is a suffix."""
+
+    def __init__(self) -> None:
+        self.chunks: list[str] = []
+        self.finish = ""
+        self.last: dict[str, Any] = {}
+        self.envelope_error: GptApiError | None = None
+
+    def feed(self, raw: str) -> None:
         obj = _chat_sse_obj(raw)
         if not obj:
-            continue
-        last = obj
+            return
+        # Trailing usage-only events must not erase response identity/metadata.
+        self.last.update(obj)
         try:
             _check_provider_envelope(obj)
-        except GptApiError as e:
-            # ddos-guard/прокси: событие-ошибка среди чанков. Не убиваем
-            # парсинг сразу — текст из соседних чанков спасаем ниже.
-            if envelope_err is None:
-                envelope_err = e
-            continue
+        except GptApiError as exc:
+            if self.envelope_error is None:
+                self.envelope_error = exc
+            return
         choices = obj.get("choices")
         if not isinstance(choices, list) or not choices:
-            continue
+            return
         first = choices[0] if isinstance(choices[0], dict) else {}
-        fr = first.get("finish_reason")
-        if isinstance(fr, str) and fr:
-            finish = fr
-        piece = _choice_text_piece(first)
-        if piece:
-            chunks.append(piece)
-    text = "".join(chunks)
-    if envelope_err is not None and not text.strip():
-        raise envelope_err
-    return text, finish or "stop", last
+        finish = first.get("finish_reason")
+        if isinstance(finish, str) and finish:
+            self.finish = finish
+        # Final message.content is the full canonical answer, not another
+        # delta. Never deduplicate delta text: repeated deltas are legitimate.
+        message = first.get("message")
+        if isinstance(message, dict) and message.get("content") is not None:
+            self.chunks = [_choice_text_piece({"message": message})]
+        else:
+            piece = _choice_text_piece({"delta": first.get("delta")})
+            if piece:
+                self.chunks.append(piece)
+
+    def result(self) -> tuple[str, str, dict[str, Any]]:
+        text = "".join(self.chunks)
+        if self.envelope_error is not None and not text.strip():
+            raise self.envelope_error
+        return text, self.finish or "stop", self.last
+
+
+def parse_chat_completions_sse_lines(lines: list[str]) -> tuple[str, str, dict[str, Any]]:
+    """Собрать SSE: delta дополняет ответ, message заменяет полным снимком."""
+    accumulator = ChatCompletionsSseAccumulator()
+    for raw in lines:
+        accumulator.feed(raw)
+    return accumulator.result()
 
 
 async def _chat_completions_nostream(
@@ -2190,6 +2208,71 @@ async def _chat_completions_stream(
     )
 
 
+async def _chat_shots_stream_impl(
+    *, url: str, headers: dict[str, str], body: dict[str, Any],
+    timeout: float, use_model: str, on_delta: Any | None = None,
+) -> GptChatResult:
+    from app.services.shot_stream_context import ShotStreamJournal, shot_stream_path
+
+    folder = shot_stream_path()
+    assert folder is not None
+    journal = ShotStreamJournal(folder)
+    accumulator = ChatCompletionsSseAccumulator()
+    terminal = False
+    explicit_stop = False
+    text = ""
+    try:
+        async with _async_client(timeout=_stream_timeout(timeout)) as client:
+            async with client.stream("POST", url, headers=headers, json={**body, "stream": True}) as resp:
+                if resp.status_code >= 400:
+                    _raise_http_status(
+                        resp.status_code, (await resp.aread()).decode("utf-8", errors="replace"),
+                        use_model=use_model, retry_after=resp.headers.get("retry-after"),
+                    )
+                async for line in resp.aiter_lines():
+                    previous = text
+                    try:
+                        accumulator.feed(line)
+                        text, finish, last = accumulator.result()
+                    finally:
+                        journal.append(line, text)
+                    explicit_stop = accumulator.finish == "stop"
+                    if line.strip() in ("data: [DONE]", "data:[DONE]"):
+                        terminal = True
+                        break
+                    if on_delta and text != previous:
+                        delta = text[len(previous):] if text.startswith(previous) else text
+                        result = on_delta(delta)
+                        if asyncio.iscoroutine(result):
+                            await result
+        text, finish, last = accumulator.result()
+        # A clean EOF with an explicit successful finish is terminal too. A
+        # transport exception, even after finish, never reaches this branch.
+        terminal = terminal or explicit_stop
+        if not terminal or not text.strip() or finish in ("length", "content_filter"):
+            raise GptApiError("GPT(shots/stream): incomplete output", context={
+                "retryable": False, "error_kind": "shot_stream_incomplete",
+            })
+        if looks_truncated_llm_text(text):
+            raise GptApiError("GPT(shots/stream): truncated output", context={
+                "retryable": False, "error_kind": "shot_stream_incomplete",
+            })
+        if text.lstrip().startswith(("{", "[")):
+            json.loads(text)
+        journal.update(complete=True, finish_reason=finish, terminal=True)
+        return GptChatResult(
+            text=text, model=use_model, finish_reason=finish,
+            usage=(last or {}).get("usage") or {}, raw=last or {},
+            response_id=str((last or {}).get("id") or ""),
+            served_model=str((last or {}).get("model") or ""),
+        )
+    except BaseException as exc:
+        journal.update(complete=False, error=type(exc).__name__)
+        raise
+    finally:
+        journal.close()
+
+
 async def _chat_completions_stream_impl(
     *,
     url: str,
@@ -2200,6 +2283,13 @@ async def _chat_completions_stream_impl(
     on_delta: Any | None = None,
 ) -> GptChatResult:
     """POST chat/completions с stream=true (длинные ответы vibecode / OpenAI)."""
+    from app.services.shot_stream_context import shot_stream_path, shot_stream_strict
+
+    if shot_stream_path() is not None and shot_stream_strict():
+        return await _chat_shots_stream_impl(
+            url=url, headers=headers, body=body, timeout=timeout,
+            use_model=use_model, on_delta=on_delta,
+        )
     stream_body = {**body, "stream": True}
     sto = _stream_timeout(timeout)
     lines: list[str] = []
@@ -3175,7 +3265,11 @@ async def _chat_unscoped(
                 provider_breaker.note_success(breaker_key)
                 return result
 
-            if settings.text_llm_is_vibecode or _node_vibecode_override():
+            from app.services.shot_stream_context import shot_stream_path
+
+            if (settings.text_llm_is_vibecode or _node_vibecode_override()) and not (
+                pay52 is not None and shot_stream_path() is not None
+            ):
                 result = await _chat_completions_stream(
                     url=url,
                     headers=headers,
@@ -3287,18 +3381,27 @@ async def _chat_unscoped(
                 provider_breaker.note_success(breaker_key)
                 return result
 
-            result = await _record_transport_call(
-                lambda: _chat_completions_plain(
+            from app.services.shot_stream_context import shot_stream_path
+
+            strict_shot_stream = pay52 is not None and shot_stream_path() is not None
+            if strict_shot_stream:
+                result = await _chat_completions_stream(
+                    url=url, headers=headers, body=body, timeout=use_timeout,
+                    use_model=use_model, on_delta=on_delta,
+                )
+            else:
+                result = await _record_transport_call(
+                    lambda: _chat_completions_plain(
+                        url=url,
+                        headers=headers,
+                        body=body,
+                        timeout=use_timeout,
+                        use_model=use_model,
+                    ),
                     url=url,
-                    headers=headers,
-                    body=body,
-                    timeout=use_timeout,
                     use_model=use_model,
-                ),
-                url=url,
-                use_model=use_model,
-                endpoint="chat",
-            )
+                    endpoint="chat",
+                )
             _check_served_model(
                 result,
                 use_model=use_model,

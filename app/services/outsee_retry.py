@@ -939,6 +939,7 @@ async def generate_image_with_retries(
     out_path: Path,
     max_attempts_per_prompt: int = 3,
     gpt_rewrite: bool = True,
+    preserve_prompt: bool = False,
     **kwargs: Any,
 ) -> GenerationResult:
     """Обёртка над `OutseeBot.generate_image` / Grsai с авто-ретраем и
@@ -985,7 +986,7 @@ async def generate_image_with_retries(
             attempt_kwargs = dict(kwargs)
             attempt_kwargs["prompt_id_prefix"] = base_prompt_id
             try:
-                send_prompt = await _prepare_prompt_for_outsee(
+                send_prompt = current_prompt if preserve_prompt else await _prepare_prompt_for_outsee(
                     gpt,
                     current_prompt,
                     attempt_kwargs.get("prompt_id_prefix")
@@ -1002,8 +1003,12 @@ async def generate_image_with_retries(
                     ref_list: list[Any] | None = None
                     if isinstance(refs, Path):
                         ref_list = [refs]
+                    elif backend == "pay52" and isinstance(refs, str) and refs:
+                        ref_list = [Path(refs)]
                     elif isinstance(refs, list):
                         ref_list = [p for p in refs if p is not None]
+                    elif backend == "pay52" and refs is not None:
+                        raise ValueError("52pay: неподдерживаемый тип референса; запрос без него запрещён")
                     raw_slug = attempt_kwargs.get("model_slug") or getattr(
                         _settings, "outsee_default_image_model", None
                     )
@@ -1059,8 +1064,12 @@ async def generate_image_with_retries(
                             out_path,
                             model_slug=str(raw_slug or "gpt-image-2"),
                             aspect_ratio=str(ar).replace("_", ":"),
+                            resolution=str(res) if res else None,
+                            size=attempt_kwargs.get("size"),
                             quality=attempt_kwargs.get("quality"),
                             reference_images=ref_list,
+                            moderation_retry=not preserve_prompt,
+                            validate_response=attempt_kwargs.get("validate_response", True),
                             timeout=float(attempt_kwargs.get("timeout") or 600),
                             gen_id=attempt_kwargs.get("gen_id"),
                             project_id=pid if isinstance(pid, int) else None,
@@ -1075,9 +1084,15 @@ async def generate_image_with_retries(
                                 prompt=send_prompt,
                                 params={
                                     "aspect": str(ar).replace("_", ":"),
-                                    "resolution": str(res) if res else "2K",
+                                    "resolution": str(res) if res else None,
+                                    "quality": attempt_kwargs.get("quality"),
+                                    "size": attempt_kwargs.get("size"),
                                     "project_id": pid,
                                     "gen_id": attempt_kwargs.get("gen_id"),
+                                    "reference_images": [
+                                        {"path": str(p), "sha256": __import__("hashlib").sha256(p.read_bytes()).hexdigest()}
+                                        for p in (ref_list or [])
+                                    ],
                                 },
                                 raw_url=result.raw_url,
                                 quote=None,

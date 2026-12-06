@@ -23,13 +23,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import Project, ProjectStatus
 
 
+class BackgroundsGenerationError(RuntimeError):
+    requires_explicit_retry = True
+
+
 async def run(session: AsyncSession, project: Project, bot: object | None = None) -> None:
     """Отрисовать фоны и перевести проект дальше по цепочке.
 
-    ▶ из студии (ручной режим) перерисовывает все фоны — иначе нода выглядит
-    «мёртвой»: все PNG уже есть, шаг мгновенно выходит, и человек не видит
-    никакой работы. В авто-режиме наоборот: дорисовываем только недостающие,
-    чтобы цепочка не жгла деньги на повторной генерации.
+    Обычный ▶ дорисовывает недостающие или изменённые фоны.
+    Явный полный перезапуск перерисовывает PNG, сохраняя входные карточки.
+    Без входных карточек шаг сообщает ошибку, а не пустой успех.
 
     Статус не откатывается: если кадры уже готовы, проект остаётся
     ``images_ready``, а не падает в ``backgrounds_ready``.
@@ -38,14 +41,41 @@ async def run(session: AsyncSession, project: Project, bot: object | None = None
     from sqlalchemy import func, select
 
     from app.models import Artifact, ArtifactKind
+    from app.services.plan_cinema.apply import load_backgrounds
     from app.services.plan_cinema.backgrounds_render import render_missing
+    from app.services.plan_cinema.scene_scope import selected_scene_numbers
 
+    partial = selected_scene_numbers(project) is not None
+    previous_status = None
+    if partial:
+        raw_status = (project.meta or {}).get("plan_cinema_scene_scope", {}).get("previous_status")
+        try:
+            previous_status = ProjectStatus(raw_status)
+        except (ValueError, TypeError) as exc:
+            raise ValueError("Частичный запуск фонов требует previous_status области запуска") from exc
+        if previous_status is ProjectStatus.generating_backgrounds:
+            raise ValueError("previous_status частичного запуска не может быть generating_backgrounds")
+
+    if not await load_backgrounds(session, project):
+        raise RuntimeError(
+            "Нет карточек фонов: сначала выполни текстовую ноду «Фоны». "
+            "Перезапуск генерации изображений не должен удалять эти карточки."
+        )
     meta = project.meta or {}
     # Обычный ▶ не жжёт деньги на повторной отрисовке: render_missing перерисует
     # только те карточки, у которых сменился промт или стиль (сверка отпечатка).
     # Полная перерисовка — явный флаг в meta (для ручной кнопки/скрипта).
     force = bool(meta.get("backgrounds_force_redraw")) and not bool(meta.get("auto_mode"))
-    rendered, already = await render_missing(session, project, force=force)
+    # Only start_step(explicit_ui_start=True) creates this authorization; an
+    # automatic chain has no nonce, even when the project auto toggle is on.
+    reference_retry_run = meta.get("background_reference_retry_run") if isinstance(meta, dict) else None
+    rendered, already = await render_missing(
+        session, project, force=force, reference_retry_run=reference_retry_run
+    )
+    if isinstance(meta, dict) and "background_reference_retry_run" in meta:
+        fresh = dict(project.meta or {})
+        fresh.pop("background_reference_retry_run", None)
+        project.meta = fresh
     if force:
         # Флаг — разовый: его ставит wipe/«Перезапустить ноду», чтобы этот
         # прогон перерисовал всё. Если оставить его в meta, каждый следующий
@@ -73,6 +103,18 @@ async def run(session: AsyncSession, project: Project, bot: object | None = None
             project.id,
             ", ".join(str(c) for c in failed_codes),
         )
+        errors = failed.get("errors") or {}
+        reasons = "; ".join(f"{code}: {errors[code]}" for code in failed_codes[:2] if errors.get(code))
+        raise BackgroundsGenerationError(
+            "Фоны не завершены: " + ", ".join(str(c) for c in failed_codes)
+            + (". Причины: " + reasons if reasons else "")
+            + ". Успешные PNG сохранены; новое ручное ▶ повторит недостающие."
+        )
+
+    if partial:
+        project.status = previous_status
+        await session.commit()
+        return
 
     from app.services.db_v2 import count_live_frames
 

@@ -49,7 +49,7 @@ def iter_shot_cards(frames: list[Any]) -> list[tuple[int, dict[str, Any]]]:
                 continue
             shot_id = str(card.get("id") or "").strip()
             prompt = str(card.get("промт_картинки") or "").strip()
-            if not shot_id or not prompt:
+            if not shot_id or ("image_prompt_v2" not in card and not prompt):
                 continue
             if card.get("активен") is False:
                 continue
@@ -59,6 +59,10 @@ def iter_shot_cards(frames: list[Any]) -> list[tuple[int, dict[str, Any]]]:
 
 def _ref_files(project: Any, card: dict[str, Any]) -> list[Path]:
     """Референсы кадра: персонажи из «кто» + фон из ``фон_код`` (максимум 2)."""
+    if "image_prompt_v2" in card:
+        from app.services.plan_cinema.image_prompt_refs_v2 import ImagePromptV2Error
+
+        raise ImagePromptV2Error("image_prompt_v2 requires async resolve_card_refs; legacy refs forbidden")
     base = Path(project.data_dir)
     refs: list[Path] = []
     import re
@@ -99,10 +103,12 @@ async def _record(
     path: Path,
     prompt: str,
     refs: list[Path],
+    fingerprint: str | None = None,
+    source_fingerprint: str | None = None,
 ) -> None:
     from sqlalchemy import select
 
-    fingerprint = hashlib.sha1(
+    fingerprint = fingerprint or hashlib.sha1(
         f"{prompt}|{'|'.join(str(r) for r in refs)}".encode()
     ).hexdigest()[:16]
     meta = {
@@ -115,6 +121,8 @@ async def _record(
         "mtime": int(path.stat().st_mtime),
         "refs": [str(r.name) for r in refs],
     }
+    if source_fingerprint is not None:
+        meta.update(image_prompt_version=2, source_fingerprint=source_fingerprint)
     rows = (
         (
             await session.execute(
@@ -146,6 +154,18 @@ async def _record(
     )
 
 
+async def _has_current_artifact(session: Any, project: Any, shot_id: str, path: Path, fingerprint: str) -> bool:
+    from sqlalchemy import select
+
+    rows = (await session.execute(
+        select(Artifact).where(Artifact.project_id == project.id, Artifact.kind == ArtifactKind.scene_image)
+        .execution_options(populate_existing=True)
+    )).scalars().all()
+    matching = [art for art in rows if (art.meta or {}).get("shot_id") == shot_id]
+    return bool(len(matching) == 1 and (matching[0].meta or {}).get("fingerprint") == fingerprint
+                and Path(matching[0].path or "").resolve() == path.resolve())
+
+
 async def render_one(
     session: Any,
     project: Any,
@@ -158,9 +178,15 @@ async def render_one(
     record: bool = True,
     gpt: Any | None = None,
     gpt_rewrite: bool = False,
+    preserve_prompt: bool = False,
+    fingerprint: str | None = None,
+    source_fingerprint: str | None = None,
 ) -> Path | None:
     path = shot_path(project, shot_id)
-    if path.is_file() and path.stat().st_size > 32 and not force:
+    current = path.is_file() and path.stat().st_size > 32 and not force
+    if current and fingerprint is not None:
+        current = await _has_current_artifact(session, project, shot_id, path, fingerprint)
+    if current:
         if record:
             await _record(
                 session,
@@ -170,12 +196,18 @@ async def render_one(
                 path=path,
                 prompt=prompt,
                 refs=refs,
+                fingerprint=fingerprint,
+                source_fingerprint=source_fingerprint,
             )
         return path
-    text = (prompt or "").strip()
+    text = (prompt or "") if preserve_prompt else (prompt or "").strip()
     if not text:
         return None
     cfg = _model_settings(project)
+    if preserve_prompt:
+        from app.services.plan_cinema.image_prompt_refs_v2 import validate_reference_transport
+
+        validate_reference_transport(project, refs, model_slug=cfg.get("model_slug"))
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".part")
     if tmp.exists():
@@ -194,8 +226,9 @@ async def render_one(
             gpt if gpt_rewrite else None,
             prompt=text,
             out_path=tmp,
-            max_attempts_per_prompt=2,
-            gpt_rewrite=bool(gpt_rewrite and gpt is not None),
+            max_attempts_per_prompt=1 if preserve_prompt else 2,
+            gpt_rewrite=bool(gpt_rewrite and gpt is not None and not preserve_prompt),
+            **({"preserve_prompt": True} if preserve_prompt else {}),
             aspect_ratio=cfg["aspect_slug"],
             model_slug=cfg["model_slug"],
             resolution=cfg["resolution_slug"],
@@ -221,6 +254,8 @@ async def render_one(
             path=path,
             prompt=prompt,
             refs=refs,
+            fingerprint=fingerprint,
+            source_fingerprint=source_fingerprint,
         )
     return path
 
@@ -272,25 +307,38 @@ async def render_missing(
     async def one(frame_number: int, card: dict[str, Any]) -> None:
         nonlocal drawn, skipped
         shot_id = str(card.get("id") or "").strip()
-        prompt = str(card.get("промт_картинки") or "").strip()
-        refs = _ref_files(project, card)
+        is_v2 = "image_prompt_v2" in card
         path = shot_path(project, shot_id)
-        if path.is_file() and path.stat().st_size > 32 and not force:
-            async with lock:
-                await _record(
-                    session,
-                    project,
-                    shot_id=shot_id,
-                    frame_number=frame_number,
-                    path=path,
-                    prompt=prompt,
-                    refs=refs,
-                )
-                await _commit_progress(session)
-                skipped += 1
-            return
         async with sem:
             try:
+                fingerprint = None
+                source_fingerprint = None
+                if is_v2:
+                    from app.services.plan_cinema.image_prompt_refs_v2 import resolve_card_refs
+
+                    # Shared AsyncSession reads and writes must not overlap.
+                    # Resolve inside the concurrency slot, not before a long wait.
+                    async with lock:
+                        resolved = await resolve_card_refs(session, project, card)
+                        prompt, refs = resolved.prompt, resolved.refs
+                        fingerprint = resolved.fingerprint
+                        source_fingerprint = resolved.source_fingerprint
+                        current = (path.is_file() and path.stat().st_size > 32 and not force
+                                   and await _has_current_artifact(session, project, shot_id, path, fingerprint))
+                else:
+                    prompt = str(card.get("промт_картинки") or "").strip()
+                    refs = _ref_files(project, card)
+                    current = path.is_file() and path.stat().st_size > 32 and not force
+                if current:
+                    async with lock:
+                        await _record(
+                            session, project, shot_id=shot_id, frame_number=frame_number,
+                            path=path, prompt=prompt, refs=refs,
+                            fingerprint=fingerprint, source_fingerprint=source_fingerprint,
+                        )
+                        await _commit_progress(session)
+                        skipped += 1
+                    return
                 await render_one(
                     session,
                     project,
@@ -298,8 +346,9 @@ async def render_missing(
                     frame_number=frame_number,
                     prompt=prompt,
                     refs=refs,
-                    force=force,
+                    force=force or is_v2,
                     record=False,
+                    preserve_prompt=is_v2,
                 )
                 async with lock:
                     await _record(
@@ -310,6 +359,8 @@ async def render_missing(
                         path=path,
                         prompt=prompt,
                         refs=refs,
+                        fingerprint=fingerprint,
+                        source_fingerprint=source_fingerprint,
                     )
                     await _commit_progress(session)
                     drawn += 1

@@ -3,7 +3,7 @@
 Проверяем то, что отвечает за подключение группы без правок исходной механики:
 
 * ``node_groups/plan_cinema.json`` проходит штатный валидатор и загружается
-  как пользовательская группа (12 нод, цепочка рёбер, ``project_meta``);
+  как пользовательская группа (13 нод, цепочка рёбер, ``project_meta``);
 * id, подписи и промт-варианты не пересекаются со ``script_frames_qc``;
 * диспетчер ``app/services/plan_cinema/nodes.py`` узнаёт свои ноды, а чужие —
   нет; активация требует ``meta.source_mode == "plan"`` и запрещает смесь
@@ -28,8 +28,10 @@ EXPECTED_KEYS = [
     "pk_cast",
     "pk_skeleton",
     "pk_dialogues",
-    "pk_backgrounds",
+    "pk_locations",
     "pk_shots",
+    "pk_camera",
+    "pk_backgrounds",
     "pk_check",
     "pk_qc",
     "pk_style",
@@ -45,7 +47,9 @@ EXPECTED_LABELS = {
     "pk_cast": "Персонажи",
     "pk_skeleton": "Каркас",
     "pk_dialogues": "Диалоги",
+    "pk_locations": "Локации",
     "pk_shots": "Шоты",
+    "pk_camera": "Камера",
     "pk_check": "Проверка",
     "pk_backgrounds": "Фоны",
     "pk_qc": "QC",
@@ -88,11 +92,11 @@ def test_group_identity():
     assert group.exit_edge_kind == "after"
 
 
-def test_twelve_nodes_in_chain_order():
+def test_thirteen_nodes_in_chain_order():
     group = _group()
     assert [node.local_key for node in group.nodes] == EXPECTED_KEYS
     assert [node.preferred_id for node in group.nodes] == EXPECTED_IDS
-    assert len(group.nodes) == 12
+    assert len(group.nodes) == 14
 
 
 def test_labels_match_contract():
@@ -105,7 +109,7 @@ def test_node_masking_by_output_mode():
     by_key = {node.local_key: node for node in group.nodes}
     for key, node in by_key.items():
         config = node.operator_config or {}
-        expected = "artifact" if key in CODE_NODES else "project_file"
+        expected = "artifact" if key in CODE_NODES | {"pk_camera"} else "project_file"
         assert config.get("outputMode") == expected, key
         assert node.slot_overflow is True, key
         if key in {"pk_scenes", "pk_backgrounds", "pk_style", "pk_report"}:
@@ -122,7 +126,9 @@ def test_prompt_variants():
         "pk_cast": "plan_cast",
         "pk_skeleton": "scene_skeleton_plan",
         "pk_dialogues": "plan_dialogues",
+        "pk_locations": "locations_passport_ru",
         "pk_shots": "scenes_to_frames_plan_ru",
+        "pk_camera": "camera_plan_ru",
         "pk_check": "shots_check_plan_ru",
         "pk_backgrounds": "plan_backgrounds",
         "pk_qc": "shots_qc_plan_ru",
@@ -164,6 +170,32 @@ def test_node_ids_do_not_collide_with_script_frames_qc():
     assert not (old_keys & set(EXPECTED_KEYS))
 
 
+def test_locations_insert_after_dialogues_preserves_existing_graph():
+    from copy import deepcopy
+
+    from app.services.project_graph import apply_graph_ops
+
+    old_nodes = [
+        {"id": "dialogues", "type": "excel_gpt", "data": {"config": {"promptSlots": {"main": "chosen"}}}},
+        {"id": "shots", "type": "excel_gpt", "data": {"lastResult": "keep"}},
+    ]
+    old_edges = [{"id": "dialogues-shots", "source": "dialogues", "target": "shots", "data": {"kind": "after"}}]
+    snapshot = deepcopy((old_nodes, old_edges))
+    spec = next(n for n in _group().nodes if n.local_key == "pk_locations")
+    new_nodes, new_edges, _ = apply_graph_ops(
+        old_nodes,
+        old_edges,
+        [{"op": "add_node", "id": spec.preferred_id, "type": spec.node_type,
+          "label": spec.label, "after": "dialogues",
+          "data": {"config": {"promptSlots": {"main": spec.prompt_variant}}}}],
+    )
+    assert (old_nodes, old_edges) == snapshot
+    assert new_nodes[:2] == old_nodes
+    assert {(e["source"], e["target"]) for e in new_edges} == {
+        ("dialogues", spec.preferred_id), (spec.preferred_id, "shots")
+    }
+
+
 # ── Диспетчер ───────────────────────────────────────────────────────────────
 
 
@@ -203,7 +235,9 @@ def test_dispatcher_kinds_in_order():
         "cast",
         "skeleton",
         "dialogues",
+        "locations",
         "shots",
+        "camera",
         "backgrounds",
         "qc",
         "style",
@@ -211,6 +245,7 @@ def test_dispatcher_kinds_in_order():
         "fix",
         "check",
         "prompts",
+        "prompts_v2",
     ]
 
 

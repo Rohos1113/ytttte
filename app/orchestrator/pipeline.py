@@ -209,6 +209,10 @@ async def advance_project(session: AsyncSession, project: Project, bot: Any = No
                 await generate_hero.run(session, project, bot)
             elif status is ProjectStatus.generating_items:
                 await generate_items.run(session, project, bot)
+            elif status is ProjectStatus.generating_locations:
+                from app.orchestrator.steps import generate_locations
+
+                await generate_locations.run(session, project, bot)
             elif status is ProjectStatus.generating_backgrounds:
                 await generate_backgrounds.run(session, project, bot)
             elif status in (

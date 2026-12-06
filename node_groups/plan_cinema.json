@@ -2,7 +2,7 @@
   "version": 1,
   "group_id": "plan_cinema",
   "title": "Кино по плану",
-  "description": "Ролик из project.general_plan без закадра: сцены по плану (код + GPT, гейт R-PLAN-COVER) → персонажи (R-CAST-DUP) → каркас сцен (Frame.attrs, voiceover_text=\"\") → диалоги (attrs[\"речь\"], R-DLG-FORM/SPEAKER) → шоты (кадры, R-DLG-SHOT) → фоны (читают кадры: Entity(background) f0N на повторяющиеся локации, у сцены attrs[\"фон\"], R-BG-REF) → QC (семантика + диалоги + фон) → стиль (код, лимит 4877) → отчёт. project_meta source_mode=plan, VO-гейты отключены (vo_mode=False). Вместе с script_frames_qc не ставится. Модель всех нод группы: gpt-6.1-sol-52pay, мышление medium.",
+  "description": "Ролик из project.general_plan без закадра: сцены по плану (код + GPT, гейт R-PLAN-COVER) → персонажи (R-CAST-DUP) → каркас сцен (Frame.attrs, voiceover_text=\"\") → диалоги (attrs[\"речь\"], R-DLG-FORM/SPEAKER) → локации (паспорта пространства, locations_passport_ru) → шоты (кадры, R-DLG-SHOT) → фоны (читают кадры: Entity(background) f0N на повторяющиеся локации, у сцены attrs[\"фон\"], R-BG-REF) → QC (семантика + диалоги + фон) → стиль (код, лимит 4877) → отчёт. project_meta source_mode=plan, VO-гейты отключены (vo_mode=False). Вместе с script_frames_qc не ставится. Модель всех нод группы: gpt-6.1-sol-52pay, мышление medium.",
   "category": "planning",
   "default_after_type": "plan",
   "nodes": [
@@ -75,14 +75,65 @@
       "reasoning_effort": "medium"
     },
     {
-      "local_key": "pk_backgrounds",
+      "local_key": "pk_locations",
       "node_type": "excel_gpt",
-      "label": "Фоны",
-      "description": "Кадры всех сцен (attrs[\"кадры\"]) → Entity(type=background, code=f0N) только для повторяющихся локаций: место, описание, свет, время, промт; у сцены attrs[\"фон\"] и у кадров фон_код. Правила объединения — в промте plan_backgrounds: кадры одной сцены с одной локацией = один фон, продолжение берёт прежний код, одиночное место карточки не заводит. Гейт R-BG-REF.",
-      "preferred_id": "n_excel_gpt_pk_backgrounds",
+      "label": "Локации",
+      "description": "Сцены и диалоги → паспорта локаций до раскадровки: постоянная планировка, ориентиры, входы и выходы, положение объектов. Промт locations_passport_ru. Шоты используют паспорт для непрерывности пространства; нода не рисует PNG.",
+      "preferred_id": "n_excel_gpt_pk_locations",
       "dx": 1500.0,
       "dy": 0.0,
-      "prompt_variant": "plan_backgrounds",
+      "prompt_variant": "locations_passport_ru",
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "project_file",
+        "transport": "api"
+      },
+      "model_id": "gpt-6.1-sol-52pay",
+      "reasoning_effort": "medium"
+    },
+    {
+      "local_key": "pk_logic",
+      "node_type": "excel_gpt",
+      "label": "Логика",
+      "description": "Сцена + речь + паспорт места → занятия до сцены, входы с источником, цепочка микродействий с причинами, предметы и состояние после. Промт scene_logic_ru. Поле attrs[логика_сцены]; «Шоты» читают его как обязательный вход.",
+      "preferred_id": "n_excel_gpt_pk_logic",
+      "dx": 1650.0,
+      "dy": 0.0,
+      "prompt_variant": "scene_logic_ru",
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "project_file",
+        "transport": "api"
+      },
+      "model_id": "gpt-6.1-sol-52pay",
+      "reasoning_effort": "medium"
+    },
+    {
+      "local_key": "pk_shots",
+      "node_type": "excel_gpt",
+      "label": "Шоты",
+      "description": "Сцена, речь, логика и паспорт локации → шоты с действием и обязательной съемкой внутри каждого кадра: независимые начало/конец, план, ракурс, точка, высота, направление, фокус, видимые, движение и стык. Число шотов определяется содержанием, без квоты. Камера не придумывается второй нодой.",
+      "preferred_id": "n_excel_gpt_pk_shots",
+      "dx": 1800.0,
+      "dy": 0.0,
+      "prompt_variant": "scenes_to_frames_plan_ru",
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "project_file",
+        "transport": "api"
+      },
+      "model_id": "gpt-6.1-sol-52pay",
+      "reasoning_effort": "medium"
+    },
+    {
+      "local_key": "pk_camera",
+      "node_type": "excel_gpt",
+      "label": "Камера",
+      "description": "Проверка и совместимый экспорт съемки из текущих Шотов без вызова модели. Единственный источник — кадры[].съемка; старые отдельные постановки не используются. При отсутствии съемки требуется новый прогон Шотов.",
+      "preferred_id": "n_excel_gpt_pk_camera",
+      "dx": 1950.0,
+      "dy": -180.0,
+      "prompt_variant": "camera_plan_ru",
       "slot_overflow": true,
       "operator_config": {
         "outputMode": "artifact",
@@ -92,18 +143,18 @@
       "reasoning_effort": "medium"
     },
     {
-      "local_key": "pk_shots",
+      "local_key": "pk_backgrounds",
       "node_type": "excel_gpt",
-      "label": "Шоты",
-      "description": "Сцена + речь + место/фон → apply-ops {\"frame_uuid\": \"<uuid сцены>\", \"fields\": {\"кадры\": [...]}}, 1–6 кадров; реплики раскладываются по кадрам (говорит/реплика), поля «закадр» нет. Промт scenes_to_frames_plan_ru. Код проверяет диалоги через shots_dialogue_problems.",
-      "preferred_id": "n_excel_gpt_pk_shots",
-      "dx": 1800.0,
+      "label": "Фоны",
+      "description": "Кадры всех сцен (attrs[\"кадры\"]) → Entity(type=background, code=f0N) только для повторяющихся локаций: место, описание, свет, время, промт; у сцены attrs[\"фон\"] и у кадров фон_код. Правила объединения — в промте plan_backgrounds: кадры одной сцены с одной локацией = один фон, продолжение берёт прежний код, одиночное место карточки не заводит. Гейт R-BG-REF.",
+      "preferred_id": "n_excel_gpt_pk_backgrounds",
+      "dx": 2100.0,
       "dy": 0.0,
-      "prompt_variant": "scenes_to_frames_plan_ru",
+      "prompt_variant": "plan_backgrounds",
       "slot_overflow": true,
       "operator_config": {
-        "outputMode": "project_file",
-        "transport": "api"
+        "outputMode": "artifact",
+        "transport": "code"
       },
       "model_id": "gpt-6.1-sol-52pay",
       "reasoning_effort": "medium"
@@ -228,16 +279,31 @@
     ],
     [
       "pk_dialogues",
-      "pk_backgrounds",
+      "pk_locations",
       "after"
     ],
     [
-      "pk_backgrounds",
+      "pk_locations",
+      "pk_logic",
+      "after"
+    ],
+    [
+      "pk_logic",
       "pk_shots",
       "after"
     ],
     [
       "pk_shots",
+      "pk_camera",
+      "after"
+    ],
+    [
+      "pk_camera",
+      "pk_backgrounds",
+      "after"
+    ],
+    [
+      "pk_backgrounds",
       "pk_check",
       "after"
     ],

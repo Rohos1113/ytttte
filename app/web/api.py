@@ -85,6 +85,9 @@ from app.web.routers import (
     llm_costs as llm_costs_router,
 )
 from app.web.routers import (
+    location_images as location_images_router,
+)
+from app.web.routers import (
     me as me_router,
 )
 from app.web.routers import (
@@ -593,6 +596,7 @@ def create_app() -> FastAPI:
     app.include_router(observations_router.router, prefix=API_PREFIX)
     app.include_router(observations_router.timeline_router, prefix=API_PREFIX)
     app.include_router(project_ops_router.router, prefix=API_PREFIX)
+    app.include_router(location_images_router.router, prefix=API_PREFIX)
     app.include_router(generation_options_router.router, prefix=API_PREFIX)
     app.include_router(generation_router.router, prefix=API_PREFIX)
     app.include_router(config_presets_router.router, prefix=API_PREFIX)

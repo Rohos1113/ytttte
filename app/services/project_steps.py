@@ -600,6 +600,15 @@ async def start_step(
         strict=require_node_fsm,
         explicit_ui_start=explicit_ui_start,
     )
+    if explicit_ui_start and prepare_key and (step_code == "excel_gpt" or step_code.startswith("enrich_")):
+        # A real own-node restart is not a leftover worker tick. Do not rely
+        # on graph-derived tail clearing: overflow/group keys may be absent
+        # there. Preserve every other completed node and all saved outputs.
+        meta = dict(project.meta or {})
+        meta["excel_gpt_completed_keys"] = [
+            key for key in meta.get("excel_gpt_completed_keys", []) if str(key) != prepare_key
+        ]
+        project.meta = meta
     # Этап 2 (E.1): ▶ оператора снимает осиротевшую метку рестарта —
     # воркер снова подхватывает проект (resume с курсора).
     meta = dict(project.meta or {})
@@ -608,6 +617,19 @@ async def start_step(
         meta.pop("orphaned_running_status", None)
         project.meta = meta
         logger.info("[#{}] start_step: orphaned_running снят (▶)", project.id)
+    if step_code == "bg":
+        from app.services.plan_cinema.background_reference import set_reference_retry_run
+
+        set_reference_retry_run(project, explicit_ui_start=explicit_ui_start)
+    if step_code == "loc":
+        import uuid
+
+        meta = dict(project.meta or {})
+        if explicit_ui_start:
+            meta["locations_retry_run"] = uuid.uuid4().hex
+        else:
+            meta.pop("locations_retry_run", None)
+        project.meta = meta
     project.status = running_status
     project.updated_at = datetime.utcnow()
     await session.flush()

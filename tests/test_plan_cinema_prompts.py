@@ -166,7 +166,8 @@ def test_problems_reject_lost_and_empty_cards():
 
 def test_node_spec_registered_after_fix():
     kinds = [spec.kind for spec in nodes.plan_cinema_node_specs()]
-    assert kinds[-1] == "prompts"
+    assert kinds.index("prompts") > kinds.index("fix")
+    assert kinds[-1] == "prompts_v2"
     spec = nodes.plan_cinema_node_spec("n_excel_gpt_pk_prompts")
     assert spec is not None
     assert spec.label == "Промты картинок"

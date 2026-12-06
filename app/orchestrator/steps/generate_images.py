@@ -753,20 +753,18 @@ async def run(session: AsyncSession, project: Project, bot: Any = None) -> None:
     if project.status is not ProjectStatus.generating_images:
         return
     logger.info("[#{}] generate_images starting", project.id)
-    # Параллельно: видеопромты из image_prompt, не останавливая img.
-    try:
-        from app.services.anim_pr_sidecar import ensure_anim_pr_sidecar
+    from app.services.plan_cinema.scene_scope import select_scenes, selected_scene_numbers
 
-        ensure_anim_pr_sidecar(project.id)
-    except Exception:  # noqa: BLE001
-        logger.warning("[#{}] anim_pr_sidecar: не стартовал", project.id, exc_info=True)
+    scene_numbers = selected_scene_numbers(project)
+    # V2 must validate its own shot references before any paid side work.
+    # The legacy animation sidecar consumes scene/K1 projections, not v2 shots.
 
     # PNG на диске без Artifact (после partial wipe / restore) → подтянуть в БД,
     # иначе шаг «всё есть» по диску, а compute_actual_status видит дыры.
     try:
         from app.services.artifact_recovery import recover_scene_images_from_disk
 
-        recovered = await recover_scene_images_from_disk(session, project)
+        recovered = await recover_scene_images_from_disk(session, project) if scene_numbers is None else []
         if recovered:
             logger.info(
                 "[#{}] generate_images: scene_image с диска для кадров {}",
@@ -790,11 +788,27 @@ async def run(session: AsyncSession, project: Project, bot: Any = None) -> None:
         if not frame_is_archived(fr)
     ]
 
+    frames = select_scenes(frames, scene_numbers)
     if not frames:
         # Кнопки «Импорт Excel» в UI нет: `excel_io.import_project_xlsx`
         # не подключён ни к одному роуту (docs/openspec/docs-inventory.md).
         # Не отправляем оператора искать несуществующее.
         raise RuntimeError("нет кадров в БД — сначала шаг «Разбивка на блоки» (split).")
+
+    from app.services.plan_cinema.image_prompts_v2_images import render_v2_project, v2_project
+
+    if v2_project(frames):
+        await render_v2_project(session, project, frames)
+        return
+    if scene_numbers is not None:
+        raise RuntimeError("Частичный запуск картинок требует готовых image_prompt_v2 выбранных сцен")
+
+    try:
+        from app.services.anim_pr_sidecar import ensure_anim_pr_sidecar
+
+        ensure_anim_pr_sidecar(project.id)
+    except Exception:  # noqa: BLE001
+        logger.warning("[#{}] anim_pr_sidecar: не стартовал", project.id, exc_info=True)
 
     # Платная генерация не стартует на промтах-заглушках «нет исходных данных».
     from app.generation_options import hollow_prompts_allowed

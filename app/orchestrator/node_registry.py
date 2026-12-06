@@ -66,6 +66,9 @@ WORK_NODES: dict[str, WorkNodeSpec] = {
     ),
     "hero": WorkNodeSpec("hero", "hero", ProjectStatus.generating_hero, ProjectStatus.hero_ready),
     "items": WorkNodeSpec("items", "items", ProjectStatus.generating_items, ProjectStatus.items_ready),
+    "locations": WorkNodeSpec(
+        "locations", "loc", ProjectStatus.generating_locations, ProjectStatus.locations_ready,
+    ),
     # Фоны локаций: PNG по карточкам pk_backgrounds, стоят перед «Картинками».
     "backgrounds": WorkNodeSpec(
         "backgrounds",
@@ -143,6 +146,7 @@ LINEAR_NODE_TYPES: list[str] = [
     "sd_assemble",
     "hero",
     "items",
+    "locations",
     "backgrounds",
     "enrich_1",
     "enrich_2",

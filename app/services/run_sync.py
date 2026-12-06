@@ -1506,6 +1506,15 @@ async def _reconcile_stale_node_runs(
                     continue
                 if nr.status not in (NodeRunStatus.running, NodeRunStatus.queued):
                     continue
+                # Пульс обработчика: файл обновлялся только что — нода живая,
+                # даже если lease этого процесса реконсайлеру не виден.
+                from app.services.node_run_heartbeat import is_fresh as _pulse_fresh
+
+                if nr.node_key and _pulse_fresh(run.project_id, nr.node_key):
+                    continue
+                touched = nr.updated_at or nr.started_at
+                if touched is not None and now - touched < grace:
+                    continue
                 if require_no_live_task:
                     if live:
                         continue

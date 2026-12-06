@@ -35,6 +35,7 @@ _NO_FRAMES_REQUIRED: frozenset[ProjectStatus] = frozenset(
         # Герои/предметы на графе тоже часто до разбивки.
         ProjectStatus.generating_hero,
         ProjectStatus.generating_items,
+        ProjectStatus.generating_locations,
     }
 )
 
@@ -71,6 +72,18 @@ async def ready_status_confirmed_by_data(
     ready_status: ProjectStatus,
 ) -> bool:
     """True если данные в БД подтверждают *_ready (не шаблон/заглушка)."""
+    if ready_status is ProjectStatus.locations_ready:
+        from app.services.plan_cinema.locations_render import gallery
+
+        try:
+            result = await gallery(session, project)
+        except Exception:  # A missing/invalid passport or media contract is not ready.
+            return False
+        return bool(result["total"]) and all(
+            item["exists"] and item["current_settings_match"] and not item.get("error")
+            for item in result["items"]
+        )
+
     # frames_ready: кадры есть + (split_completed ИЛИ статус уже frames_ready).
     # Не требуем длинный general_plan и НЕ смотрим stale NodeRun.done —
     # иначе recompute после разбивки откатывает в `new` и цепочка встаёт.

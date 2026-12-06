@@ -227,6 +227,51 @@ def collect_source_prompts(project: Project, node_key: str) -> list[dict[str, An
             "path": None,
             "error": None,
         }
+        from app.services.plan_cinema.nodes import CODE_ONLY_KINDS, plan_cinema_node_spec
+
+        spec = plan_cinema_node_spec(src)
+        if spec is not None:
+            if spec.kind in CODE_ONLY_KINDS or not spec.prompt_variant:
+                entry["error"] = "нода выполняется кодом и не имеет мастер-промта"
+                entry["source"] = "plan_cinema_code"
+                out.append(entry)
+                continue
+            try:
+                from app.services.node_config import prompt_slots_for_node
+                from app.services.plan_cinema.prompt_resolution import resolve_group_prompt
+                from app.services.prompt_library import node_group_prompts_dir
+
+                text_s = resolve_group_prompt(project, src, spec).strip()
+                meta = project.meta if isinstance(project.meta, dict) else {}
+                overrides = getattr(project, "gpt_text_overrides", None)
+                override = overrides.get(src) if isinstance(overrides, dict) else None
+                custom = meta.get("custom_prompts")
+                custom = custom.get(src) if isinstance(custom, dict) else None
+                if isinstance(custom, dict):
+                    custom = custom.get("main")
+                has_custom = any(
+                    isinstance(value, str) and value.strip() for value in (override, custom)
+                )
+                selected = prompt_slots_for_node(meta, src).get("main")
+                if has_custom:
+                    variant, source, path = None, "plan_cinema_node_custom", None
+                elif selected:
+                    variant = str(selected).removesuffix(".md")
+                    # Selected text can live only in the prompt DB. Never claim
+                    # the style-context path is its actual storage location.
+                    source, path = "plan_cinema_node_selected", None
+                else:
+                    variant, source = spec.prompt_variant, "plan_cinema_group_template"
+                    path = node_group_prompts_dir("plan_cinema") / f"{variant}.md"
+                entry.update(
+                    ok=bool(text_s), chars=len(text_s), text=text_s,
+                    variant=variant, source=source, path=str(path) if path else None,
+                    error=None if text_s else "пустой промт источника",
+                )
+            except Exception as exc:  # noqa: BLE001
+                entry["error"] = f"промт plan_cinema не прочитан: {exc}"
+            out.append(entry)
+            continue
         if not step:
             entry["error"] = "нет step-кода для промта источника"
             out.append(entry)

@@ -701,6 +701,7 @@ async def run_project_step(
     mode: str = Query("resume", pattern="^(full|resume)$"),
     force_wipe: bool | None = None,
     only_node: bool = False,
+    scene_numbers: Annotated[list[int] | None, Query()] = None,
     run_cap_credits: Annotated[float | None, Query(gt=0, le=1_000_000)] = None,
     run_tag: Annotated[str | None, Query(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_-]+$")] = None,
     action_operator: Annotated[str | None, Header(alias="X-Action-Layer-Operator")] = None,
@@ -718,6 +719,28 @@ async def run_project_step(
     p = await session.get(Project, project_id)
     if p is None:
         raise HTTPException(status_code=404, detail="project not found")
+    # A partial run is explicit, single-node, and validated before any state change.
+    from app.services.plan_cinema.scene_scope import SCOPE_KEY, select_scenes, validate_scene_numbers
+
+    requested_scope = None
+    if scene_numbers is not None:
+        if not only_node or not node_key or force_wipe is True:
+            raise HTTPException(status_code=400, detail="Выбор сцен требует only_node=true, node_key и запуск без wipe")
+        if step_code not in {"excel_gpt", "img", "bg"}:
+            raise HTTPException(status_code=400, detail="Выбор сцен не поддерживается этим шагом")
+        if step_code == "excel_gpt":
+            from app.services.plan_cinema.nodes import plan_cinema_node_spec
+
+            spec = plan_cinema_node_spec(node_key)
+            if spec is None or spec.kind not in {"backgrounds", "prompts_v2"}:
+                raise HTTPException(status_code=400, detail="Эта нода не поддерживает выбор сцен")
+        try:
+            requested_scope = validate_scene_numbers(scene_numbers)
+            from app.services.plan_cinema.apply import load_scenes
+
+            select_scenes(await load_scenes(session, p), requested_scope)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     # Кто просит запуск: без этого не понять, нода стартовала «сама» или её
     # дёрнули из браузера/агента. Пишем клиента, UA, referer и заголовки слоя действий.
     try:
@@ -765,6 +788,13 @@ async def run_project_step(
     from app.services import spend_guard
 
     _meta = dict(p.meta or {})
+    if requested_scope is None:
+        _meta.pop(SCOPE_KEY, None)
+    else:
+        _meta[SCOPE_KEY] = {
+            "node_key": node_key, "scene_numbers": requested_scope,
+            "previous_status": p.status.value,
+        }
     if run_cap_credits is not None and run_tag:
         _meta[spend_guard.CHAIN_BUDGET_META] = spend_guard.chain_budget_meta(
             project_id, run_cap_credits, run_tag

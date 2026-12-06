@@ -25,6 +25,7 @@ UI: ``web/src/components/canvas/node-llm-json-dialog.tsx`` (кнопка «JSON 
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -326,6 +327,13 @@ def _meta_result_paths(project: Project, node_key: str) -> list[Path]:
     return found
 
 
+def _internal_semantic_diagnostic(name: str) -> bool:
+    """Internal review/checkpoints are not primary result tables; keep on disk."""
+    return name in {"dialogues-semantic-audit.json", "shots-checkpoints.json"} or bool(
+        re.fullmatch(r"shots-scene-\d{3}-(?:attempt-\d+|candidate)\.json", name)
+    )
+
+
 def collect_node_llm_documents(project: Project, node_key: str) -> list[dict[str, Any]]:
     """Все документы ответа ЛЛМ для ноды: файлы ноды + поля проекта/meta."""
     node_type, _label = _node_info(project, node_key)
@@ -341,6 +349,7 @@ def collect_node_llm_documents(project: Project, node_key: str) -> list[dict[str
         doc
         for doc in _scan_text_dir(_upload_dir(project, node_key), "file:")
         if str(Path(str(doc["path"])).resolve()).lower() not in covered
+        and not _internal_semantic_diagnostic(str(doc.get("name") or ""))
     ]
     # gpt_reply_raw.txt — тот же ответ; дубликат по размеру не показываем.
     sizes = {str(d["name"]): int(d["size"]) for d in file_docs}

@@ -6,6 +6,8 @@ import contextlib
 import re
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Body, Depends, File, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
@@ -1725,9 +1727,25 @@ async def montage_board_shot_image_regen(
     cards = _shot_cards_of(frame)
     card = _shot_card_of(cards, card_id)
     prompt = str(card.get("промт_картинки") or "").strip()
-    if not prompt:
-        raise HTTPException(status_code=400, detail="у шота нет промта картинки")
-    refs = shots_render._ref_files(p, card)
+    render_options: dict[str, Any] = {}
+    if "image_prompt_v2" in card:
+        from app.services.plan_cinema.image_prompt_refs_v2 import resolve_card_refs
+
+        try:
+            resolved = await resolve_card_refs(session, p, card)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        prompt = resolved.prompt
+        refs = resolved.refs
+        render_options = {
+            "preserve_prompt": True,
+            "fingerprint": resolved.fingerprint,
+            "source_fingerprint": resolved.source_fingerprint,
+        }
+    else:
+        if not prompt:
+            raise HTTPException(status_code=400, detail="у шота нет промта картинки")
+        refs = shots_render._ref_files(p, card)
     path = await shots_render.render_one(
         session,
         p,
@@ -1736,6 +1754,7 @@ async def montage_board_shot_image_regen(
         prompt=prompt,
         refs=refs,
         force=True,
+        **render_options,
     )
     await commit_with_retry(session)
     if path is None:
@@ -2042,14 +2061,14 @@ async def montage_board_upload_music(
 @router.get("/{project_id}/assets")
 async def list_project_assets(
     project_id: int,
-    kind: str = Query("all", pattern="^(all|hero|items|backgrounds|images|videos|audio|final|text)$"),
+    kind: str = Query("all", pattern="^(all|hero|items|locations|backgrounds|images|videos|audio|final|text)$"),
     session: AsyncSession = Depends(get_session),
 ) -> list[dict]:
     p = _project_or_404(await session.get(Project, project_id))
     out: list[dict] = []
 
     # DB artifacts
-    if kind in ("all", "hero", "items", "backgrounds", "images", "videos", "audio", "final"):
+    if kind in ("all", "hero", "items", "locations", "backgrounds", "images", "videos", "audio", "final"):
         from sqlalchemy import select
 
         arts = (
@@ -2058,6 +2077,7 @@ async def list_project_assets(
         kind_map = {
             "hero": {ArtifactKind.hero_reference},
             "items": {ArtifactKind.item_reference},
+            "locations": {ArtifactKind.location_reference},
             "backgrounds": {ArtifactKind.background_reference},
             "images": {ArtifactKind.scene_image},
             "videos": {ArtifactKind.scene_video},
@@ -2066,6 +2086,8 @@ async def list_project_assets(
         }
         for a in arts:
             if kind != "all" and a.kind not in kind_map.get(kind, set()):
+                continue
+            if a.kind == ArtifactKind.location_reference and (a.meta or {}).get("archived") is True:
                 continue
             rel = _rel_path(a.path) if a.path else None
             out.append(
@@ -2184,7 +2206,7 @@ async def replace_hero_image(
     if not content:
         raise HTTPException(status_code=400, detail="empty file")
 
-    chars_dir = p.data_dir / (("items" if item_index else "characters"))
+    chars_dir = p.data_dir / ("items" if item_index else "characters")
     chars_dir.mkdir(parents=True, exist_ok=True)
 
     dest: Path
@@ -2326,7 +2348,7 @@ async def regenerate_hero_character(
     артефакта, классический — берёт первую неодобренную пару, поэтому для него
     кладём HITL-подсказку `regenerate` на нужный (hero_index, variation_index).
     """
-    from app.models import Entity, HITLDecision, HITLKind, HITLRequest
+    from app.models import HITLDecision, HITLKind, HITLRequest
 
     p = _project_or_404(await session.get(Project, project_id))
     clean = (code or "").strip()
@@ -2417,7 +2439,9 @@ async def list_background_images(
     )
 
     p = _project_or_404(await session.get(Project, project_id))
-    rows = await plan_apply.load_backgrounds(session, p)
+    from app.services.plan_cinema.background_sheets import expand_sheets
+
+    rows = expand_sheets(await plan_apply.load_backgrounds(session, p))
     style = style_state(p)
     items: list[dict] = []
     for code in sorted((rows or {}).keys()):
@@ -2439,6 +2463,11 @@ async def list_background_images(
                 "final_prompt": info["prompt"],
                 "final_prompt_chars": len(info["prompt"]),
                 "final_prompt_trimmed": bool(info.get("trimmed")),
+                "layout_reference": info.get("layout_reference") or {},
+                "reference_required": bool(info.get("reference_required")),
+                "location_code": attrs.get("location_code", code),
+                "sheet_number": attrs.get("sheet_number"),
+                "sheet_panels": attrs.get("sheet_panels", []),
                 "file_path": str(path),
                 "exists": exists,
                 "size": path.stat().st_size if exists else 0,
@@ -2464,13 +2493,28 @@ async def list_background_images(
     }
 
 
+class RegenerateWithPromptBody(BaseModel):
+    """Optional complete replacement prompt for explicit regeneration."""
+
+    prompt: str | None = None
+
+
 @router.post("/{project_id}/backgrounds/{code}/regenerate")
 async def regenerate_background_image(
     project_id: int,
     code: str,
+    body: RegenerateWithPromptBody | None = Body(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """Перерисовать PNG одного фона: снести файл и нарисовать заново со стилем проекта."""
+    """Перерисовать PNG одного фона: снести файл и нарисовать заново со стилем проекта.
+
+    Новый промт (проверка с перегенерацией) — полный текст листа: сохраняем его
+    в ``meta.background_prompt_overrides[code]`` и рисуем им. Пусто — прежнее
+    поведение (промт из карточки/принятых видов). Сохранённый оверрайд читается
+    и при обычном ▶, иначе повторная перерисовка вернула бы старый промт.
+    """
+    from sqlalchemy.orm.attributes import flag_modified
+
     from app.services.plan_cinema import apply as plan_apply
     from app.services.plan_cinema.backgrounds_render import (
         background_path,
@@ -2482,23 +2526,33 @@ async def regenerate_background_image(
 
     p = _project_or_404(await session.get(Project, project_id))
     clean = (code or "").strip()
-    rows = await plan_apply.load_backgrounds(session, p)
+    from app.services.plan_cinema.background_sheets import expand_sheets
+
+    regen_prompt = (body.prompt or "").strip() if body else ""
+    if regen_prompt:
+        meta = dict(p.meta or {})
+        overrides = meta.get("background_prompt_overrides")
+        overrides = dict(overrides) if isinstance(overrides, dict) else {}
+        overrides[clean] = regen_prompt
+        meta["background_prompt_overrides"] = overrides
+        p.meta = meta
+        flag_modified(p, "meta")
+        logger.info("[#{}] фон {}: новый промт из проверки ({} симв)", p.id, clean, len(regen_prompt))
+
+    rows = expand_sheets(await plan_apply.load_backgrounds(session, p))
     attrs = dict((rows or {}).get(clean) or {})
     if not attrs:
         raise HTTPException(status_code=404, detail=f"фона {clean} нет в реестре")
-    # Промт = карточка + STYLE-блок стиля проекта (тот же, что у кадров).
+    # The separate Locations node owns this input; never generate it here.
+    # Промт = карточка + STYLE-блок и явное назначение приложенного образца.
     info = build_background_prompt(p, attrs)
-    prompt = str(info.get("prompt") or "").strip()
+    overrides = (p.meta or {}).get("background_prompt_overrides")
+    saved_prompt = str((overrides or {}).get(clean) or "").strip() if isinstance(overrides, dict) else ""
+    prompt = regen_prompt or saved_prompt or str(info.get("prompt") or "").strip()
     if not prompt:
         raise HTTPException(status_code=400, detail=f"у фона {clean} пустой промт")
     path = background_path(p, clean)
     removed = False
-    try:
-        if path.is_file():
-            path.unlink()
-            removed = True
-    except OSError as e:  # noqa: BLE001
-        logger.warning("[#{}] фон {}: файл не удалён ({})", p.id, clean, e)
     made = await render_one(
         session,
         p,
@@ -2506,9 +2560,13 @@ async def regenerate_background_image(
         prompt=prompt,
         force=True,
         style=info.get("style") or None,
+        preserve_prompt=bool(info.get("preserve_prompt")) or bool(regen_prompt or saved_prompt),
+        layout_reference=info.get("layout_reference") or None,
     )
     if made is not None:
-        await record_artifact(session, p, code=clean, path=made)
+        await record_artifact(session, p, code=clean, path=made, extra={
+            key: attrs[key] for key in ("location_code", "sheet_number", "sheet_panels", "source_key") if key in attrs
+        })
         remember_style(p, info)
         await commit_with_retry(session)
     await publish_project_event(
@@ -2529,6 +2587,7 @@ async def regenerate_background_image(
         "final_prompt": prompt,
         "final_prompt_chars": len(prompt),
         "final_prompt_trimmed": bool(info.get("trimmed")),
+        "layout_reference": info.get("layout_reference") or {},
     }
 
 
@@ -2558,7 +2617,9 @@ async def replace_background_image(
 
     p = _project_or_404(await session.get(Project, project_id))
     clean = (code or "").strip()
-    rows = await plan_apply.load_backgrounds(session, p)
+    from app.services.plan_cinema.background_sheets import expand_sheets
+
+    rows = expand_sheets(await plan_apply.load_backgrounds(session, p))
     if clean not in dict(rows or {}):
         raise HTTPException(status_code=404, detail=f"фона {clean} нет в реестре")
     if not file.filename:
@@ -2609,7 +2670,14 @@ async def preview_background_prompt(
 
     p = _project_or_404(await session.get(Project, project_id))
     clean = (code or "").strip()
-    rows = await plan_apply.load_backgrounds(session, p)
+    from app.services.plan_cinema.background_sheets import expand_sheets
+    from app.services.plan_cinema.backgrounds_render import load_view_context
+
+    raw_rows = await plan_apply.load_backgrounds(session, p)
+    rows = expand_sheets(raw_rows)
+    view_context = await load_view_context(session, p, raw_rows)
+    if view_context:
+        rows = expand_sheets(raw_rows, view_context=view_context)
     attrs = dict((rows or {}).get(clean) or {})
     if not attrs:
         raise HTTPException(status_code=404, detail=f"фона {clean} нет в реестре")
@@ -4011,3 +4079,89 @@ async def upload_node_background(
 
     preview_url = f"/api/files?path={quote(str(target.resolve()))}"
     return {"ok": True, "preview_url": preview_url}
+
+
+@router.get("/{project_id}/backgrounds/{code}/views/{view_id}/prompt")
+async def preview_single_background_view_prompt(
+    project_id: int,
+    code: str,
+    view_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Preview the selected view contract, including material/light instructions."""
+    from app.services.plan_cinema import apply as plan_apply
+    from app.services.plan_cinema.background_reference import single_view_prompt
+
+    p = _project_or_404(await session.get(Project, project_id))
+    attrs = (await plan_apply.load_backgrounds(session, p)).get(code)
+    if not attrs:
+        raise HTTPException(status_code=404, detail="Локация не найдена")
+    try:
+        return single_view_prompt(p, attrs, view_id, require_reference_ready=False)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+
+@router.post("/{project_id}/backgrounds/{code}/views/{view_id}/regenerate")
+async def generate_single_background_view(
+    project_id: int,
+    code: str,
+    view_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Generate one accepted background view using the location reference."""
+
+    from app.services.plan_cinema import apply as plan_apply
+    from app.services.plan_cinema.background_reference import single_view_prompt
+    from app.services.plan_cinema.backgrounds_render import background_path, record_artifact, render_one
+
+    p = _project_or_404(await session.get(Project, project_id))
+    rows = await plan_apply.load_backgrounds(session, p)
+    attrs = dict(rows.get(code) or {})
+    if not attrs or attrs.get("background_plan_version") != 2:
+        raise HTTPException(status_code=404, detail="нет принятой локации")
+    try:
+        info = single_view_prompt(p, attrs, view_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    output_code = f"{code}-{view_id}"
+    path = background_path(p, output_code)
+    if path.exists():
+        raise HTTPException(status_code=409, detail="одиночный вид уже существует; не перезаписываю автоматически")
+    made = await render_one(session, p, code=output_code, prompt=info["prompt"],
+                            style=info["style"], force=False, preserve_prompt=True,
+                            layout_reference=info["layout_reference"])
+    if made is None:
+        raise HTTPException(status_code=502, detail="не получена картинка одиночного вида")
+    await record_artifact(session, p, code=output_code, path=made, extra={
+        "location_code": code, "view_id": view_id, "source_key": attrs.get("source_key"),
+        "render_contract": "single_view_with_location_reference"})
+    await commit_with_retry(session)
+    await publish_project_event(p.id, event_type="project_updated", payload={"background_view": output_code})
+    return {"ok": True, "code": output_code, "file_path": str(made),
+            "preview_url": f"/api/files?path={made}", "final_prompt": info["prompt"],
+            "view_prompt": info["view_prompt"], "layout_reference": info["layout_reference"]}
+
+
+
+@router.post("/{project_id}/backgrounds/{code}/topdown")
+async def generate_background_topdown(
+    project_id: int,
+    code: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    from app.services.plan_cinema import apply as plan_apply
+    from app.services.plan_cinema.background_reference import reference_info
+    from app.services.plan_cinema.background_sheets import expand_sheets
+
+    p = _project_or_404(await session.get(Project, project_id))
+    rows = expand_sheets(await plan_apply.load_backgrounds(session, p))
+    attrs = dict(rows.get(code) or {})
+    if not attrs or attrs.get("background_sheet_version") != 1:
+        raise HTTPException(status_code=404, detail="нет принятой локации для образца сверху")
+    info = reference_info(p, attrs)
+    if not info.get("ready"):
+        raise HTTPException(status_code=409, detail="Локация ещё не создана: запусти отдельную ноду «Локации»")
+    return {"ok": True, "layout_reference": info,
+            "preview_url": f"/api/files?path={info['path']}"}

@@ -124,7 +124,9 @@ def test_scenes_prompt_asks_for_raw_plan() -> None:
     assert "{{ПЛАН}}" in text, "вход — сырой сценарий, плейсхолдер {{ПЛАН}}"
     assert "{{ПЛАН_С_НОМЕРАМИ}}" not in text, "код больше не режет план заранее"
     assert "{{TOPIC}}" not in text, "на входе только исходный текст"
-    assert "сформулируй 4–10 опорных точек сценария" in text
+    assert "Перед сценами выдели ВСЕ значимые действия и изменения" in text
+    assert "Нет целевого числа, минимального или максимального количества" in text
+    assert "Количество сцен не ограничено фиксированным потолком" in text
 
 
 def test_group_prompt_keeps_plan_placeholder(monkeypatch) -> None:
@@ -141,9 +143,9 @@ def test_group_prompt_keeps_plan_placeholder(monkeypatch) -> None:
 def test_legacy_prompt_rules_are_kept() -> None:
     text = _read(SCENES_PROMPT)
     for phrase in (
-        "Точки нужны для контроля порядка и полноты",
-        "Каждая точка попадает хотя бы в одну сцену",
-        "Текст входа не копируй",
+        "Не теряй события начала, середины и конца текста",
+        "Каждая точка входит хотя бы в одну сцену",
+        "Не копируй вход и не добавляй вымышленные происшествия",
     ):
         assert phrase in text, f"потеряно правило промта: {phrase}"
 
@@ -154,8 +156,8 @@ def test_legacy_prompt_rules_are_kept() -> None:
 def test_scenes_prompt_describes_insert_scene() -> None:
     text = _read(SCENES_PROMPT)
     # Контракт держится за само правило врезки, а не за его номер.
-    assert "### Врезка" in text
-    assert "1–2 кадра" in text
+    assert "true только у врезки в другое место" in text
+    assert "у врезки 1 или 2" in text
     for field in (
         "сцена_вставка",
         "возврат_к_сцене",
@@ -163,7 +165,7 @@ def test_scenes_prompt_describes_insert_scene() -> None:
         "кадров_макс",
     ):
         assert field in text, f"в промте нет поля врезки {field}"
-    assert "дословно повторяет место прерванной сцены" in text
+    assert "Место и время возвращения совпадают с прерванной сценой" in text
 
 
 def test_parse_keeps_insert_fields() -> None:
@@ -282,21 +284,33 @@ def test_coverage_passes_with_insert_pair() -> None:
 
 def _json_example(text: str) -> dict:
     match = re.search(r"```json\s*(.*?)```", text, re.S)
-    assert match, "в промте нет JSON-примера"
-    return json.loads(match.group(1))
+    if match:
+        return json.loads(match.group(1))
+    decoder = json.JSONDecoder()
+    for line in text.splitlines():
+        if line.lstrip().startswith("{"):
+            payload, _ = decoder.raw_decode(line.lstrip())
+            if isinstance(payload, dict):
+                return payload
+    raise AssertionError("в промте нет JSON-примера")
 
 
 def test_scenes_prompt_json_example_has_insert_fields() -> None:
     payload = _json_example(_read(SCENES_PROMPT))
     scenes = payload["сцены"]
-    assert len(scenes) >= 3
+    assert scenes
+    required = {"номер", "id_плана", "место", "персонажи", "предметы",
+                "событие", "примечание", "сцена", *INSERT_SCENE_KEYS}
     for scene in scenes:
-        assert set(INSERT_SCENE_KEYS) <= set(scene)
-    insert = [scene for scene in scenes if scene[SCENE_INSERT]]
-    returned = [scene for scene in scenes if scene[SCENE_RETURN_TO]]
-    assert insert and returned
-    assert insert[0][SCENE_MAX_SHOTS] == MAX_INSERT_SHOTS
-    assert returned[0][SCENE_KEEP_BACKGROUND] is True
+        assert required == set(scene)
+        assert scene["место"] and scene["событие"] and scene["сцена"]
+        assert isinstance(scene["персонажи"], list)
+        assert isinstance(scene["предметы"], list)
+        assert isinstance(scene["примечание"], str)
+        assert isinstance(scene[SCENE_INSERT], bool)
+        assert isinstance(scene[SCENE_RETURN_TO], int)
+        assert isinstance(scene[SCENE_KEEP_BACKGROUND], bool)
+        assert isinstance(scene[SCENE_MAX_SHOTS], int)
 
 
 def test_backgrounds_json_example_has_statics_and_moves() -> None:

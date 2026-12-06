@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from pathlib import Path
@@ -59,6 +60,18 @@ SPEECH_FIELD_NAMES: frozenset[str] = frozenset({"речь", "speech", "речь_
 BACKGROUND_FIELD_NAMES: frozenset[str] = frozenset(
     {"фон", "фон_сцены", "сцена_фон", "scene_background", "scene_bg"}
 )
+
+
+PARTICIPANT_FIELD_NAMES: frozenset[str] = frozenset({"персонажи", "characters", "persons"})
+
+
+def validate_scene_participants(raw: Any) -> list[str]:
+    """Never stringify lists or accept a character-expanded legacy roster."""
+    if not isinstance(raw, list) or any(
+        not isinstance(item, str) or len(item.strip()) < 2 for item in raw
+    ):
+        raise ApplyOpsError("plan_cinema: персонажи должны быть списком непустых имён/кодов, не строкой или буквами")
+    return list(raw)
 
 
 def validate_scene_speech(raw: Any, *, scope: str = "речь сцены") -> dict[str, Any]:
@@ -127,9 +140,9 @@ def validate_scene_speech(raw: Any, *, scope: str = "речь сцены") -> di
                 f"{scope}: монолог — ровно 1 реплика, пришло {len(replicas)}"
             )
     else:
-        if not 2 <= len(replicas) <= SPEECH_MAX_REPLICAS:
+        if len(replicas) < 2:
             raise ApplyOpsError(
-                f"{scope}: диалог — 2–{SPEECH_MAX_REPLICAS} реплик, "
+                f"{scope}: диалог — минимум 2 реплики, "
                 f"пришло {len(replicas)}"
             )
         speakers = {r["кто"] for r in replicas}
@@ -280,8 +293,14 @@ async def apply_scene_fields(
                 attrs["фон"] = normalize_scene_background_code(
                     value, scope=f"кадр {uuid}: attrs.фон"
                 )
+            elif name in PARTICIPANT_FIELD_NAMES:
+                participants = validate_scene_participants(value)
+                attrs["персонажи"] = participants
+                for alias in ("characters", "persons"):
+                    if alias in attrs:
+                        attrs[alias] = list(participants)
             else:
-                allowed = sorted(SPEECH_FIELD_NAMES | BACKGROUND_FIELD_NAMES)
+                allowed = sorted(SPEECH_FIELD_NAMES | BACKGROUND_FIELD_NAMES | PARTICIPANT_FIELD_NAMES)
                 raise ApplyOpsError(
                     f"plan_cinema: кадр {uuid}: неизвестное поле {key!r}; "
                     f"разрешены: {allowed}"
@@ -396,6 +415,11 @@ async def load_backgrounds(session: AsyncSession, project: Project) -> dict[str,
             if key == "место":
                 continue
             card[key] = str(attrs.get(key) or "")
+        if attrs.get("render_contract"):
+            card["render_contract"] = str(attrs["render_contract"])
+        if attrs.get("background_plan_version") == 2:
+            for key in ("background_plan_version", "location_id", "location_reference_code", "location_reference_attrs", "source_key", "camera_source_keys", "виды", "покрытие", "location_topdown_required"):
+                card[key] = copy.deepcopy(attrs.get(key))
         by_code[code] = card
     return by_code
 
@@ -445,8 +469,11 @@ async def apply_plan_ops(
             key: value
             for key, value in fields.items()
             if str(key).strip().lower().replace(" ", "_")
-            in (SPEECH_FIELD_NAMES | BACKGROUND_FIELD_NAMES)
+            in (SPEECH_FIELD_NAMES | BACKGROUND_FIELD_NAMES | PARTICIPANT_FIELD_NAMES)
         }
+        for key, value in scene_fields.items():
+            if str(key).strip().lower().replace(" ", "_") in PARTICIPANT_FIELD_NAMES:
+                validate_scene_participants(value)
         rest = {key: value for key, value in fields.items() if key not in scene_fields}
         if rest:
             core_ops.append({**op, "fields": rest})

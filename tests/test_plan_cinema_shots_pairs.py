@@ -4,8 +4,7 @@
 - П2: пара «старт/конец» этой цепочке не принадлежит — её делает отдельная нода,
   поэтому поля пары вычищаются из карточки;
 - П4: состояние кадров не телепортируется между кадрами;
-- П8: камера кадра с репликой задаётся правилом (диалог — «с плеча»,
-  монолог — КРУПНЫЙ фронт), а не «глухим фронтом» модели.
+- П8: план, ракурс и высота удаляются — их выбирает отдельная нода.
 
 Сети и БД нет: только чистые функции нормализации и разбора.
 """
@@ -92,7 +91,7 @@ def test_pair_fields_are_stripped_from_card() -> None:
     first = cards[0]
     for field in ("старт", "конец", "точность", "причина", "промт_старт", "промт_конец"):
         assert field not in first, field
-    assert first["промт_картинки"]
+    assert "промт_картинки" not in first
 
 
 def test_pair_fields_are_stripped_even_when_only_pair_prompt_exists() -> None:
@@ -101,13 +100,16 @@ def test_pair_fields_are_stripped_even_when_only_pair_prompt_exists() -> None:
     card["промт_конец"] = "Конец: дверь открыта"
     normalized = _normalize([card])[0]
     assert "промт_конец" not in normalized
-    assert normalized["промт_картинки"]
+    assert "промт_картинки" not in normalized
 
 
 def test_both_shot_prompts_forbid_pair_fields() -> None:
     for name in ("scenes_to_frames_plan_vo.md", "scenes_to_frames_plan_ru.md"):
         text = (PROMPTS / name).read_text(encoding="utf-8")
-        assert "полей пары «старт/конец»" in text
+        assert (
+            "полей пары «старт/конец»" in text
+            or "Не выводи" in text and "поля пары старт/конец" in text
+        )
         # пара не описана как поле карточки — только как запрет
         for field in ("старт", "конец", "точность", "причина", "промт_старт", "промт_конец"):
             assert f"| `{field}` |" not in text, field
@@ -144,7 +146,7 @@ def _dialog_speech() -> dict:
     }
 
 
-def test_dialogue_reply_gets_over_the_shoulder_camera() -> None:
+def test_dialogue_reply_drops_camera_fields_owned_by_later_node() -> None:
     cards = _normalize(
         [
             _card(1),
@@ -154,6 +156,7 @@ def test_dialogue_reply_gets_over_the_shoulder_camera() -> None:
                 где="Иван (c01) слева, Пётр (c05) справа",
                 говорит="c01",
                 реплика="Начинаем.",
+                реплика_id=1,
                 объект="двое",
             ),
             _card(
@@ -162,30 +165,30 @@ def test_dialogue_reply_gets_over_the_shoulder_camera() -> None:
                 где="Иван (c01) слева, Пётр (c05) справа",
                 говорит="c05",
                 реплика="Ждём приказ.",
+                реплика_id=2,
                 объект="двое",
             ),
         ],
         _dialog_speech(),
     )
     for shot in cards[1:]:
-        assert shot["план"] == "СРЕДНЕ-КРУПНЫЙ"
-        assert shot["ракурс"] == "с плеча"
-        assert shot["высота"] == "уровень глаз"
-        assert "план СРЕДНЕ-КРУПНЫЙ, ракурс с плеча, высота уровень глаз" in shot["промт_картинки"]
+        for field in ("план", "ракурс", "высота"):
+            assert field not in shot
+        assert "промт_картинки" not in shot
     assert cards[1]["объект"] == "двое"
 
 
-def test_monologue_reply_gets_close_up_camera() -> None:
+def test_monologue_reply_drops_camera_fields_owned_by_later_node() -> None:
     speech = {"тип": "монолог", "реплики": [{"кто": "c01", "текст": "Я вернусь."}]}
     cards = _normalize(
-        [_card(1, кто="Иван (c01)", говорит="c01", реплика="Я вернусь.")],
+        [_card(1, кто="Иван (c01)", говорит="c01", реплика="Я вернусь.", реплика_id=1)],
         speech,
     )
     shot = cards[0]
-    assert shot["план"] == "КРУПНЫЙ"
-    assert shot["ракурс"] == "фронт"
-    assert shot["объект"] == "лицо"
-    assert "план КРУПНЫЙ, ракурс фронт" in shot["промт_картинки"]
+    for field in ("план", "ракурс", "высота"):
+        assert field not in shot
+    assert shot["объект"] == "место"
+    assert "промт_картинки" not in shot
 
 
 def test_reply_card_has_no_pair_fields() -> None:

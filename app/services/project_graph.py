@@ -60,6 +60,8 @@ STAGE_OF_NODE_TYPE: dict[str, str] = {
     "enrich_3": "cast",
     "enrich_4": "cast",
     "enrich_5": "cast",
+    "locations": "backgrounds",
+    "backgrounds": "backgrounds",
     "image_prompts": "images",
     "images": "images",
     "animation_prompts": "videos",

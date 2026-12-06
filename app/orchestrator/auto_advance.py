@@ -157,6 +157,11 @@ def _build_transitions() -> dict[ProjectStatus, StepTransition]:
     for ready, nxt in enrich_chain:
         transitions[ready] = StepTransition(ready, nxt, HITLKind.approve_hero)
 
+    transitions[ProjectStatus.locations_ready] = StepTransition(
+        ProjectStatus.locations_ready,
+        ProjectStatus.generating_backgrounds,
+        HITLKind.approve_hero,
+    )
     # backgrounds_ready → generating_image_prompts
     transitions[ProjectStatus.backgrounds_ready] = StepTransition(
         ProjectStatus.backgrounds_ready,
@@ -333,6 +338,7 @@ READY_VERDICT_STEP: dict[ProjectStatus, str] = {
     ProjectStatus.frames_ready: "split",
     ProjectStatus.hero_ready: "hero",
     ProjectStatus.items_ready: "items",
+    ProjectStatus.locations_ready: "loc",
     ProjectStatus.backgrounds_ready: "bg",
     ProjectStatus.enrich_1_ready: "enrich_1",
     ProjectStatus.enrich_2_ready: "enrich_2",
@@ -390,6 +396,7 @@ def _running_for_ready(ready: ProjectStatus) -> ProjectStatus | None:
         ProjectStatus.scene_design_ready: ProjectStatus.scene_assembling,
         ProjectStatus.hero_ready: ProjectStatus.generating_hero,
         ProjectStatus.items_ready: ProjectStatus.generating_items,
+        ProjectStatus.locations_ready: ProjectStatus.generating_locations,
         ProjectStatus.backgrounds_ready: ProjectStatus.generating_backgrounds,
         ProjectStatus.enrich_1_ready: ProjectStatus.enriching_1,
         ProjectStatus.enrich_2_ready: ProjectStatus.enriching_2,
