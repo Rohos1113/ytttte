@@ -95,6 +95,8 @@ class GroupNodeSpec:
     # выбор дефолтом каталога.
     model_id: str | None = None
     reasoning_effort: str | None = None
+    node_config: dict[str, Any] | None = None
+    media_options: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -544,6 +546,8 @@ def _spec_from_dict(raw: dict[str, Any], *, builtin: bool) -> GroupNodeSpec:
         operator_config=(
             dict(raw["operator_config"]) if isinstance(raw.get("operator_config"), dict) else None
         ),
+        media_options=dict(raw["media_options"]) if isinstance(raw.get("media_options"), dict) else None,
+        node_config=(dict(raw["node_config"]) if isinstance(raw.get("node_config"), dict) else None),
         model_id=(str(raw["model_id"]) if raw.get("model_id") else None),
         reasoning_effort=(
             str(raw["reasoning_effort"]) if raw.get("reasoning_effort") else None
@@ -593,6 +597,8 @@ def _group_to_dict(g: NodeGroupDef) -> dict[str, Any]:
                 **({"prompt_variant": n.prompt_variant} if n.prompt_variant else {}),
                 **({"slot_overflow": True} if n.slot_overflow else {}),
                 **({"operator_config": n.operator_config} if n.operator_config else {}),
+                **({"media_options": n.media_options} if n.media_options else {}),
+                **({"node_config": n.node_config} if n.node_config is not None else {}),
                 **({"model_id": n.model_id} if n.model_id else {}),
                 **({"reasoning_effort": n.reasoning_effort} if n.reasoning_effort else {}),
             }
@@ -998,12 +1004,18 @@ async def group_from_canvas(
                 label=str(data.get("label") or nid),
                 description=str(data.get("description") or ""),
                 preferred_id=nid,
-                dx=round(float(pos.get("x", 0.0)) - min_x, 2),
-                dy=round(float(pos.get("y", 0.0)) - avg_y, 2),
+                dx=float(pos.get("x", 0.0)) - min_x,
+                dy=float(pos.get("y", 0.0)) - avg_y,
+                media_options={k: data[k] for k in ("aspectRatio", "imageResolution", "imageQuality", "modelChannel") if k in data} or None,
+                node_config=dict(data["config"]) if isinstance(data.get("config"), dict) else None,
+                model_id=str(data["modelId"]) if data.get("modelId") else None,
+                reasoning_effort=str(data["reasoningEffort"]) if data.get("reasoningEffort") else None,
                 marker=sd_agent_marker(n),
                 prompt_variant=prompt_variant,
                 slot_overflow=data.get("slotOverflow") is True,
-                operator_config=dict(cfg) if isinstance(cfg, dict) else None,
+                operator_config={key: value for key, value in cfg.items()
+                                 if key not in {"lastReplyPath", "lastReplyAt", "uploadedFileNames"}}
+                if isinstance(cfg, dict) else None,
             )
         )
 
@@ -1053,6 +1065,10 @@ async def group_from_canvas(
                 **({"prompt_variant": s.prompt_variant} if s.prompt_variant else {}),
                 **({"slot_overflow": True} if s.slot_overflow else {}),
                 **({"operator_config": s.operator_config} if s.operator_config else {}),
+                **({"media_options": s.media_options} if s.media_options else {}),
+                **({"node_config": s.node_config} if s.node_config is not None else {}),
+                **({"model_id": s.model_id} if s.model_id else {}),
+                **({"reasoning_effort": s.reasoning_effort} if s.reasoning_effort else {}),
             }
             for s in specs
         ],
@@ -2027,10 +2043,10 @@ async def insert_node_group(
                 if not _pipeline_targets(nodes, edges, nid):
                     anchor_id = nid
                     break
-    if anchor_id is None:
+    if anchor_id is None and nodes:
         raise ValueError("insert_group: не нашёл точку вставки на канвасе")
 
-    anchor = by_id[anchor_id]
+    anchor = by_id[anchor_id] if anchor_id is not None else {}
     ax = float((anchor.get("position") or {}).get("x", 0.0))
     ay = float((anchor.get("position") or {}).get("y", 0.0))
 
@@ -2055,6 +2071,10 @@ async def insert_node_group(
             "groupId": instance_id,
             "groupTitle": group.title,
         }
+        if spec.media_options:
+            data.update(spec.media_options)
+        if spec.node_config is not None:
+            data["config"] = json.loads(json.dumps(spec.node_config))
         if spec.marker:
             data["sd_agent"] = spec.marker
         if spec.slot_overflow:
@@ -2075,7 +2095,7 @@ async def insert_node_group(
         )
 
     # Перешивка: старые pipeline-цели якоря → за выход группы.
-    old_targets = _pipeline_targets(nodes, edges, anchor_id)
+    old_targets = _pipeline_targets(nodes, edges, anchor_id) if anchor_id is not None else []
     out_edges: list[dict] = [
         e for e in edges if not (str(e.get("source")) == anchor_id and str(e.get("target")) in old_targets)
     ]
@@ -2097,8 +2117,9 @@ async def insert_node_group(
             e["data"]["label"] = label
         return e
 
-    for key in group.entry_keys:
-        out_edges.append(_edge(anchor_id, local_to_id[key], f"e_{anchor_id}_{local_to_id[key]}"))
+    if anchor_id is not None:
+        for key in group.entry_keys:
+            out_edges.append(_edge(anchor_id, local_to_id[key], f"e_{anchor_id}_{local_to_id[key]}"))
     for src_key, tgt_key, kind in group.internal_edges:
         out_edges.append(
             _edge(
@@ -2114,7 +2135,7 @@ async def insert_node_group(
 
     all_nodes = nodes + new_nodes
     new_ids = [n["id"] for n in new_nodes]
-    wired = _wire_to_storage(all_nodes, out_edges, new_ids)
+    wired = _wire_to_storage(all_nodes, out_edges, new_ids) if nodes else 0
 
     # Промпт-варианты нод (SSoT — meta.prompt_slot_variants, как у всех GPT-нод).
     variants = meta.get("prompt_slot_variants")

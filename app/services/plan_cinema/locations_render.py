@@ -1,11 +1,6 @@
-"""The Locations node: one immutable PNG per physical location.
+"""Locations: one full coloured reference with two opposite perspective views.
 
-A location image is either the legacy single top-down geometry sample or — when the
-selected card prompt explicitly declares a 2x2 sheet — one file holding four accepted
-camera views as panels. Panels are audited against the accepted views by their order
-(``panel = index % 4 + 1``, exactly like ``background_sheets.location_sheets``), so
-consumers can crop the panel they need instead of guessing from the image content.
-The selected media contract is snapshotted for a run and included in its key.
+Historical storage paths remain stable; they do not define the image contract.
 """
 from __future__ import annotations
 
@@ -24,158 +19,60 @@ from urllib.parse import urlencode
 from loguru import logger
 
 from app.services.plan_cinema import background_reference as reference
-from app.services.plan_cinema.background_sheets import POSITIONS
+from app.services.plan_cinema.location_reference_policy import (
+    LOCATION_REFERENCE_CONTRACT,
+    LOCATION_REFERENCE_LAYOUT,
+)
 from app.services.step_cancel import StepCancelledError, abort_if_cancelled
 
-SHEET_LAYOUT = "2x2"
-#: Contract of a sheet-mode location image: an approved 2x2 sheet of accepted views,
-#: not the untextured top-down geometry proxy. Both are valid published references.
-SHEET_REFERENCE_CONTRACT = "location_views_2x2"
-TOPDOWN_PURPOSE = "canonical_location_topdown_sample"
-
-# A sheet is declared by the card prompt itself (the author writes the four panel
-# descriptions); we only accept it when the declaration is unambiguous: a 2x2/four
-# panels marker AND the four panel positions in top-left..bottom-right order.
-_SHEET_MARK = re.compile(r"\b(?:2\s*[x×]\s*2|four\s+equal\s+panels|four\s+panels|4\s+equal\s+panels)\b", re.I)
-_SHEET_POSITION = re.compile(r"\b(top[\s_-]?left|top[\s_-]?right|bottom[\s_-]?left|bottom[\s_-]?right)\b", re.I)
+TOPDOWN_PURPOSE = "canonical_location_topdown_sample"  # historical storage ownership only
 
 
 def prompt_char_limit() -> int:
-    """Provider ceiling for one image prompt; a sheet prompt is capped, never sent long.
-
-    ``OUTSEE_PROMPT_TARGET_BODY_CHARS`` already reserves the ``[ID: …]`` prefix and the
-    uniquify tail, so the sheet body must fit that target, not the raw 4900 maximum.
-    """
     from app import generation_options
 
     return int(getattr(generation_options, "OUTSEE_PROMPT_TARGET_BODY_CHARS", 0)
                or generation_options.OUTSEE_PROMPT_MAX_CHARS)
 
 
-def _normalized_position(raw: str) -> str:
-    return re.sub(r"[\s_]+", "-", raw.strip().lower())
-
-
-def sheet_declaration(prompt: str) -> dict[str, Any] | None:
-    """Explicit 2x2 declaration in the selected prompt, or None for the legacy image.
-
-    The panel-to-view mapping never comes from prose: it is taken from the accepted
-    views below. Prose is only the trigger, so an unaudited grid keeps the old single
-    image instead of inventing an audit trail.
-    """
-    if not isinstance(prompt, str):
-        return None
-    marker = _SHEET_MARK.search(prompt)
-    if marker is None:
-        return None
-    seen: list[str] = []
-    for match in _SHEET_POSITION.finditer(prompt):
-        position = _normalized_position(match.group(1))
-        if not seen or seen[-1] != position:
-            seen.append(position)
-    if seen[:4] != list(POSITIONS):
-        return None
-    return {"layout": SHEET_LAYOUT, "marker": marker.group(0), "positions": list(POSITIONS),
-            "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}
-
-
-def sheet_panels(attrs: dict[str, Any]) -> list[dict[str, Any]]:
-    """Panel audit for one location sheet: accepted views in their accepted order.
-
-    The final sheet repeats its last real view when fewer than four views were accepted,
-    exactly as background sheets do; a repeated panel is flagged, never silently passed
-    off as another camera. No accepted views (a node-local card) means no audited sheet.
-    """
-    views = attrs.get("виды")
-    if not isinstance(views, list) or not views:
-        return []
-    ids = [view.get("id") if isinstance(view, dict) else None for view in views]
-    if any(not isinstance(view_id, str) or not view_id for view_id in ids):
-        raise ValueError("нет валидных id принятых видов для аудита панелей листа")
-    chunk = ids[:4]
-    rows = chunk + [chunk[-1]] * (4 - len(chunk))
-    return [{"panel": number, "position": POSITIONS[number - 1], "view_id": view_id,
-             "repeated_padding": number > len(chunk)} for number, view_id in enumerate(rows, 1)]
-
-
-def output_format_block(media: dict[str, Any] | None) -> str:
-    """Grid statement only. Format/aspect/size are request parameters, never prompt text."""
-    return ("Arrange exactly four equal camera panels in two columns and two rows, forming one 2x2 "
-            "grid. Fill the full canvas without padding, letterboxing or stretching.")
-
-
-def fit_sheet_prompt(prompt: str, *, limit: int | None = None) -> tuple[str, dict[str, Any]]:
-    """Deterministically cap a sheet prompt to the provider limit.
-
-    The cap is honest: the manifest keeps ``prompt_chars_before`` and ``trimmed``, and the
-    caller refuses to spend a paid request when the four panels no longer survive the cut.
-    """
-    cap = prompt_char_limit() if limit is None else int(limit)
-    text = prompt or ""
-    info: dict[str, Any] = {"limit": cap, "prompt_chars": len(text),
-                            "prompt_chars_before": len(text), "trimmed": False}
-    if len(text) <= cap:
-        return text, info
-    window = text[:cap]
-    cut = -1
-    for match in re.finditer(r"\n\n+|[.;]\s", window):
-        if match.start() >= cap // 2:
-            cut = match.start()
-    if cut < 0:
-        space = window.rfind(" ")
-        cut = space if space >= cap // 2 else cap
-    trimmed = text[:cut].rstrip()
-    info.update(trimmed=True, prompt_chars=len(trimmed))
-    return trimmed, info
-
-
 def apply_sheet_contract(spec: dict[str, Any], attrs: dict[str, Any]) -> dict[str, Any]:
-    """Turn a selected sheet prompt into an audited 2x2 contract, or leave it legacy.
+    """Compatibility entry point: reject old contracts, never rewrite a card prompt."""
+    from app.services.plan_cinema.location_prompt_view import canonical_orientations
+    from app.services.plan_cinema.reference_declaration import declared_reference
 
-    Panels are audited against the accepted views by their order; the prompt stays the
-    author's text (an override already contains its own four-panel composition) and is
-    only capped to the provider limit. Nothing is spent when four panels cannot survive.
-    """
     prompt = str(spec.get("prompt") or "")
-    declaration = sheet_declaration(prompt)
-    if declaration is None:
-        return spec
-    code = str(spec.get("location_code") or "")
-    if attrs.get("location_topdown_required"):
-        # A 2x2 sheet is four oblique cameras: it cannot stand in for the top-down
-        # geometry proxy that Фоны still require. Fail before the paid request instead
-        # of silently landing a sheet where a plan view is expected.
-        raise ValueError(
-            f"{code}: локация требует top-down геометрию как референс фонов — лист 2×2 для неё недопустим"
-        )
-    panels = sheet_panels(attrs)
-    block = output_format_block(spec.get("media"))
-    candidate = (block + "\n\n" + prompt) if block else prompt
-    fitted, trim = fit_sheet_prompt(candidate)
-    if sheet_declaration(fitted) is None:
-        locale = f"{code}: " if code else ""
-        raise ValueError(
-            f"{locale}промпт листа {trim['prompt_chars_before']} симв не влезает в лимит {trim['limit']} "
-            "с сохранением четырёх панелей; сократи промпт карточки — платный запрос не отправлен"
-        )
-    result = {**spec, "prompt": fitted, "prompt_trim": trim,
-              "prompt_chars": trim["prompt_chars"], "trimmed": bool(trim["trimmed"]),
-              "topdown_prompt_sha256": hashlib.sha256(fitted.encode()).hexdigest()}
-    if panels:
-        result.update(
-            layout=SHEET_LAYOUT, sheet_code=code or str(attrs.get("id") or ""),
-            sheet_panels=panels, source_view_ids=[row["view_id"] for row in panels if not row["repeated_padding"]],
-            render_contract=SHEET_REFERENCE_CONTRACT, reference_contract=SHEET_REFERENCE_CONTRACT,
-            sheet_declaration={"marker": declaration["marker"], "positions": declaration["positions"]},
-        )
-    return result
+    # Validate the author's declaration, not pre-existing/default spec metadata: an
+    # override must not inherit a contract that its own text does not establish.
+    declaration = declared_reference({"prompt": prompt})
+    if declaration.get("ready") is False:
+        raise ValueError("Старый контракт 2x2/top-down/clay запрещён: нужны два противоположных цветных вида")
+    if declaration.get("layout") != LOCATION_REFERENCE_LAYOUT:
+        raise ValueError("Промпт должен явно объявлять два противоположных перспективных вида локации")
+    # An explicit incompatible canvas declaration must not be silently rewritten.
+    if re.search(r"\b8\s*[:/]\s*9\b", prompt):
+        raise ValueError("Старый формат 8:9 запрещён: новый референс требует холст 9:16")
+    if not prompt.strip():
+        raise ValueError("Нужен промпт двух противоположных видов локации")
+    if len(prompt) > prompt_char_limit():
+        raise ValueError(f"Промпт локации длиннее лимита {prompt_char_limit()}: сократи его без потери двух видов")
+    orientation_input = {"prompt": prompt}
+    if spec.get("view_orientations"):
+        orientation_input["view_orientations"] = spec["view_orientations"]
+    orientations = canonical_orientations(orientation_input)
+    media = dict(spec.get("media") or {})
+    media["aspect_slug"] = "9_16"
+    return {**spec, "prompt": prompt, "media": media,
+            "reference_contract": LOCATION_REFERENCE_CONTRACT, "render_contract": LOCATION_REFERENCE_CONTRACT,
+            "layout": LOCATION_REFERENCE_LAYOUT, "view_orientations": orientations,
+            "prompt_chars": len(prompt), "trimmed": False,
+            "topdown_prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}
 
 
 def media_settings(project: Any) -> dict[str, Any]:
     from app.services.plan_cinema.backgrounds_render import _model_settings
 
     settings = _model_settings(project, node_type="locations")
-    return dict(settings)
+    return {**settings, "aspect_slug": "9_16"}
 
 
 async def load_locations(session: Any, project: Any) -> dict[str, dict[str, Any]]:
@@ -199,8 +96,8 @@ def location_spec(
                        "topdown_prompt_sha256", "media"]
     # Two different accepted-view sets must not share a fingerprint, and the audit has to
     # be part of the contract so a changed panel mapping is a new image, not a silent reuse.
-    contract_fields += [field for field in ("render_contract", "layout", "sheet_panels",
-                                            "source_view_ids", "prompt_chars", "trimmed") if field in spec]
+    contract_fields += [field for field in ("reference_contract", "render_contract", "layout", "view_orientations",
+                                            "prompt_chars", "trimmed") if field in spec]
     contract = {field: spec[field] for field in contract_fields}
     contract["owner_node_type"] = "locations"
     fingerprint = hashlib.sha256(reference._json(contract).encode()).hexdigest()
@@ -228,7 +125,10 @@ def _manifest_info(spec: dict[str, Any], manifest: Path) -> dict[str, Any] | Non
         if not path.is_file():
             return None
         current = (saved.get("topdown_prompt_sha256") == spec["topdown_prompt_sha256"]
-                   and saved.get("media") == spec["media"])
+                   and saved.get("media") == spec["media"]
+                   and saved.get("reference_contract") == LOCATION_REFERENCE_CONTRACT
+                   and saved.get("layout") == LOCATION_REFERENCE_LAYOUT
+                   and (saved.get("view_orientations") or {}) == (spec.get("view_orientations") or {}))
         return {"ready": current, "stale": not current, "key": saved.get("key") or manifest.stem,
                 "path": str(path), "manifest": str(manifest), "sha256": saved.get("image_sha256") or "",
                 "passport_sha256": saved.get("passport_sha256") or spec["passport_sha256"],
@@ -238,8 +138,7 @@ def _manifest_info(spec: dict[str, Any], manifest: Path) -> dict[str, Any] | Non
                 "location_code": saved.get("location_code") or spec["location_code"],
                 "location_id": saved.get("location_id") or spec["location_id"],
                 "layout": saved.get("layout") or saved.get("location_image_layout"),
-                "sheet_code": saved.get("sheet_code"),
-                "sheet_panels": saved.get("sheet_panels") or [],
+                "view_orientations": dict(saved.get("view_orientations") or {}),
                 "render_contract": saved.get("render_contract") or saved.get("reference_contract"),
                 "prompt_chars": saved.get("prompt_chars"),
                 "trimmed": bool(saved.get("trimmed")),
@@ -278,8 +177,8 @@ def _publish(project: Any, spec: dict[str, Any], info: dict[str, Any]) -> None:
     published[spec["location_code"]] = {
         **{field: info[field] for field in ("key", "manifest", "path", "sha256", "passport_sha256", "source_key")},
         "media_settings": dict(spec["media"]), "fingerprint": spec["fingerprint"],
-        "layout": info.get("layout"), "sheet_code": info.get("sheet_code"),
-        "sheet_panels": info.get("sheet_panels") or [], "render_contract": info.get("render_contract"),
+        "layout": info.get("layout"), "view_orientations": dict(info.get("view_orientations") or {}),
+        "render_contract": info.get("render_contract"), "reference_contract": LOCATION_REFERENCE_CONTRACT,
     }
     meta["published_location_references"] = published
     project.meta = meta
@@ -322,8 +221,7 @@ async def _render_location(
                 f"{spec['location_code']}: промпт локации {len(spec['prompt'])} симв длиннее лимита "
                 f"{limit}; сократи промпт карточки — платный запрос не отправлен"
             )
-        # Keep the historical artifact purpose: scripts and ownership checks are wired to
-        # it; the sheet audit lives in meta (layout/sheet_panels/render_contract).
+        # Historical purpose preserves ownership/history, not a top-down image policy.
         purpose = TOPDOWN_PURPOSE
         info = None if force else _matching_reference(spec, project)
         made = info is None
@@ -344,18 +242,14 @@ async def _render_location(
             }
             abort_if_cancelled(project.id)
             cfg = spec["media"]
+            result: Any
             try:
                 if recovered is not None:
                     from types import SimpleNamespace
 
                     result = SimpleNamespace(file_path=recovered)
                 else:
-                    # gpt передаём: если шлюз отбил промт по модерации, лестница
-                    # перепишет текст через GPT и повторит один раз. Без этого
-                    # перерисовка по промту проверки падала «пустой картинкой».
-                    from app.services.gpt_client import get_gpt_client
-
-                    result = await generate_image_with_retries(None, get_gpt_client(), prompt=spec["prompt"], out_path=temporary,
+                    result = await generate_image_with_retries(None, None, prompt=spec["prompt"], out_path=temporary,
                         max_attempts_per_prompt=2, gpt_rewrite=False, preserve_prompt=True,
                         model_slug=cfg["model_slug"], aspect_ratio=cfg["aspect_slug"],
                         resolution=cfg["resolution_slug"], quality=cfg["quality_slug"], project_id=project.id)
@@ -382,8 +276,8 @@ async def _render_location(
                 "fingerprint": spec["fingerprint"], "media_settings": spec["media"],
                 "passport_sha256": spec["passport_sha256"], "image_sha256": info["sha256"],
                 "prompt": spec["prompt"], "style": spec["style"], "manifest": info["manifest"],
-                "layout": spec.get("layout"),
-                "source_view_ids": spec.get("source_view_ids") or [],
+                "layout": spec.get("layout"), "view_orientations": dict(spec.get("view_orientations") or {}),
+                "reference_contract": LOCATION_REFERENCE_CONTRACT,
                 "render_contract": spec.get("render_contract"),
                 "prompt_chars": spec.get("prompt_chars"), "trimmed": spec.get("trimmed"),
                 "prompt_trim": spec.get("prompt_trim") or {},
@@ -453,7 +347,7 @@ async def render_missing(
         raise ValueError("Нет принятых паспортов локаций: сначала выполни текстовую ноду «Фоны»")
     cfg = media_settings(project)
     run_id = retry_run or uuid.uuid4().hex
-    progress = {"run_id": run_id, "state": "running", "started_at": _now(), "completed_at": None,
+    progress: dict[str, Any] = {"run_id": run_id, "state": "running", "started_at": _now(), "completed_at": None,
                 "media_settings": cfg, "items": {
                     code: {"code": code, "run_id": run_id, "state": "queued", "error": None,
                            "started_at": None, "completed_at": None, "updated_at": _now()}
@@ -522,6 +416,9 @@ async def gallery(session: Any, project: Any) -> dict[str, Any]:
         try:
             spec = location_spec(project, attrs, media=cfg)
             item["selected_prompt"] = spec["prompt"]
+            item.update(layout=spec["layout"], view_orientations=dict(spec.get("view_orientations") or {}),
+                        render_contract=spec["render_contract"])
+            item["selected_media_settings"] = dict(spec["media"])
             item["editable"] = {"name": item["name"], "description": item["description"], "prompt": spec["prompt"]}
             item["prompt"] = spec["prompt"]
             # A completed PNG/manifest may be on disk before the wrapper commits
@@ -534,13 +431,8 @@ async def gallery(session: Any, project: Any) -> dict[str, Any]:
                             stale=bool(info.get("stale")), stale_reason=info.get("reason") or None,
                             preview_url="/api/files?" + urlencode({"path": info["path"], "v": info["sha256"]}))
                 item["current_settings_match"] = bool(info.get("ready")) and info["media_settings"] == cfg
-                panels = [dict(row) for row in info.get("sheet_panels") or [] if isinstance(row, dict)]
-                if info.get("layout") == SHEET_LAYOUT and panels:
-                    # One image, four audited panels: the UI labels positions and the
-                    # consumer crops by position; the preview stays the whole sheet.
-                    sheet_code = info.get("sheet_code") or code
-                    item.update(layout=SHEET_LAYOUT, sheet_code=sheet_code,
-                                panels=panels, sheets=[{"sheet_code": sheet_code, "panels": panels}])
+                item["layout"] = info.get("layout")
+                item["view_orientations"] = dict(info.get("view_orientations") or {})
                 if info.get("render_contract"):
                     item["render_contract"] = info["render_contract"]
                 if info.get("prompt_trim"):

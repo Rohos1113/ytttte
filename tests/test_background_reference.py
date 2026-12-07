@@ -25,6 +25,9 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(render, 'project_style', lambda p: ('test', 'same style', 'test'))
     monkeypatch.setattr(render, '_background_media_settings', lambda p: dict(model_slug='gpt-image-2', aspect_slug='3:2', resolution_slug='2K', quality_slug='medium'))
     monkeypatch.setattr(render, 'record_artifact', AsyncMock())
+    from app.services.plan_cinema import location_artifacts
+
+    monkeypatch.setattr(location_artifacts, 'record_location_artifact', AsyncMock())
     return project, attrs, artifact
 
 
@@ -36,7 +39,9 @@ async def test_one_sample_reused_same_bytes_and_not_keyed_by_view_source(tmp_pat
     async def generate(*args, **kwargs):
         assert kwargs['preserve_prompt'] and kwargs['max_attempts_per_prompt'] == 1
         assert 'reference_image' not in kwargs
-        assert 'orthographic' in kwargs['prompt']
+        assert 'EXACTLY TWO horizontal frames' in kwargs['prompt']
+        assert 'UPPER: camera at the south end looking north' in kwargs['prompt']
+        assert 'real colours, materials, textures' in kwargs['prompt']
         Image.new('RGB', (64, 48), 'brown').save(kwargs['out_path'], format='PNG')
     draw = AsyncMock(side_effect=generate)
     monkeypatch.setattr(outsee_retry, 'generate_image_with_retries', draw)
@@ -51,9 +56,12 @@ async def test_one_sample_reused_same_bytes_and_not_keyed_by_view_source(tmp_pat
     prompt = render.build_background_prompt(project, {**attrs, 'source_key': 'new-master-view-key'})
     assert 'ATTACHED IMAGE 1' in prompt['prompt'] and prompt['layout_reference']['sha256'] == one['sha256']
     assert not prompt['trimmed'] and 'FOUR FULL VIEWS' in prompt['prompt']
-    assert 'LAYOUT AND GEOMETRY REFERENCE ONLY' in prompt['prompt']
-    assert "Do NOT copy the sample's textures" in prompt['prompt']
-    assert 'accepted panel descriptions and the selected STYLE' in prompt['prompt']
+    assert 'whole original location reference' in prompt['prompt']
+    assert 'Preserve the actual colours, materials, textures' in prompt['prompt']
+    assert 'do not crop out a panel' in prompt['prompt']
+    assert prompt['style'] == '' and prompt['style_chars'] == 0
+    assert 'same style' not in prompt['prompt']
+    assert 'placeholder' not in prompt['prompt']
 
 
 def test_grid_reference_instruction_does_not_change_sample_or_media(tmp_path, monkeypatch):
@@ -98,6 +106,7 @@ async def test_sheet_passes_path_and_fingerprint_tracks_reference(tmp_path, monk
     async def generate(*args, **kwargs):
         assert kwargs['reference_image'] == sample_path
         Image.new('RGB', (64, 48)).save(kwargs['out_path'], format='PNG')
+        return SimpleNamespace(file_path=kwargs['out_path'])
     monkeypatch.setattr(outsee_retry, 'generate_image_with_retries', AsyncMock(side_effect=generate))
     await render.render_one(None, project, code='f16', prompt='four panels', force=True, preserve_prompt=True, layout_reference=sample)
     saved = render.record_artifact.await_args.kwargs['extra']
@@ -131,7 +140,7 @@ async def test_pay52_attaches_exact_png_bytes_to_edits(tmp_path, monkeypatch):
     assert captured[0][1]['files'] == [('image[]', ('canonical.png', raw, 'image/png'))]
 
 
-def test_topdown_is_strict_clay_and_does_not_read_project_style(tmp_path, monkeypatch):
+def test_opposite_views_preserve_colours_and_do_not_read_project_style(tmp_path, monkeypatch):
     project, attrs, source = setup(tmp_path, monkeypatch)
     before = source.read_bytes()
     def forbidden_style(project):
@@ -139,17 +148,23 @@ def test_topdown_is_strict_clay_and_does_not_read_project_style(tmp_path, monkey
     monkeypatch.setattr(render, 'project_style', forbidden_style)
     spec = ref.reference_spec(project, attrs)
     assert spec['version'] == 2
-    assert spec['reference_contract'] == ref.UNTEXTURED_REFERENCE_CONTRACT
+    assert spec['reference_contract'] == 'location_opposite_views_v1'
+    assert spec['layout'] == 'two_views_9x16'
+    assert spec['view_orientations'] == {'upper': 'north', 'lower': 'south'}
     assert spec['style'] == spec['style_block'] == ''
-    assert 'STRICT UNTEXTURED TECHNICAL GEOMETRY PROXY' in spec['prompt']
-    assert 'ALL surfaces uniform neutral light-grey matte clay' in spec['prompt']
+    assert 'TWO OPPOSITE VIEWPOINTS' in spec['prompt']
+    assert 'standing eye level' in spec['prompt']
+    assert 'real colours, materials, textures, finishes' in spec['prompt']
+    assert 'No global style or independent appearance override' in spec['prompt']
+    assert 'orthographic' not in spec['prompt'].lower()
+    assert 'clay' not in spec['prompt'].lower()
     assert 'same style' not in spec['prompt']
     assert 'North table with four chairs; east sink.' in spec['prompt']
     assert 'A fixed table, four chairs and a sink.' in spec['prompt']
     assert source.read_bytes() == before
 
 
-def test_changed_project_style_does_not_change_clay_reference_fingerprint(tmp_path, monkeypatch):
+def test_changed_project_style_does_not_change_opposite_view_reference_fingerprint(tmp_path, monkeypatch):
     project, attrs, _ = setup(tmp_path, monkeypatch)
     before = ref.reference_spec(project, attrs)
     monkeypatch.setattr(render, 'project_style', lambda p: ('other', 'ORANGE CINEMATIC GLOSS', 'test'))
@@ -160,9 +175,7 @@ def test_changed_project_style_does_not_change_clay_reference_fingerprint(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_valid_old_publication_is_stale_not_500_and_ensure_creates_new_clay_without_overwrite(tmp_path, monkeypatch):
-    from pathlib import Path
-
+async def test_old_selected_publication_rejected_without_generation_or_overwrite(tmp_path, monkeypatch):
     from app.services import outsee_retry
 
     project, attrs, source = setup(tmp_path, monkeypatch)
@@ -172,7 +185,7 @@ async def test_valid_old_publication_is_stale_not_500_and_ensure_creates_new_cla
     path = spec['path'].parent / f"f16-{key[:16]}.png"
     path.parent.mkdir(parents=True)
     Image.new('RGB', (64, 48), 'brown').save(path)
-    old = {k: v for k, v in spec.items() if k not in {'path', 'manifest', 'reference_contract'}}
+    old = {k: v for k, v in spec.items() if k not in {'path', 'manifest', 'reference_contract', 'layout', 'view_orientations'}}
     old.update(version=1, key=key, prompt=old_prompt, style='legacy', style_block='OLD SELECTED STYLE',
                topdown_prompt_sha256=hashlib.sha256(old_prompt.encode()).hexdigest(),
                image_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
@@ -181,20 +194,14 @@ async def test_valid_old_publication_is_stale_not_500_and_ensure_creates_new_cla
     originals = {p: p.read_bytes() for p in (path, manifest, source)}
     project.meta = {'published_location_references': {'f16': {
         'key': key, 'manifest': str(manifest), 'sha256': old['image_sha256'], 'passport_sha256': old['passport_sha256']}}}
-    info = ref.reference_info(project, attrs)
-    assert not info['ready'] and info['stale'] and info['prompt'] == old_prompt
-    assert Path(info['path']) == path and info['reason']
-    async def generate(*args, **kwargs):
-        assert 'STRICT UNTEXTURED' in kwargs['prompt']
-        Image.new('RGB', (64, 48), 'grey').save(kwargs['out_path'], format='PNG')
-    draw = AsyncMock(side_effect=generate)
+    draw = AsyncMock(side_effect=AssertionError('Old published reference must not trigger generation'))
     monkeypatch.setattr(outsee_retry, 'generate_image_with_retries', draw)
-    current = await ref.ensure_reference(None, project, attrs, retry_run='a' * 32)
-    assert current['ready'] and not current['stale'] and Path(current['path']) != path
-    assert draw.await_count == 1
+    with pytest.raises(ValueError, match='старый контракт'):
+        ref.reference_info(project, attrs)
+    with pytest.raises(ValueError, match='старый контракт'):
+        await ref.ensure_reference(None, project, attrs, retry_run='a' * 32)
+    draw.assert_not_awaited()
     assert all(p.read_bytes() == raw for p, raw in originals.items())
-    assert (await ref.ensure_reference(None, project, attrs))['key'] == current['key']
-    assert draw.await_count == 1
 
 
 def test_single_view_uses_one_original_prompt_and_existing_reference(tmp_path, monkeypatch):
@@ -212,13 +219,14 @@ def test_single_view_uses_one_original_prompt_and_existing_reference(tmp_path, m
     assert 'the four specified camera' not in info['prompt']
     assert 'all four panels' not in info['prompt']
     assert 'ONE full-frame image of ONE camera view' in info['prompt']
-    assert 'LAYOUT AND GEOMETRY REFERENCE ONLY' in info['prompt']
-    assert 'arbitrary placeholders, NOT the actual colours or materials' in info['prompt']
-    assert 'REPLACE ALL placeholder surfaces' in info['prompt']
-    assert 'INDEPENDENT MATERIAL AND LIGHT SPECIFICATION' in info['prompt']
-    assert info['prompt'].index('INDEPENDENT MATERIAL AND LIGHT SPECIFICATION —') < info['prompt'].index('ACCEPTED SINGLE CAMERA VIEW:')
-    assert 'FOUR FULL VIEWS' in info['prompt']  # full accepted appearance card, not a new camera.
-    assert info['preserve_prompt'] and info['style'] == 'test'
+    assert 'whole original location reference' in info['prompt']
+    assert 'Preserve the actual colours, materials, textures' in info['prompt']
+    assert 'do not crop out a panel' in info['prompt']
+    assert 'placeholder' not in info['prompt']
+    assert 'INDEPENDENT MATERIAL' not in info['prompt']
+    assert 'same style' not in info['prompt']
+    assert 'FOUR FULL VIEWS' not in info['prompt']
+    assert info['preserve_prompt'] and info['style'] == ''
     with pytest.raises(ValueError, match='принятого вида'):
         ref.single_view_prompt(project, attrs, 'v99')
     unready = {'ready': False, 'stale': True, 'location_code': 'f16'}
@@ -228,6 +236,7 @@ def test_single_view_uses_one_original_prompt_and_existing_reference(tmp_path, m
     preview = ref.single_view_prompt(project, attrs, 'v09', require_reference_ready=False)
     assert preview['layout_reference'] is unready and not preview['layout_reference']['ready']
     assert preview['view_prompt'] == attrs['виды'][0]['промт']
-    assert 'CRITICAL SEPARATION OF GEOMETRY AND APPEARANCE' in preview['prompt']
-    assert 'INDEPENDENT MATERIAL AND LIGHT SPECIFICATION' in preview['prompt']
+    assert 'Preserve the actual colours, materials, textures' in preview['prompt']
+    assert 'do not crop out a panel' in preview['prompt']
+    assert 'INDEPENDENT MATERIAL' not in preview['prompt']
     assert 'the four specified camera' not in preview['prompt']

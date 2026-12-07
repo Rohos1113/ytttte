@@ -28,6 +28,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -472,17 +473,12 @@ def build_background_prompt(project: Any, attrs: dict[str, Any]) -> dict[str, An
     (``frame_style.compose_styled_prompt``), как у кадров.
     """
     from app.services import frame_style
-    from app.services.plan_cinema.background_reference import (
-        PANEL_REFERENCE_INSTRUCTION,
-        reference_info,
-    )
+    from app.services.plan_cinema.background_reference import reference_info
 
     card = _card_prompt(attrs)
     layout_reference: dict[str, Any] = {}
-    # A ready location image must ride along with the background prompt: the four panels
-    # of one background sheet describe ONE set, so geometry has to be anchored. This is
-    # not gated on the legacy top-down flag any more: the approved 2x2 sheet is a valid
-    # geometry reference too, and its own instruction says how to read it.
+    # A location reference is a complete, finished two-view set. It is never
+    # cropped into a plan/panel or treated as a colourless geometry placeholder.
     try:
         candidate = reference_info(project, attrs)
     except Exception as exc:  # noqa: BLE001 — scoped references must never fail open
@@ -495,33 +491,18 @@ def build_background_prompt(project: Any, attrs: dict[str, Any]) -> dict[str, An
         raise ValueError("Исходный референс частичного фона не готов")
     if candidate.get("ready") or (candidate and attrs.get("location_topdown_required")):
         layout_reference = candidate
-    if layout_reference.get("layout") == "two_views_9x16":
+    if layout_reference:
+        if layout_reference.get("layout") != "two_views_9x16":
+            raise ValueError("Устаревший формат локации: нужны два противоположных перспективных вида")
         card = str(layout_reference["instruction"]) + "\n\n" + card
-    if layout_reference.get("layout") == "2x2" and attrs.get("view_id"):
-        # A background row for exactly one view must see only its audited panel, never
-        # the whole sheet: four cameras in one reference would mix the views.
-        from app.services.plan_cinema.image_prompt_refs_v2 import location_panel_reference
-
-        crop, panel = location_panel_reference(project, layout_reference, str(attrs["view_id"]))
-        layout_reference = {**layout_reference, "path": str(crop), "panel": panel,
-                            "instruction": PANEL_REFERENCE_INSTRUCTION}
-    elif layout_reference.get("layout") == "2x2":
-        # A four-view background sheet gets ONE overview panel, not the whole sheet. Live run
-        # 2026-11-28: handed the 2x2 sheet, the provider copied furniture and floor paint but
-        # re-invented the layout (door positions, table and lane counts). A single overview
-        # reads as a plan, so object placement finally follows the approved location.
-        from app.services.plan_cinema.background_reference import OVERVIEW_REFERENCE_INSTRUCTION
-        from app.services.plan_cinema.image_prompt_refs_v2 import location_panel_reference
-
-        overview_id = next(
-            (str(p.get("view_id")) for p in layout_reference.get("sheet_panels") or []
-             if str(p.get("position")) == "top-left" and p.get("view_id")),
-            "",
-        )
-        if overview_id and not attrs.get("view_id"):
-            crop, panel = location_panel_reference(project, layout_reference, overview_id)
-            layout_reference = {**layout_reference, "path": str(crop), "panel": panel,
-                                "instruction": OVERVIEW_REFERENCE_INSTRUCTION}
+        return {
+            "prompt": card, "card": card, "card_chars": len(card),
+            "style": "", "style_source": "finished_location_reference",
+            "style_chars": 0, "style_full_chars": 0, "trimmed": False,
+            "limit": None, "preserve_prompt": True,
+            "layout_reference": layout_reference, "reference_attached": True,
+            "reference_required": True,
+        }
     if attrs.get("background_sheet_version") == 1:
         # Лист 2×2: сначала описание самой локации — иначе модель рисует общий
         # стиль и все локации выходят одинаковыми. Дальше сетка, правило
@@ -744,6 +725,12 @@ async def render_one(
     отрисовки не дёргают общую сессию (её пишет вызывающий под замком).
     """
     reference_path = Path(layout_reference["path"]) if layout_reference and layout_reference.get("path") else None
+    if layout_reference:
+        if not layout_reference.get("ready") or reference_path is None or not reference_path.is_file():
+            raise ValueError("Референс локации не готов или файл отсутствует")
+        expected_sha = str(layout_reference.get("sha256") or "")
+        if not expected_sha or hashlib.sha256(reference_path.read_bytes()).hexdigest() != expected_sha:
+            raise ValueError("Референс локации изменён: генерация запрещена")
     path = background_path(project, code)
     if path.is_file() and path.stat().st_size > 32 and not force:
         return path
@@ -793,7 +780,7 @@ async def render_one(
         if rejected is not None:
             from types import SimpleNamespace
 
-            result = SimpleNamespace(file_path=rejected)
+            result: Any = SimpleNamespace(file_path=rejected)
             logger.info("[#{}] фон {}: восстанавливаю оплаченный результат {} без запроса", project.id, code, rejected.name)
         else:
             result = await generate_image_with_retries(

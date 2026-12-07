@@ -77,6 +77,22 @@ def test_explicit_metadata_is_supported_without_project_specific_branch():
     assert canonical_orientations(location, strict=True) == {"upper": "north", "lower": "south"}
 
 
+def test_empty_orientation_mapping_preserves_known_byte_bound_evidence():
+    assert canonical_orientations(source(view_orientations={}), strict=True) == {'upper': 'north', 'lower': 'south'}
+
+
+def test_empty_orientation_mapping_does_not_invent_unknown_directions():
+    location = source(sha256='0' * 64, view_orientations={})
+    assert canonical_orientations(location) == {}
+    with pytest.raises(ValueError, match='not established'):
+        canonical_orientations(location, strict=True)
+
+
+def test_partial_nonempty_orientation_mapping_is_still_rejected():
+    with pytest.raises(ValueError, match='requires upper/lower'):
+        canonical_orientations(source(view_orientations={'upper': 'north'}), strict=True)
+
+
 def test_conflicting_explicit_mapping_is_rejected():
     with pytest.raises(ValueError, match="opposite"):
         canonical_orientations(source(view_orientations={"upper": "north", "lower": "east"}), strict=True)
@@ -102,6 +118,20 @@ def test_node_side_view_uses_both_reference_views_without_invented_primary():
     text = location_view_text(source(), {"направление": "восток"}, strict=True, compact=True)
     assert "Камера этого кадра смотрит на восток: север слева, юг справа, восток в глубине, запад ближе к камере." in text
     assert "Ориентиры — оба изображения; точного бокового вида среди них нет." in text
+
+
+def test_camera_at_end_facing_declarations_do_not_need_known_hash():
+    location = source(sha256='0' * 64, prompt=(
+        'UPPER FRAME: Camera at the south end, facing north. '
+        'LOWER FRAME: Camera at the north end, facing south.'))
+    assert canonical_orientations(location, strict=True) == {'upper': 'north', 'lower': 'south'}
+
+
+def test_panel_camera_position_without_facing_does_not_invent_orientation():
+    location = source(sha256='0' * 64, prompt=(
+        'UPPER FRAME: Camera at the south end. LOWER FRAME: Camera at the north end.'))
+    with pytest.raises(ValueError, match='not established'):
+        canonical_orientations(location, strict=True)
 
 
 def test_topdown_reference_cannot_become_two_perspective_panels():

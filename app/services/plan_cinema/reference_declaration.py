@@ -1,20 +1,34 @@
-"""Infer only explicit, integrity-checked reference declarations, never pixels."""
+"""Normalize explicit full-location declarations, never infer image contents."""
 import re
 
-TWO_VIEW_INSTRUCTION = (
-    "ATTACHED IMAGE 1 IS THE COMPLETE FINISHED LOCATION: EXACTLY TWO OPPOSITE PERSPECTIVE VIEWS "
-    "stacked vertically, upper and lower, of ONE physical set. It is NOT a top-down plan, "
-    "not clay and not two different rooms. Keep its actual materials, colours, furniture identities, "
-    "counts, walls, doors and fixed object positions. Use BOTH views to locate the same objects; "
-    "render only the requested camera view, not the reference grid. A new camera must not mirror "
-    "or redesign the room. Do not replace the reference surfaces or reinterpret them as placeholders."
+from app.services.plan_cinema.location_prompt_view import canonical_orientations
+from app.services.plan_cinema.location_reference_policy import (
+    LOCATION_REFERENCE_CONTRACT,
+    LOCATION_REFERENCE_INSTRUCTION,
+    LOCATION_REFERENCE_LAYOUT,
 )
+
+# Import compatibility only; there is no separate legacy fallback policy.
+TWO_VIEW_INSTRUCTION = LOCATION_REFERENCE_INSTRUCTION
 
 
 def declared_reference(info):
     prompt = str(info.get('prompt') or '')
-    two = re.search(r'EXACTLY\s+TWO\s+horizontal\s+frames', prompt, re.IGNORECASE)
-    opposite = re.search(r'TWO\s+OPPOSITE\s+VIEWPOINTS', prompt, re.IGNORECASE)
-    if two and opposite:
-        return {**info, 'layout': 'two_views_9x16', 'instruction': TWO_VIEW_INSTRUCTION}
-    return info
+    # Negative instructions ("not clay") do not declare an old clay artifact.
+    positive = re.sub(r'\b(?:not|no|never)\s+(?:a\s+)?(?:top[- ]down(?:\s+plan)?|clay|untextured|2\s*[x×]\s*2)\b', '', prompt, flags=re.IGNORECASE)
+    old = re.search(r'\b(?:clay|untextured|geometry[- ]only|top[- ]down\s+(?:layout\s+)?plan|2\s*[x×]\s*2)\b', positive, re.IGNORECASE)
+    if old:
+        return {**info, 'ready': False}
+    explicit = (info.get('layout') == LOCATION_REFERENCE_LAYOUT
+                or info.get('reference_contract') == LOCATION_REFERENCE_CONTRACT)
+    two = re.search(r'\b(?:exactly\s+)?two\s+(?:(?:(?:horizontal|opposite|perspective)|\d+\s*:\s*\d+)\s+)*(?:frames|views|viewpoints)\b', prompt, re.IGNORECASE)
+    opposite = re.search(r'\bopposite\s+(?:perspective\s+)?(?:views|viewpoints)\b|\b180\s*(?:degrees|°)', prompt, re.IGNORECASE)
+    complete = re.search(r'\bexactly\s+two\b|\bperspective\s+(?:views|frames)\b|\bupper\b.*\blower\b', prompt, re.IGNORECASE | re.DOTALL)
+    if not explicit and not (two and opposite and complete):
+        return info
+    result = {**info, 'reference_contract': LOCATION_REFERENCE_CONTRACT,
+              'layout': LOCATION_REFERENCE_LAYOUT, 'instruction': LOCATION_REFERENCE_INSTRUCTION}
+    orientations = canonical_orientations(result)
+    if orientations:
+        result['view_orientations'] = orientations
+    return result

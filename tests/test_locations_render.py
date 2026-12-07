@@ -158,10 +158,11 @@ async def test_full_node_twelve_passports_not_31_grids_then_incremental_no_posts
         payload = kwargs["json"]
         assert url.endswith("/images/generations")
         assert payload["model"] == "gpt-image-2.6-sunburst"
-        assert payload["size"] == "2560x1440" and payload["quality"] == "high"
-        assert "TOP-DOWN REFERENCE SAMPLE" in payload["prompt"]
-        assert "STRICT UNTEXTURED TECHNICAL GEOMETRY PROXY" in payload["prompt"]
-        assert "uniform neutral light-grey matte clay" in payload["prompt"]
+        assert payload["size"] == "1440x2560" and payload["quality"] == "high"
+        assert "EXACTLY TWO horizontal frames" in payload["prompt"]
+        assert "TWO OPPOSITE VIEWPOINTS" in payload["prompt"]
+        assert "real colours, materials, textures" in payload["prompt"]
+        assert "STRICT UNTEXTURED" not in payload["prompt"]
         assert "UNCHANGED STYLE" not in payload["prompt"]
         assert "ACCEPTED CAMERA" not in payload["prompt"] and "PANEL 1" not in payload["prompt"]
     after = await location_images.list_location_images(node.project.id, session=node.session)
@@ -238,11 +239,11 @@ async def test_gallery_shows_old_png_but_selected_new_media_generates_new_varian
     assert Path(before["items"][0]["path"]) == old["path"]
     assert before["items"][0]["prompt"] == json.loads(old["manifest"].read_text(encoding="utf-8"))["prompt"]
     assert before["items"][0]["media_settings"] == old["media"]
-    assert before["items"][0]["selected_media_settings"]["aspect_slug"] == "16:9"
+    assert before["items"][0]["selected_media_settings"]["aspect_slug"] == "9_16"
     assert before["items"][0]["selected_prompt"] == locations.location_spec(node.project, attrs)["prompt"]
     assert await locations.render_missing(node.session, node.project, retry_run="a" * 32) == (1, 0)
     new = reference.reference_info(node.project, attrs)
-    assert Path(new["path"]) != old["path"] and new["media_settings"]["aspect_slug"] == "16:9"
+    assert Path(new["path"]) != old["path"] and new["media_settings"]["aspect_slug"] == "9_16"
     # Simulate a separate reader before publication metadata is committed:
     # both PNGs are present, but the old background media must not hide the new one.
     unpublished = dict(node.project.meta)
@@ -336,7 +337,7 @@ async def test_existing_same_contract_is_reused_without_hash_verification(node, 
 
 
 @pytest.mark.asyncio
-async def test_exact_legacy_contract_is_reused_without_rewriting_existing_files(node, monkeypatch):
+async def test_old_horizontal_media_cannot_skip_new_vertical_contract(node, monkeypatch):
     calls = mock_transport(monkeypatch)
     attrs = (await restrict(node, monkeypatch))["f16"]
     old = save_legacy(node.project, attrs)
@@ -344,11 +345,11 @@ async def test_exact_legacy_contract_is_reused_without_rewriting_existing_files(
     meta = copy.deepcopy(node.project.meta)
     meta["canvas_graph"]["nodes"][0]["data"].update(aspectRatio="3:2", imageResolution="1K", imageQuality="low")
     node.project.meta = meta
-    assert await locations.render_missing(node.session, node.project) == (0, 1)
-    assert not calls
+    assert await locations.render_missing(node.session, node.project) == (1, 0)
+    assert len(calls) == 1
     assert all(path.read_bytes() == raw for path, raw in originals.items())
     selected = reference.reference_info(node.project, attrs)
-    assert Path(selected["path"]) == old["path"]
+    assert Path(selected["path"]) != old["path"]
     assert (await locations.gallery(node.session, node.project))["items"][0]["current_settings_match"]
 
 
@@ -450,8 +451,11 @@ async def test_all_twelve_clay_specs_ignore_selected_style_without_mutating_acce
         assert spec["style"] == spec["style_block"] == ""
         assert spec["passport"]["description"] in spec["prompt"]
         assert spec["canonical_en_card"] in spec["prompt"]
-        assert "IGNORE ITS APPEARANCE AND LIGHTING INSTRUCTIONS" in spec["prompt"]
-        assert "FINAL OUTPUT CHECK" in spec["prompt"]
+        assert spec["reference_contract"] == "location_opposite_views_v1"
+        assert spec["layout"] == "two_views_9x16"
+        assert spec["view_orientations"] == {"upper": "north", "lower": "south"}
+        assert "real colours, materials, textures" in spec["prompt"]
+        assert "STRICT UNTEXTURED" not in spec["prompt"]
     assert node.source.read_bytes() == node.source_bytes
     assert {entity.code: entity.attrs for entity in
             (await node.session.execute(select(Entity))).scalars().all()} == node.accepted
@@ -478,7 +482,8 @@ async def test_four_old_material_pngs_stay_visible_but_cannot_skip_new_clay_cont
         assert not item["current_settings_match"] and item["error"] is None
         assert item["prompt"] == actual_prompts[item["code"]]
         assert item["prompt"] != item["selected_prompt"]
-        assert "STRICT UNTEXTURED" in item["selected_prompt"]
+        assert "TWO OPPOSITE VIEWPOINTS" in item["selected_prompt"]
+        assert "STRICT UNTEXTURED" not in item["selected_prompt"]
         info = reference.reference_info(node.project, accepted[item["code"]])
         assert not info["ready"] and info["stale"]
     assert not await ready_status_confirmed_by_data(node.session, node.project, ProjectStatus.locations_ready)

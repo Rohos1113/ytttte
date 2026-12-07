@@ -52,7 +52,7 @@ def _direction(text: str) -> str | None:
 def canonical_orientations(location: Mapping[str, Any], *, strict: bool = False) -> dict[str, str]:
     """Return explicit upper/lower facing directions, never read object compass words."""
     mapping = location.get("view_orientations")
-    if mapping is not None:
+    if mapping is not None and not (isinstance(mapping, Mapping) and not mapping):
         if not isinstance(mapping, Mapping) or set(mapping) != {"upper", "lower"}:
             raise ValueError("location orientation: view_orientations requires upper/lower")
         result = {key: str(value).lower() for key, value in mapping.items()}
@@ -64,7 +64,15 @@ def canonical_orientations(location: Mapping[str, Any], *, strict: bool = False)
     for panel in ("upper", "lower"):
         # Only a direct declaration of where the PANEL LOOKS, not a south-wall
         # object named elsewhere in its scene description.
-        match = re.search(rf"\b{panel}\s+(?:panel|frame)\s*:?\s*(?:(?:the\s+)?camera\s+)?(?:looks?|faces?)\s+(?:toward\s+)?(?:the\s+)?(north|south|east|west)\b", prompt, re.IGNORECASE)
+        header = re.search(rf"\b{panel}(?:\s+(?:panel|frame))?\s*:\s*([^.;\n]*)", prompt, re.IGNORECASE)
+        clause = header.group(1) if header else ""
+        match = re.match(
+            r"(?:(?:the\s+)?camera\s+)?(?:at\s+the\s+(?:north|south|east|west)\s+end\s*,?\s*)?"
+            r"(?:looks?|looking|faces?|facing)\s+(?:toward\s+)?(?:the\s+)?(north|south|east|west)\b",
+            clause, re.IGNORECASE,
+        )
+        if not match:
+            match = re.search(rf"\b{panel}\s+(?:panel|frame)\s+(?:looks?|faces?)\s+(?:toward\s+)?(?:the\s+)?(north|south|east|west)\b", prompt, re.IGNORECASE)
         if match:
             result[panel] = match.group(1).lower()
     if len(result) == 2:

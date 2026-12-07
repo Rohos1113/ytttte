@@ -51,29 +51,39 @@ def apply_card_overlay(project: Any, accepted: dict[str, dict[str, Any]]) -> dic
 
 
 def card_spec(project: Any, attrs: dict[str, Any], media: dict[str, Any]) -> dict[str, Any]:
+    from app.services.plan_cinema import locations_render as locations
+    from app.services.plan_cinema.location_reference_policy import (
+        DEFAULT_VIEW_ORIENTATIONS,
+        LOCATION_REFERENCE_CONTRACT,
+        LOCATION_REFERENCE_LAYOUT,
+        build_location_prompt,
+    )
+
     override = attrs.get("_location_override") or {}
     if attrs.get("_location_local"):
         code = attrs["location_code"]
         passport = {"id": attrs["location_id"], "name": attrs.get("место") or code,
                     "description": attrs.get("описание") or ""}
-        spec = {"version": 2, "reference_contract": reference.UNTEXTURED_REFERENCE_CONTRACT,
+        card = attrs.get("промт") or passport["description"] or passport["name"]
+        spec = {"version": 2, "reference_contract": LOCATION_REFERENCE_CONTRACT,
                 "location_code": code, "location_id": attrs["location_id"], "source_key": attrs["source_key"],
                 "passport": passport, "passport_sha256": hashlib.sha256(reference._json(passport).encode()).hexdigest(),
-                "canonical_en_card": attrs.get("промт") or "", "style": "", "style_block": "", "media": dict(media),
-                "prompt": attrs.get("промт") or ""}
+                "canonical_en_card": card, "style": "", "style_block": "", "media": dict(media),
+                "prompt": build_location_prompt(passport, card), "layout": LOCATION_REFERENCE_LAYOUT,
+                "render_contract": LOCATION_REFERENCE_CONTRACT, "view_orientations": dict(DEFAULT_VIEW_ORIENTATIONS)}
         root = Path(project.data_dir) / "backgrounds/topdown"
         spec.update(path=root / f"{code}.png", manifest=root / f"{code}.json")
+        if attrs.get("промт"):
+            spec["prompt"] = attrs["промт"]
+            spec["view_orientations"] = {}
     else:
-        # This retains the accepted passport uniqueness / IDs / source checks.
+        # Retain accepted passport uniqueness / IDs / source checks, not old image policy.
         spec = reference.reference_spec(project, attrs, media_settings=media)
     if "prompt" in override:
         spec["prompt"] = override["prompt"]
+        spec["view_orientations"] = {}
     elif "description" in override and override["description"]:
         spec["prompt"] += "\n\nLOCATION NODE CHARACTERISTICS:\n" + override["description"]
-    from app.services.plan_cinema import locations_render as locations
-
-    # A card prompt may declare a 2x2 sheet of the accepted views; the audit of panels
-    # and the provider-length cap both belong to the selected prompt, not to the caller.
     spec = locations.apply_sheet_contract(spec, attrs)
     spec["topdown_prompt_sha256"] = hashlib.sha256(spec["prompt"].encode()).hexdigest()
     return spec
@@ -248,6 +258,8 @@ async def upload_card_image(session: Any, project: Any, code: str, content: byte
         with manifest.open("x", encoding="utf-8") as output:
             json.dump(record, output, ensure_ascii=False, indent=2)
         info = locations._manifest_info(spec, manifest)
+        if info is None:
+            raise ValueError("Не удалось прочитать manifest загруженной локации")
         await record_location_artifact(session, project, code=f"{code}-location-{key[:16]}", path=path,
             extra={"location_code": code, "location_id": spec["location_id"], "source_key": spec["source_key"],
                    "manifest": str(manifest), "uploaded": True, "prompt": spec["prompt"],
