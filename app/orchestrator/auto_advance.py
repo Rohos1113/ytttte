@@ -1273,7 +1273,9 @@ async def continue_project_pipeline(
     cleared = [k for k in clear_user_stop_gate(project, by_human=by_human) if k != "chat_queue_owner"]
 
     if project.status is ProjectStatus.paused:
-        new_status = await resume_project_svc(session, project)
+        # «Продолжить» от человека — тот же ручной старт, что ▶: снимает сон и
+        # исчерпанные ретраи (manual_start). От задачи чата политика в силе.
+        new_status = await resume_project_svc(session, project, manual=by_human)
         return {"action": "resumed", "status": new_status, "advanced": False}
 
     advanced = await maybe_auto_advance(session, project, bot, force=True)

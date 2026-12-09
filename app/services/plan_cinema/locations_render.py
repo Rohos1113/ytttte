@@ -283,6 +283,9 @@ async def _render_location(
                 "prompt_trim": spec.get("prompt_trim") or {},
             })
         _publish(project, spec, info)
+        from app.services.node_sheet_check import notify_new_image
+
+        notify_new_image(int(project.id), "locations", f"loc:{spec['location_code']}")
         return made
 
 

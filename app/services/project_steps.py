@@ -339,13 +339,21 @@ async def start_step(
                 return project.status
 
     clear_stop(project.id)
-    from app.services.step_failure_policy import clear_failure_backoff_for_manual_start
+    # Одно правило ручного старта: ▶ человека снимает сон/исчерпанные ретраи
+    # политики падений. Авто-старты (очередь, цепочка) исчерпание не снимают.
+    from app.services.manual_start import release_failure_policy_hold
 
-    if clear_failure_backoff_for_manual_start(project, running_key=step.running_status.value):
+    cleared_failure = release_failure_policy_hold(
+        project,
+        running_key=step.running_status.value,
+        manual=explicit_ui_start,
+    )
+    if cleared_failure:
         logger.info(
-            "[#{}] start_step {}: снята пауза после ошибок (ручной запуск)",
+            "[#{}] start_step {}: ручной запуск снял блокировки: {}",
             project.id,
             step_code,
+            ", ".join(cleared_failure),
         )
 
     # Excel → DB только через явный Import (excel_io), не на старте шага.

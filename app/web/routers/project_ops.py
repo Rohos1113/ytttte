@@ -2340,6 +2340,7 @@ async def delete_hero_character(
 async def regenerate_hero_character(
     project_id: int,
     code: str,
+    body: RegenerateWithPromptBody | None = Body(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """Перегенерировать одного персонажа: снести его картинку и попросить шаг hero.
@@ -2347,7 +2348,13 @@ async def regenerate_hero_character(
     Шаг сам решит, что рисовать: excel-режим добирает только персонажей без
     артефакта, классический — берёт первую неодобренную пару, поэтому для него
     кладём HITL-подсказку `regenerate` на нужный (hero_index, variation_index).
+
+    Новый промт (проверка с перегенерацией) кладём в ``meta.vision_fix_hero``:
+    именно его шаг hero подмешивает в начало промта следующей генерации, поэтому
+    правка переживает и повторный ▶.
     """
+    from sqlalchemy.orm.attributes import flag_modified
+
     from app.models import HITLDecision, HITLKind, HITLRequest
 
     p = _project_or_404(await session.get(Project, project_id))
@@ -2357,6 +2364,17 @@ async def regenerate_hero_character(
     if not clean.startswith("c") or not clean[1:].isdigit():
         raise HTTPException(status_code=400, detail="code must look like c01")
     hero_index = int(clean[1:])
+
+    regen_prompt = (body.prompt or "").strip() if body else ""
+    if regen_prompt:
+        meta = dict(p.meta or {})
+        fixes = meta.get("vision_fix_hero")
+        fixes = dict(fixes) if isinstance(fixes, dict) else {}
+        fixes[clean] = regen_prompt
+        meta["vision_fix_hero"] = fixes
+        p.meta = meta
+        flag_modified(p, "meta")
+        logger.info("[#{}] hero {}: новый промт из проверки ({} симв)", p.id, clean, len(regen_prompt))
 
     removed_artifacts, removed_files = await _wipe_hero_character_media(session, p, clean)
 
@@ -2418,6 +2436,7 @@ async def regenerate_hero_character(
         "removed_artifacts": removed_artifacts,
         "removed_files": removed_files,
         "started": started,
+        "regen_prompt": regen_prompt or None,
     }
 
 
@@ -2493,12 +2512,6 @@ async def list_background_images(
     }
 
 
-class RegenerateWithPromptBody(BaseModel):
-    """Optional complete replacement prompt for explicit regeneration."""
-
-    prompt: str | None = None
-
-
 @router.post("/{project_id}/backgrounds/{code}/regenerate")
 async def regenerate_background_image(
     project_id: int,
@@ -2569,6 +2582,10 @@ async def regenerate_background_image(
         })
         remember_style(p, info)
         await commit_with_retry(session)
+    if made is not None:
+        from app.services.node_sheet_check import notify_new_image
+
+        notify_new_image(project_id, "backgrounds", f"bg:{clean}")
     await publish_project_event(
         p.id,
         event_type="project_updated",
@@ -2589,6 +2606,132 @@ async def regenerate_background_image(
         "final_prompt_trimmed": bool(info.get("trimmed")),
         "layout_reference": info.get("layout_reference") or {},
     }
+
+
+@router.get("/{project_id}/backgrounds/{code}/views/{view_id}/prompt")
+async def preview_single_background_view_prompt(
+    project_id: int,
+    code: str,
+    view_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Preview the selected view contract, including material/light instructions."""
+    from app.services.plan_cinema import apply as plan_apply
+    from app.services.plan_cinema.background_reference import single_view_prompt
+
+    p = _project_or_404(await session.get(Project, project_id))
+    attrs = (await plan_apply.load_backgrounds(session, p)).get(code)
+    if not attrs:
+        raise HTTPException(status_code=404, detail="Локация не найдена")
+    try:
+        return single_view_prompt(p, attrs, view_id, require_reference_ready=False)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/{project_id}/backgrounds/{code}/views/{view_id}/regenerate")
+async def generate_single_background_view(
+    project_id: int,
+    code: str,
+    view_id: str,
+    body: RegenerateWithPromptBody | None = Body(default=None),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Нарисовать одиночный вид фона; новый промт — в принятый вид карточки.
+
+    ``single_view_prompt`` собирает финальный текст из ``виды[view_id]["промт"]``
+    плюс инструкция по референсу и STYLE-блок. Поэтому новый промт кладём
+    ровно туда: следующая генерация (и ручная, и из проверки) возьмёт его.
+    """
+    from sqlalchemy.orm.attributes import flag_modified
+
+    from app.models import Entity
+    from app.services.plan_cinema import apply as plan_apply
+    from app.services.plan_cinema.background_reference import single_view_prompt
+    from app.services.plan_cinema.backgrounds_render import background_path, record_artifact, render_one
+
+    p = _project_or_404(await session.get(Project, project_id))
+    regen_prompt = (body.prompt or "").strip() if body else ""
+    if regen_prompt:
+        entity = (
+            (
+                await session.execute(
+                    select(Entity).where(
+                        Entity.project_id == p.id,
+                        Entity.type == "background",
+                        Entity.code == code,
+                    )
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if entity is None:
+            raise HTTPException(status_code=404, detail="нет принятой локации")
+        attrs_entity = dict(entity.attrs or {})
+        views = [dict(view) if isinstance(view, dict) else view for view in attrs_entity.get("виды") or []]
+        hit = next((view for view in views if isinstance(view, dict) and view.get("id") == view_id), None)
+        if hit is None:
+            raise HTTPException(status_code=404, detail=f"вида {view_id} нет в карточке локации")
+        hit["промт"] = regen_prompt
+        attrs_entity["виды"] = views
+        entity.attrs = attrs_entity
+        flag_modified(entity, "attrs")
+        await commit_with_retry(session)
+        logger.info(
+            "[#{}] фон {} вид {}: новый промт из проверки ({} симв)",
+            p.id,
+            code,
+            view_id,
+            len(regen_prompt),
+        )
+    rows = await plan_apply.load_backgrounds(session, p)
+    attrs = dict(rows.get(code) or {})
+    if not attrs or attrs.get("background_plan_version") != 2:
+        raise HTTPException(status_code=404, detail="нет принятой локации")
+    try:
+        info = single_view_prompt(p, attrs, view_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    output_code = f"{code}-{view_id}"
+    path = background_path(p, output_code)
+    if path.exists():
+        raise HTTPException(status_code=409, detail="одиночный вид уже существует; не перезаписываю автоматически")
+    made = await render_one(session, p, code=output_code, prompt=info["prompt"],
+                            style=info["style"], force=False, preserve_prompt=True,
+                            layout_reference=info["layout_reference"])
+    if made is None:
+        raise HTTPException(status_code=502, detail="не получена картинка одиночного вида")
+    await record_artifact(session, p, code=output_code, path=made, extra={
+        "location_code": code, "view_id": view_id, "source_key": attrs.get("source_key"),
+        "render_contract": "single_view_with_location_reference"})
+    await commit_with_retry(session)
+    await publish_project_event(p.id, event_type="project_updated", payload={"background_view": output_code})
+    return {"ok": True, "code": output_code, "file_path": str(made),
+            "preview_url": f"/api/files?path={made}", "final_prompt": info["prompt"],
+            "view_prompt": info["view_prompt"], "layout_reference": info["layout_reference"]}
+
+
+@router.post("/{project_id}/backgrounds/{code}/topdown")
+async def generate_background_topdown(
+    project_id: int,
+    code: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    from app.services.plan_cinema import apply as plan_apply
+    from app.services.plan_cinema.background_reference import reference_info
+    from app.services.plan_cinema.background_sheets import expand_sheets
+
+    p = _project_or_404(await session.get(Project, project_id))
+    rows = expand_sheets(await plan_apply.load_backgrounds(session, p))
+    attrs = dict(rows.get(code) or {})
+    if not attrs or attrs.get("background_sheet_version") != 1:
+        raise HTTPException(status_code=404, detail="нет принятой локации для образца сверху")
+    info = reference_info(p, attrs)
+    if not info.get("ready"):
+        raise HTTPException(status_code=409, detail="Локация ещё не создана: запусти отдельную ноду «Локации»")
+    return {"ok": True, "layout_reference": info,
+            "preview_url": f"/api/files?path={info['path']}"}
 
 
 @router.post("/{project_id}/backgrounds/{code}/image")
@@ -2839,16 +2982,33 @@ async def _wipe_item_media(session: AsyncSession, p: Project, index: int) -> tup
 async def regenerate_item(
     project_id: int,
     index: int,
+    body: RegenerateWithPromptBody | None = Body(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """Перегенерировать один предмет: снести его картинку, шаг items дорисует.
 
     `generate_items` пропускает индексы, у которых есть артефакт или файл
     `items/predmetN.png`, поэтому снос одного файла = точечная перерисовка.
+
+    Новый промт (проверка с перегенерацией) кладём в ``item_descriptions``:
+    шаг собирает промт как «стиль + Описание предмета (predmetN) + описание»,
+    поэтому правка уезжает в следующую генерацию, а не теряется при ▶.
     """
+    from sqlalchemy.orm.attributes import flag_modified
+
     p = _project_or_404(await session.get(Project, project_id))
     if index < 1:
         raise HTTPException(status_code=400, detail="index must be >= 1")
+
+    regen_prompt = (body.prompt or "").strip() if body else ""
+    if regen_prompt:
+        descriptions = list(p.item_descriptions or [])
+        if index > len(descriptions):
+            raise HTTPException(status_code=404, detail=f"предмета {index} нет в списке предметов")
+        descriptions[index - 1] = regen_prompt
+        p.item_descriptions = descriptions
+        flag_modified(p, "item_descriptions")
+        logger.info("[#{}] item {}: новый промт из проверки ({} симв)", p.id, index, len(regen_prompt))
 
     removed_artifacts, removed_files = await _wipe_item_media(session, p, index)
     await commit_with_retry(session)
@@ -2862,6 +3022,7 @@ async def regenerate_item(
         "index": index,
         "removed_artifacts": removed_artifacts,
         "removed_files": removed_files,
+        "regen_prompt": regen_prompt or None,
     }
 
 
@@ -3697,11 +3858,13 @@ async def audio_align_status(
 
 
 class MontageCheckRunBody(BaseModel):
-    """Тело POST /montage-board/check/run: всё, кадры или сцена."""
+    """Тело POST /montage-board/check/run: всё, кадры, сцена или прогон без регена."""
 
     frame_numbers: list[int] | None = None
     scene: int | None = None
     kind: str | None = None
+    #: Проверка без перегенерации: вердикты и проблемы считаем, картинки не трогаем.
+    check_only: bool = False
 
 
 class MontageCheckApplyImageBody(BaseModel):
@@ -3709,6 +3872,37 @@ class MontageCheckApplyImageBody(BaseModel):
 
     frame_number: int
     file: str
+
+
+class NodeCheckRunBody(BaseModel):
+    """Тело POST /node-check/{scope}/run: какие единицы проверять и каким агентом."""
+
+    #: Пусто — проверить всё, что есть в ноде.
+    unit_keys: list[str] | None = None
+    #: Вариант агента из ``prompts/check_sheets/<scope>/``; пусто — default.
+    agent: str | None = None
+    #: Пока механика без перегенерации: считаем вердикты и проблемы.
+    check_only: bool = True
+
+
+class RegenerateWithPromptBody(BaseModel):
+    """Тело «перегенерировать»: полный новый промт от агента проверки.
+
+    Пусто — прежнее поведение: перерисовать тем, что уже сохранено в
+    карточке/артефакте. Заданный промт сохраняется до генерации, чтобы отказ
+    провайдера не потерял правку.
+    """
+
+    prompt: str | None = None
+
+
+class NodeCheckApplyBody(BaseModel):
+    """Тело POST /node-check/{scope}/apply: какую единицу и каким промтом перерисовать."""
+
+    #: Ключ единицы из проверки: ``loc:f16``, ``hero:c03``, ``bg:f22``.
+    unit_key: str
+    #: Полный новый промт; пусто — перерисовать сохранённым промтом.
+    regen_prompt: str | None = None
 
 
 def _montage_check_frames(results: dict) -> list[dict]:
@@ -3760,6 +3954,7 @@ async def montage_board_check(
     from app.services.montage_check_meta import (
         list_agents,
         read_history,
+        read_last_run,
         read_results,
         read_settings,
         summary_of,
@@ -3774,6 +3969,9 @@ async def montage_board_check(
         "frames": _montage_check_frames(results),
         "history": _montage_check_history(read_history(p)),
         "summary": summary_of(results),
+        # Итог последнего прогона (а не накопленная meta): по нему UI говорит,
+        # что было в этом прогоне — сколько ждёт команды, сколько переделано.
+        "last_run": read_last_run(p),
     }
 
 
@@ -3811,7 +4009,12 @@ async def montage_board_check_run(
     if job.get("status") == "running":
         return {"started": False, "already_running": True, "job": job}
 
-    spawn_image_check_job(project_id, frame_numbers=payload.frame_numbers, scene=payload.scene)
+    spawn_image_check_job(
+        project_id,
+        frame_numbers=payload.frame_numbers,
+        scene=payload.scene,
+        check_only=payload.check_only,
+    )
     return {
         "started": True,
         "job": {
@@ -3819,6 +4022,7 @@ async def montage_board_check_run(
             "kind": kind,
             "frame_numbers": payload.frame_numbers,
             "scene": payload.scene,
+            "check_only": bool(payload.check_only),
         },
     }
 
@@ -3872,6 +4076,553 @@ async def montage_board_check_cancel(
 
     _project_or_404(await session.get(Project, project_id))
     return {"cancelled": await cancel_image_check_job(project_id)}
+
+
+# --- Проверка картинок по нодам: локации, персонажи, фоны ---
+
+
+def _node_check_scope_or_400(scope: str) -> str:
+    from app.services.node_sheet_check import SCOPES
+
+    name = (scope or "").strip().lower()
+    if name not in SCOPES:
+        raise HTTPException(
+            status_code=404,
+            detail=f"нет проверки для ноды «{scope}» (есть: {', '.join(SCOPES)})",
+        )
+    return name
+
+
+@router.get("/{project_id}/node-check/{scope}")
+async def node_check_get(
+    project_id: int,
+    scope: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Единицы ноды + последние вердикты + статус прогона (для панели «Проверка»)."""
+    from app.services.node_sheet_check import get_payload
+
+    name = _node_check_scope_or_400(scope)
+    p = _project_or_404(await session.get(Project, project_id))
+    return await get_payload(session, p, name)
+
+
+@router.get("/{project_id}/node-check/{scope}/status")
+async def node_check_status(
+    project_id: int,
+    scope: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Лёгкий polling статуса прогона."""
+    from app.services.node_sheet_check import read_scope_state
+
+    name = _node_check_scope_or_400(scope)
+    p = _project_or_404(await session.get(Project, project_id))
+    return {"job": read_scope_state(p, name)["job"]}
+
+
+@router.post("/{project_id}/node-check/{scope}/run")
+async def node_check_run(
+    project_id: int,
+    scope: str,
+    body: NodeCheckRunBody | None = Body(default=None),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Запуск проверки ноды в фоне: вердикты по единицам, картинки не трогаем."""
+    from app.services.node_sheet_check import is_running, read_scope_state, spawn_check
+
+    name = _node_check_scope_or_400(scope)
+    payload = body or NodeCheckRunBody()
+    p = _project_or_404(await session.get(Project, project_id))
+    if is_running(project_id, name):
+        return {"started": False, "already_running": True, "job": read_scope_state(p, name)["job"]}
+    agent = (payload.agent or "default").strip() or "default"
+    spawn_check(project_id, name, payload.unit_keys, agent)
+    return {
+        "started": True,
+        "already_running": False,
+        "job": {"status": "running", "starter": "api", "agent": agent},
+    }
+
+
+@router.post("/{project_id}/node-check/{scope}/cancel")
+async def node_check_cancel(
+    project_id: int,
+    scope: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Остановить прогон проверки ноды."""
+    from app.services.node_sheet_check import cancel_check
+
+    name = _node_check_scope_or_400(scope)
+    _project_or_404(await session.get(Project, project_id))
+    return {"cancelled": await cancel_check(project_id, name)}
+
+
+def _node_check_settings_patch(body: Any, scope: str) -> dict[str, Any]:
+    """Проверить присланную правку настроек проверки; мусор — 400, не тихий дефолт.
+
+    ``node_sheet_check.normalize_settings`` умеет молча приводить мусор к
+    дефолтам (это правильно для чтения старых проектов), но API обязан сказать
+    «не понял» явно: иначе UI молча покажет не то, что человек ввёл.
+    """
+    from app.services.node_sheet_check import (
+        MAX_CUSTOM_MECHANICS,
+        MAX_CYCLES,
+        MAX_RULE_CHARS,
+        MECHANICS,
+        MIN_CYCLES,
+        MODES,
+        SEVERITIES,
+        list_agents,
+    )
+
+    if not isinstance(body, dict) or not body:
+        raise HTTPException(status_code=400, detail="пустые настройки проверки")
+    allowed = {
+        "mode",
+        "auto_check",
+        "max_cycles",
+        "agent",
+        "mechanics",
+        "severity",
+        "rule_texts",
+        "custom_mechanics",
+    }
+    unknown = sorted(str(key) for key in body if str(key) not in allowed)
+    if unknown:
+        raise HTTPException(status_code=400, detail=f"неизвестные поля настроек: {', '.join(unknown)}")
+    patch: dict[str, Any] = {}
+    if "mode" in body:
+        mode = str(body["mode"] or "").strip().lower()
+        if mode not in MODES:
+            raise HTTPException(status_code=400, detail=f"mode: допустимо {', '.join(MODES)}")
+        patch["mode"] = mode
+    if "auto_check" in body:
+        auto_check = body["auto_check"]
+        if not isinstance(auto_check, bool):
+            raise HTTPException(status_code=400, detail="auto_check: нужно true или false")
+        patch["auto_check"] = auto_check
+    if "max_cycles" in body:
+        max_cycles = body["max_cycles"]
+        if isinstance(max_cycles, bool) or not isinstance(max_cycles, int):
+            raise HTTPException(
+                status_code=400,
+                detail=f"max_cycles: нужно целое число {MIN_CYCLES}..{MAX_CYCLES}",
+            )
+        if not MIN_CYCLES <= max_cycles <= MAX_CYCLES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"max_cycles: допустимо {MIN_CYCLES}..{MAX_CYCLES}",
+            )
+        patch["max_cycles"] = max_cycles
+    if "agent" in body:
+        agent = str(body["agent"] or "").strip()
+        if not agent:
+            raise HTTPException(status_code=400, detail="agent: пустое имя агента")
+        available = list_agents(scope)
+        if available and agent not in available:
+            raise HTTPException(
+                status_code=400,
+                detail=f"agent: нет такого агента у ноды {scope} (есть: {', '.join(available)})",
+            )
+        patch["agent"] = agent
+    if "mechanics" in body:
+        raw_mechanics = body["mechanics"]
+        if not isinstance(raw_mechanics, dict):
+            raise HTTPException(status_code=400, detail="mechanics: нужен объект id → true/false")
+        known = {item["id"] for item in MECHANICS.get(scope, [])}
+        mechanics: dict[str, bool] = {}
+        for key, value in raw_mechanics.items():
+            name = str(key or "").strip()
+            if name not in known:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"mechanics: у ноды {scope} нет механики «{name}»",
+                )
+            if not isinstance(value, bool):
+                raise HTTPException(status_code=400, detail=f"mechanics.{name}: нужно true или false")
+            mechanics[name] = value
+        patch["mechanics"] = mechanics
+    if "severity" in body:
+        raw_severity = body["severity"]
+        if not isinstance(raw_severity, dict):
+            raise HTTPException(status_code=400, detail="severity: нужен объект id → critical/attention/ignore")
+        known = {item["id"] for item in MECHANICS.get(scope, [])}
+        severity: dict[str, str] = {}
+        for key, value in raw_severity.items():
+            name = str(key or "").strip()
+            if name not in known:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"severity: у ноды {scope} нет механики «{name}»",
+                )
+            level = str(value or "").strip().lower()
+            if level not in SEVERITIES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"severity.{name}: допустимо {', '.join(SEVERITIES)}",
+                )
+            severity[name] = level
+        patch["severity"] = severity
+    if "rule_texts" in body:
+        raw_rules = body["rule_texts"]
+        if not isinstance(raw_rules, dict):
+            raise HTTPException(status_code=400, detail="rule_texts: нужен объект id → текст правила")
+        known = {item["id"] for item in MECHANICS.get(scope, [])}
+        rule_texts: dict[str, str] = {}
+        for key, value in raw_rules.items():
+            name = str(key or "").strip()
+            if name not in known:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"rule_texts: у ноды {scope} нет механики «{name}»",
+                )
+            text = str(value or "").strip()
+            if not text:
+                raise HTTPException(status_code=400, detail=f"rule_texts.{name}: пустой текст правила")
+            if len(text) > MAX_RULE_CHARS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"rule_texts.{name}: текст длиннее {MAX_RULE_CHARS} символов",
+                )
+            rule_texts[name] = text
+        patch["rule_texts"] = rule_texts
+    if "custom_mechanics" in body:
+        raw_custom = body["custom_mechanics"]
+        if not isinstance(raw_custom, list):
+            raise HTTPException(
+                status_code=400,
+                detail="custom_mechanics: нужен список {title, rule, severity}",
+            )
+        if len(raw_custom) > MAX_CUSTOM_MECHANICS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"custom_mechanics: не больше {MAX_CUSTOM_MECHANICS} своих правил",
+            )
+        custom: list[dict[str, str]] = []
+        for index, item in enumerate(raw_custom, start=1):
+            if not isinstance(item, dict):
+                raise HTTPException(status_code=400, detail="custom_mechanics: элемент не объект")
+            title = str(item.get("title") or "").strip()
+            rule = str(item.get("rule") or "").strip()
+            if not title:
+                raise HTTPException(status_code=400, detail="custom_mechanics: пустое название правила")
+            if not rule:
+                raise HTTPException(status_code=400, detail=f"custom_mechanics.{title}: пустой текст правила")
+            if len(rule) > MAX_RULE_CHARS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"custom_mechanics.{title}: текст длиннее {MAX_RULE_CHARS} символов",
+                )
+            severity = str(item.get("severity") or "critical").strip().lower()
+            if severity not in SEVERITIES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"custom_mechanics.{title}: допустимо {', '.join(SEVERITIES)}",
+                )
+            mech_id = str(item.get("id") or "").strip().lower()
+            entry = {"title": title[:120], "rule": rule, "severity": severity}
+            if mech_id:
+                entry["id"] = mech_id
+            else:
+                entry["id"] = f"custom_{index}"
+            custom.append(entry)
+        patch["custom_mechanics"] = custom
+    if not patch:
+        raise HTTPException(status_code=400, detail="пустые настройки проверки")
+    return patch
+
+
+@router.get("/{project_id}/node-check/{scope}/settings")
+async def node_check_settings_get(
+    project_id: int,
+    scope: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Настройки проверки ноды с дефолтами: режим, автопроверка, циклы, агент."""
+    from app.services.node_sheet_check import get_settings, list_agents
+
+    name = _node_check_scope_or_400(scope)
+    p = _project_or_404(await session.get(Project, project_id))
+    return {"scope": name, "settings": get_settings(p, name), "agents": list_agents(name)}
+
+
+@router.post("/{project_id}/node-check/{scope}/settings")
+async def node_check_settings_set(
+    project_id: int,
+    scope: str,
+    body: dict = Body(...),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Сохранить настройки проверки: кривые значения → 400, иначе — итог."""
+    from app.services.node_sheet_check import write_settings
+
+    name = _node_check_scope_or_400(scope)
+    p = _project_or_404(await session.get(Project, project_id))
+    patch = _node_check_settings_patch(body, name)
+    settings = write_settings(p, name, patch)
+    await commit_with_retry(session)
+    return {"scope": name, "settings": settings}
+
+
+@router.get("/{project_id}/node-check/{scope}/mechanics")
+async def node_check_mechanics(
+    project_id: int,
+    scope: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Механики ноды списком: id, название, пояснение и включена ли сейчас."""
+    from app.services.node_sheet_check import get_settings, mechanics_for
+
+    name = _node_check_scope_or_400(scope)
+    p = _project_or_404(await session.get(Project, project_id))
+    return {"scope": name, "mechanics": mechanics_for(name, get_settings(p, name))}
+
+
+@router.get("/{project_id}/node-check/{scope}/prompt")
+async def node_check_prompt_get(
+    project_id: int,
+    scope: str,
+    agent: str = "default",
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Правила проверки: рендер (что видит модель) + шаблон с {{MECHANICS}} для правки."""
+    from app.services.node_sheet_check import apply_mechanics, get_settings, read_agent_prompt
+
+    name = _node_check_scope_or_400(scope)
+    project = _project_or_404(await session.get(Project, project_id))
+    try:
+        template = read_agent_prompt(name, agent)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    rendered = apply_mechanics(template, name, get_settings(project, name))
+    return {"scope": name, "agent": agent, "text": rendered, "template": template}
+
+
+@router.post("/{project_id}/node-check/{scope}/prompt")
+async def node_check_prompt_set(
+    project_id: int,
+    scope: str,
+    body: dict = Body(...),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Сохранить отредактированные правила проверки."""
+    from app.services.node_sheet_check import save_agent_prompt
+
+    name = _node_check_scope_or_400(scope)
+    _project_or_404(await session.get(Project, project_id))
+    agent = str(body.get("agent") or "default").strip() or "default"
+    text = str(body.get("text") or "")
+    try:
+        return save_agent_prompt(name, agent, text)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/{project_id}/node-check/{scope}/apply")
+async def node_check_apply(
+    project_id: int,
+    scope: str,
+    body: NodeCheckApplyBody = Body(...),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Применить вердикт: перерисовать одну единицу (новым промтом, если он есть).
+
+    Единицу проверяем по тем же данным, что отдаёт панель проверки: нет такого
+    ключа в ноде — 404, неизвестная нода — 400. Генерация синхронная: ручной
+    разбор ждёт картинку, а не «запущено когда-нибудь».
+    """
+    from app.services.node_check_regen import regen_unit
+    from app.services.node_sheet_check import SCOPES, list_units
+
+    name = (scope or "").strip().lower()
+    if name not in SCOPES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"нет проверки для ноды «{scope}» (есть: {', '.join(SCOPES)})",
+        )
+    p = _project_or_404(await session.get(Project, project_id))
+    unit_key = (body.unit_key or "").strip()
+    if not unit_key:
+        raise HTTPException(status_code=400, detail="unit_key пуст")
+    units = await list_units(session, p, name)
+    if unit_key not in {unit.key for unit in units}:
+        raise HTTPException(status_code=404, detail=f"единица «{unit_key}» не найдена в ноде {name}")
+    # Проверка прочитана — отпускаем текущую транзакцию: регенерация пишет своей
+    # сессией и ходит в провайдера минутами, держать ради этого читателя незачем.
+    # id берём до rollback: после него ORM-объект истёк и p.id уже не прочитать.
+    pid = p.id
+    await session.rollback()
+    try:
+        path = await regen_unit(pid, name, unit_key, body.regen_prompt)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await publish_project_event(
+        pid,
+        event_type="project_updated",
+        payload={"node_check_regen": unit_key, "file": str(path)},
+    )
+    from app.services.node_sheet_check import notify_new_image
+
+    notify_new_image(pid, name, unit_key)
+    return {"started": True, "unit_key": unit_key, "file": str(path)}
+
+
+#: Каким артефактом живёт каждая нода проверки: по нему собирается история версий.
+_NODE_CHECK_HISTORY_KINDS = {
+    "locations": "location_reference",
+    "heroes": "hero_reference",
+    "backgrounds": "background_reference",
+    "frames": "scene_image",
+}
+
+
+@router.get("/{project_id}/node-check/{scope}/history")
+async def node_check_history(
+    project_id: int,
+    scope: str,
+    unit_key: str = Query("", description="Фильтр по единице: loc:f16, hero:c03, bg:f22"),
+    limit: int = Query(300, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """История референсов ноды: все версии картинок из артефактов, свежие сверху.
+
+    Панель проверки показывает вердикт, а тут — что вообще рисовалось: каждая
+    перерисовка (в том числе перегенерация по промту проверки) оставляет
+    артефакт. Отдаём прямые ссылки на просмотр и на скачивание.
+    """
+    from sqlalchemy import select
+
+    from app.models import Artifact
+    from app.services.node_sheet_check import _artifact_meta, read_scope_state
+
+    name = _node_check_scope_or_400(scope)
+    kind = _NODE_CHECK_HISTORY_KINDS[name]
+    p = _project_or_404(await session.get(Project, project_id))
+    key_prefix = {"locations": "loc", "heroes": "hero", "backgrounds": "bg"}[name]
+    state = read_scope_state(p, name)
+
+    rows = (
+        (
+            await session.execute(
+                select(Artifact)
+                .where(Artifact.project_id == project_id, Artifact.kind == kind)
+                .order_by(Artifact.created_at.desc(), Artifact.id.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    items: list[dict] = []
+    seen_files: set[str] = set()
+    for art in rows:
+        meta = _artifact_meta(art)
+        code = str(
+            meta.get("location_code")
+            or meta.get("background")
+            or meta.get("excel_id")
+            or meta.get("code")
+            or ""
+        ).strip()
+        if not code:
+            continue
+        key = f"{key_prefix}:{code}"
+        if unit_key and key != unit_key:
+            continue
+        raw_path = str(art.path or "").strip()
+        if not raw_path:
+            continue
+        resolved = str(Path(raw_path).resolve())
+        if resolved in seen_files:
+            continue
+        seen_files.add(resolved)
+        file = Path(resolved)
+        exists = file.is_file()
+        prompt = str(meta.get("prompt") or meta.get("hero_prompt") or "")
+        verdict = (state["units"].get(key) or {}) if isinstance(state, dict) else {}
+        items.append(
+            {
+                "unit_key": key,
+                "code": code,
+                "kind": kind,
+                "path": resolved,
+                "url": f"/api/files?path={quote(resolved)}&thumb=1",
+                "full_url": f"/api/files?path={quote(resolved)}",
+                "download_url": f"/api/files?path={quote(resolved)}&download=1",
+                "created_at": art.created_at.isoformat() if art.created_at else None,
+                "size": file.stat().st_size if exists else 0,
+                "exists": exists,
+                "prompt_chars": len(prompt),
+                "prompt": prompt[:600],
+                "verdict": verdict.get("verdict") or None,
+                "score": verdict.get("score"),
+                "checked_at": verdict.get("checked_at") or None,
+            }
+        )
+    # Архивные версии: фон и персонаж рисуются в один файл, поэтому прежние
+    # картинки сохраняются в <каталог>/history и в артефактах их нет. Отдаём их
+    # тем же списком, чтобы панель показывала ВСЕ референсы, а не только текущий.
+    import json
+    import re
+
+    archive_dirs: set[Path] = set()
+    for item in items:
+        archive_dirs.add(Path(item["path"]).parent / "history")
+    for directory in sorted(archive_dirs):
+        if not directory.is_dir():
+            continue
+        for file in sorted(directory.glob("*.png")):
+            match = re.match(r"^(?P<code>.+?)-\d{8}-\d{6}", file.name)
+            code = match.group("code") if match else file.stem
+            key = f"{key_prefix}:{code}"
+            if unit_key and key != unit_key:
+                continue
+            resolved = str(file.resolve())
+            if resolved in seen_files:
+                continue
+            seen_files.add(resolved)
+            prompt = ""
+            sidecar = file.with_suffix(".json")
+            if sidecar.is_file():
+                try:
+                    prompt = str((json.loads(sidecar.read_text(encoding="utf-8")) or {}).get("prompt") or "")
+                except (OSError, ValueError):
+                    prompt = ""
+            verdict = (state["units"].get(key) or {}) if isinstance(state, dict) else {}
+            items.append(
+                {
+                    "unit_key": key,
+                    "code": code,
+                    "kind": kind,
+                    "path": resolved,
+                    "url": f"/api/files?path={quote(resolved)}&thumb=1",
+                    "full_url": f"/api/files?path={quote(resolved)}",
+                    "download_url": f"/api/files?path={quote(resolved)}&download=1",
+                    "created_at": None,
+                    "size": file.stat().st_size,
+                    "exists": True,
+                    "prompt_chars": len(prompt),
+                    "prompt": prompt[:600],
+                    "verdict": verdict.get("verdict") or None,
+                    "score": verdict.get("score"),
+                    "checked_at": verdict.get("checked_at") or None,
+                    "archived": True,
+                }
+            )
+    if not unit_key:
+        items.sort(key=lambda row: (row.get("created_at") or "", row["path"]), reverse=True)
+    page = items[offset : offset + limit]
+    return {
+        "scope": name,
+        "unit_key": unit_key,
+        "total": len(items),
+        "offset": offset,
+        "limit": limit,
+        "items": page,
+    }
 
 
 @router.post("/{project_id}/remount-video")
@@ -4079,89 +4830,3 @@ async def upload_node_background(
 
     preview_url = f"/api/files?path={quote(str(target.resolve()))}"
     return {"ok": True, "preview_url": preview_url}
-
-
-@router.get("/{project_id}/backgrounds/{code}/views/{view_id}/prompt")
-async def preview_single_background_view_prompt(
-    project_id: int,
-    code: str,
-    view_id: str,
-    session: AsyncSession = Depends(get_session),
-) -> dict:
-    """Preview the selected view contract, including material/light instructions."""
-    from app.services.plan_cinema import apply as plan_apply
-    from app.services.plan_cinema.background_reference import single_view_prompt
-
-    p = _project_or_404(await session.get(Project, project_id))
-    attrs = (await plan_apply.load_backgrounds(session, p)).get(code)
-    if not attrs:
-        raise HTTPException(status_code=404, detail="Локация не найдена")
-    try:
-        return single_view_prompt(p, attrs, view_id, require_reference_ready=False)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-
-@router.post("/{project_id}/backgrounds/{code}/views/{view_id}/regenerate")
-async def generate_single_background_view(
-    project_id: int,
-    code: str,
-    view_id: str,
-    session: AsyncSession = Depends(get_session),
-) -> dict:
-    """Generate one accepted background view using the location reference."""
-
-    from app.services.plan_cinema import apply as plan_apply
-    from app.services.plan_cinema.background_reference import single_view_prompt
-    from app.services.plan_cinema.backgrounds_render import background_path, record_artifact, render_one
-
-    p = _project_or_404(await session.get(Project, project_id))
-    rows = await plan_apply.load_backgrounds(session, p)
-    attrs = dict(rows.get(code) or {})
-    if not attrs or attrs.get("background_plan_version") != 2:
-        raise HTTPException(status_code=404, detail="нет принятой локации")
-    try:
-        info = single_view_prompt(p, attrs, view_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    output_code = f"{code}-{view_id}"
-    path = background_path(p, output_code)
-    if path.exists():
-        raise HTTPException(status_code=409, detail="одиночный вид уже существует; не перезаписываю автоматически")
-    made = await render_one(session, p, code=output_code, prompt=info["prompt"],
-                            style=info["style"], force=False, preserve_prompt=True,
-                            layout_reference=info["layout_reference"])
-    if made is None:
-        raise HTTPException(status_code=502, detail="не получена картинка одиночного вида")
-    await record_artifact(session, p, code=output_code, path=made, extra={
-        "location_code": code, "view_id": view_id, "source_key": attrs.get("source_key"),
-        "render_contract": "single_view_with_location_reference"})
-    await commit_with_retry(session)
-    await publish_project_event(p.id, event_type="project_updated", payload={"background_view": output_code})
-    return {"ok": True, "code": output_code, "file_path": str(made),
-            "preview_url": f"/api/files?path={made}", "final_prompt": info["prompt"],
-            "view_prompt": info["view_prompt"], "layout_reference": info["layout_reference"]}
-
-
-
-@router.post("/{project_id}/backgrounds/{code}/topdown")
-async def generate_background_topdown(
-    project_id: int,
-    code: str,
-    session: AsyncSession = Depends(get_session),
-) -> dict:
-    from app.services.plan_cinema import apply as plan_apply
-    from app.services.plan_cinema.background_reference import reference_info
-    from app.services.plan_cinema.background_sheets import expand_sheets
-
-    p = _project_or_404(await session.get(Project, project_id))
-    rows = expand_sheets(await plan_apply.load_backgrounds(session, p))
-    attrs = dict(rows.get(code) or {})
-    if not attrs or attrs.get("background_sheet_version") != 1:
-        raise HTTPException(status_code=404, detail="нет принятой локации для образца сверху")
-    info = reference_info(p, attrs)
-    if not info.get("ready"):
-        raise HTTPException(status_code=409, detail="Локация ещё не создана: запусти отдельную ноду «Локации»")
-    return {"ok": True, "layout_reference": info,
-            "preview_url": f"/api/files?path={info['path']}"}

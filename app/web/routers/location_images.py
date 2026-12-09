@@ -98,6 +98,9 @@ async def regenerate_location_card(
     if prompt:
         await _action(actions.edit_card(session, project, code, {"prompt": prompt}))
     item = await _action(actions.regenerate_card(session, project, code))
+    from app.services.node_sheet_check import notify_new_image
+
+    notify_new_image(project_id, "locations", f"loc:{code}")
     return {"item": item}
 
 

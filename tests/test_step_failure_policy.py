@@ -119,6 +119,32 @@ async def session() -> AsyncSession:
 
 
 @pytest.mark.asyncio
+async def test_manual_media_failure_pauses_without_overwriting_initial_errors(session: AsyncSession) -> None:
+    class ManualMediaError(RuntimeError):
+        requires_explicit_retry = True
+
+    failures = {"codes": ["f16"], "errors": {"f16": "provider returned wrong dimensions"}}
+    p = Project(slug="loc-manual", topic="t", status=ProjectStatus.generating_locations,
+                auto_mode=False, meta={"location_render_failures": failures})
+    session.add(p)
+    await session.flush()
+    with (
+        patch("app.services.step_failure_policy._soft_retry_without_wipe", new_callable=AsyncMock) as retry,
+        patch("app.services.run_sync.mark_running_node_failed", new_callable=AsyncMock) as failed,
+        patch("app.services.project_control.pause_project", new_callable=AsyncMock) as pause,
+    ):
+        action = await record_step_failure(session, p, error=ManualMediaError("f16: wrong dimensions"))
+    assert action == "pause_infra"
+    retry.assert_not_awaited()
+    failed.assert_awaited_once()
+    pause.assert_awaited_once()
+    assert p.meta["location_render_failures"] == failures
+    assert p.meta["step_failure"]["last_error"] == "f16: wrong dimensions"
+    assert "sleep_until" not in p.meta["step_failure"]
+    assert not p.meta["step_failure"].get("total_fails")
+
+
+@pytest.mark.asyncio
 async def test_record_step_failure_db_locked_skips_fail_counter(
     session: AsyncSession,
 ) -> None:

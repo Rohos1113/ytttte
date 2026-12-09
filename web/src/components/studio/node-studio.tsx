@@ -28,6 +28,7 @@ import { isTextNodeType } from "@/lib/node-model-catalog";
 import { getNodeSpec } from "@/lib/node-catalog";
 import { getNodeIcon } from "@/lib/node-icons";
 import { nodeTypeFromKey } from "@/lib/node-key";
+import { planCinemaPromptStepFor, PLAN_CINEMA_GROUP_ID } from "@/lib/plan-cinema-nodes";
 import { stepCodeForNodeType, stepHasPromptVariants } from "@/lib/node-step-map";
 import {
   defaultPromptSlots,
@@ -235,7 +236,8 @@ export function NodeStudio({
     queryKey: ["artifacts", projectId, nodeType],
     queryFn: () => api.listArtifacts({ project_id: projectId! }),
     enabled: open && projectId != null,
-    refetchInterval: open && generationRunning ? 2500 : false,
+    refetchInterval: open && nodeType === "backgrounds" ? 5000 : open && generationRunning ? 2500 : false,
+    refetchIntervalInBackground: nodeType === "backgrounds",
   });
   const allSlots = useMemo(() => {
     if (promptSlotsProp?.length) return resolvePromptSlots(nodeType, promptSlotsProp, nodeKey ?? undefined);
@@ -381,10 +383,34 @@ export function NodeStudio({
     isExcelGptNode(nodeType) && activeSlot?.kind === "gpt"
       ? EXCEL_GPT_STEP_CODE
       : activeStepCode;
+  // Ноды группы plan_cinema: мастер-промт живёт в templates/node_groups/plan_cinema/,
+  // и приоритеты «свой текст → слот ноды → шаблон группы» знает только бэкенд.
+  // Спрашиваем его, чтобы подпись активного промта была настоящей, а не «default».
+  const planCinemaStep = planCinemaPromptStepFor(nodeKey);
+  const planCinemaResolve = useQuery({
+    queryKey: ["plan-cinema-prompt", planCinemaStep, projectId, nodeKey, activeSlot?.id],
+    queryFn: () =>
+      api.resolvePromptFile(planCinemaStep!, {
+        projectId: projectId ?? undefined,
+        nodeKey: nodeKey ?? undefined,
+        slotId: activeSlot?.id,
+      }),
+    enabled: Boolean(planCinemaStep && projectId && nodeKey && open),
+    staleTime: 5000,
+  });
+  // Панель файлов открывает ту папку, где файл реально лежит: библиотеку Excel
+  // или папку группы. Остальные блоки студии остаются на прежнем шаге.
+  const planCinemaFolder = planCinemaResolve.data?.folder;
+  const planCinemaFileStep =
+    planCinemaStep && planCinemaFolder !== "library" ? planCinemaStep : promptStepCode;
   const promptPaths = promptPathsForNode(nodeType);
+  const promptFolderHint =
+    planCinemaStep && planCinemaFolder !== "library"
+      ? `templates/node_groups/${PLAN_CINEMA_GROUP_ID}`
+      : (legacyPromptFolder(promptStepCode ?? "") ?? promptPaths.legacyDir ?? promptStepCode);
   const metaRecord = (project.data?.meta || {}) as Record<string, unknown>;
   const promptOverrides = (project.data?.prompt_overrides || {}) as Record<string, unknown>;
-  const activeVariant =
+  const slotActiveVariant =
     activeSlot && nodeKey
       ? isExcelGptNode(nodeType) && activeSlot.kind === "gpt"
         ? activeVariantForExcelGpt(
@@ -424,7 +450,11 @@ export function NodeStudio({
             globalActivePrompts.data,
           )
       : "default";
-  const activeVariantSourceLabel = promptSourceLabel(activeVariantSource);
+  // У нод группы реальный активный промт приходит от бэкенда.
+  const activeVariant = planCinemaStep ? (planCinemaResolve.data?.name ?? "") : slotActiveVariant;
+  const activeVariantSourceLabel = planCinemaStep
+    ? (planCinemaResolve.data?.source_label ?? "промт группы")
+    : promptSourceLabel(activeVariantSource);
   const sdAgentFromKey = sceneAgentFromNodeKey(nodeKey);
   const preferredFile =
     preferredPromptFileName(activeSlot) ??
@@ -539,6 +569,8 @@ export function NodeStudio({
 
   const filteredArtifacts = useMemo(() => {
     const list = artifacts.data ?? [];
+    if (nodeType === "locations") return list.filter((a) => a.kind === "location_reference");
+    if (nodeType === "backgrounds") return list.filter((a) => a.kind === "background_reference");
     if (nodeType.includes("image") || nodeType === "images") {
       return list.filter((a) => a.kind.includes("image") || a.kind.includes("scene"));
     }
@@ -573,7 +605,8 @@ export function NodeStudio({
     queryKey: ["project-assets", projectId],
     queryFn: () => api.listProjectAssets(projectId!),
     enabled: open && projectId != null,
-    refetchInterval: open && generationRunning ? 2500 : false,
+    refetchInterval: open && nodeType === "backgrounds" ? 5000 : open && generationRunning ? 2500 : false,
+    refetchIntervalInBackground: nodeType === "backgrounds",
   });
 
   useEffect(() => {
@@ -682,8 +715,8 @@ export function NodeStudio({
     activeSlot?.kind === "frame_prompts" && projectId != null;
   const showFilesPanel =
     activeSlot?.kind === "gpt" &&
-    Boolean(promptStepCode) &&
-    stepHasPromptVariants(promptStepCode);
+    Boolean(planCinemaFileStep) &&
+    (Boolean(planCinemaStep) || stepHasPromptVariants(planCinemaFileStep ?? ""));
   const [mounted, setMounted] = useState(false);
   const backdropGuardUntil = useRef(0);
   useEffect(() => setMounted(true), []);
@@ -697,6 +730,7 @@ export function NodeStudio({
     const status = project.data?.status as string | undefined;
     const genActive = Boolean(project.data?.generation_active);
     if (!status) return false;
+    if (status === "generating_locations" && (nodeType === "locations" || stepCode === "loc")) return true;
     if (status === "generating_images" && (nodeType === "images" || stepCode === "img")) return true;
     if (status === "generating_image_prompts" && (nodeType === "image_prompts" || stepCode === "img_pr")) return true;
     if (status === "generating_animation_prompts" && (nodeType === "animation_prompts" || stepCode === "anim_pr")) return true;
@@ -1038,27 +1072,33 @@ export function NodeStudio({
               <NodePromptTexts projectId={projectId} nodeKey={nodeKey} nodeType={nodeType} />
             ) : null}
             {promptStepCode && projectId && nodeKey ? (
-              <NodeStyleVars projectId={projectId} stepCode={promptStepCode} nodeKey={nodeKey} slotId={activeSlot?.id} activeVariant={activeVariant ? String(activeVariant) : undefined} />
+              <NodeStyleVars projectId={projectId} stepCode={promptStepCode} nodeKey={nodeKey} slotId={activeSlot?.id} activeVariant={slotActiveVariant ? String(slotActiveVariant) : undefined} />
             ) : null}
-            {showFilesPanel && promptStepCode && promptTextSlotsFor(nodeType).length === 0 ? (
+            {showFilesPanel && planCinemaFileStep && promptTextSlotsFor(nodeType).length === 0 ? (
               <NodePromptBlock
-                stepCode={promptStepCode}
-                activeVariant={activeVariant ? String(activeVariant) : undefined}
+                stepCode={planCinemaFileStep}
+                activeVariant={
+                  planCinemaStep
+                    ? activeVariant || undefined
+                    : slotActiveVariant
+                      ? String(slotActiveVariant)
+                      : undefined
+                }
                 onActivate={(v) => activateVariant.mutate(v)}
                 nodeKey={nodeKey ?? ""}
                 projectId={projectId ?? undefined}
                 description={liveNodeData?.description || spec.description || ""}
               />
             ) : null}
-            {showFilesPanel && promptStepCode && !canCatalog ? (
+            {showFilesPanel && planCinemaFileStep && !canCatalog ? (
               <div className="rounded-[10px] border border-white/[0.06] bg-black/35 p-1 [&_section]:!rounded-[10px] [&_section]:!border-0 [&_section]:!bg-transparent">
                 <PromptFilesPanel
-                  key={`inline-files-${nodeKey}-${activeSlot?.id}-${promptStepCode}`}
-                  stepCode={promptStepCode ?? ""}
+                  key={`inline-files-${nodeKey}-${activeSlot?.id}-${planCinemaFileStep}`}
+                  stepCode={planCinemaFileStep ?? ""}
                   slotId={activeSlot?.id}
                   projectId={projectId ?? undefined}
                   preferredFile={preferredFile}
-                  folderHint={legacyPromptFolder(promptStepCode) ?? promptPaths.legacyDir ?? promptStepCode}
+                  folderHint={promptFolderHint}
                   activeVariant={activeVariant}
                   activeVariantSourceLabel={activeVariantSourceLabel}
                   onActivateVariant={(variant) => activateVariant.mutate(variant)}
@@ -1230,14 +1270,14 @@ export function NodeStudio({
                 resolve={operatorResolve.data}
                 loading={operatorResolve.isLoading}
               />
-            ) : showFilesPanel && promptStepCode ? (
+            ) : showFilesPanel && planCinemaFileStep ? (
               <PromptFilesPanel
-                key={`inline-cat-${nodeKey}-${activeSlot?.id}-${promptStepCode}`}
-                stepCode={promptStepCode}
+                key={`inline-cat-${nodeKey}-${activeSlot?.id}-${planCinemaFileStep}`}
+                stepCode={planCinemaFileStep}
                 slotId={activeSlot?.id}
                 projectId={projectId ?? undefined}
                 preferredFile={preferredFile}
-                folderHint={legacyPromptFolder(promptStepCode) ?? promptPaths.legacyDir ?? promptStepCode}
+                folderHint={promptFolderHint}
                 activeVariant={activeVariant}
                 activeVariantSourceLabel={activeVariantSourceLabel}
                 onActivateVariant={(variant) => activateVariant.mutate(variant)}

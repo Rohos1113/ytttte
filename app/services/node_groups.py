@@ -97,6 +97,9 @@ class GroupNodeSpec:
     reasoning_effort: str | None = None
     node_config: dict[str, Any] | None = None
     media_options: dict[str, Any] | None = None
+    prompt_texts: dict[str, str] | None = None
+    prompt_assets: list[dict[str, str]] | None = None
+    node_data: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -546,6 +549,9 @@ def _spec_from_dict(raw: dict[str, Any], *, builtin: bool) -> GroupNodeSpec:
         operator_config=(
             dict(raw["operator_config"]) if isinstance(raw.get("operator_config"), dict) else None
         ),
+        prompt_assets=[dict(asset) for asset in raw["prompt_assets"]] if isinstance(raw.get("prompt_assets"), list) else None,
+        prompt_texts=dict(raw["prompt_texts"]) if isinstance(raw.get("prompt_texts"), dict) else None,
+        node_data=dict(raw["node_data"]) if isinstance(raw.get("node_data"), dict) else None,
         media_options=dict(raw["media_options"]) if isinstance(raw.get("media_options"), dict) else None,
         node_config=(dict(raw["node_config"]) if isinstance(raw.get("node_config"), dict) else None),
         model_id=(str(raw["model_id"]) if raw.get("model_id") else None),
@@ -597,6 +603,9 @@ def _group_to_dict(g: NodeGroupDef) -> dict[str, Any]:
                 **({"prompt_variant": n.prompt_variant} if n.prompt_variant else {}),
                 **({"slot_overflow": True} if n.slot_overflow else {}),
                 **({"operator_config": n.operator_config} if n.operator_config else {}),
+                **({"prompt_assets": n.prompt_assets} if n.prompt_assets is not None else {}),
+                **({"prompt_texts": n.prompt_texts} if n.prompt_texts is not None else {}),
+                **({"node_data": n.node_data} if n.node_data is not None else {}),
                 **({"media_options": n.media_options} if n.media_options else {}),
                 **({"node_config": n.node_config} if n.node_config is not None else {}),
                 **({"model_id": n.model_id} if n.model_id else {}),
@@ -1078,7 +1087,9 @@ async def group_from_canvas(
         "project_meta": {},
         "exit_edge_kind": "after",
     }
-    return save_custom_group(raw)
+    from app.services.node_group_portability import portable_group_payload
+
+    return save_custom_group(portable_group_payload(project, raw))
 
 
 def _side_sink_ids(nodes: list[dict]) -> set[str]:
@@ -2071,10 +2082,14 @@ async def insert_node_group(
             "groupId": instance_id,
             "groupTitle": group.title,
         }
+        if spec.node_data:
+            data.update(json.loads(json.dumps(spec.node_data)))
         if spec.media_options:
             data.update(spec.media_options)
         if spec.node_config is not None:
             data["config"] = json.loads(json.dumps(spec.node_config))
+        if spec.prompt_texts is not None:
+            data.setdefault("config", {})["promptTexts"] = dict(spec.prompt_texts)
         if spec.marker:
             data["sd_agent"] = spec.marker
         if spec.slot_overflow:
@@ -2159,11 +2174,43 @@ async def insert_node_group(
             egn[local_to_id[spec.local_key]] = dict(spec.operator_config)
     meta["excel_gpt_nodes"] = egn
 
-    # Флаги проекта из группы (например scene_design_enabled).
-    pm = group.project_meta
-    for k_str in pm:
-        v: Any = pm[k_str]
-        meta[k_str] = v
+    # Group-local IDs in settings/checks must follow collision-renamed imported nodes.
+    def _remap(value: Any) -> Any:
+        if isinstance(value, str):
+            return local_to_id.get(value, value)
+        if isinstance(value, list):
+            return [_remap(item) for item in value]
+        if isinstance(value, dict):
+            return {local_to_id.get(str(key), key): _remap(item) for key, item in value.items()}
+        return value
+
+    for key, value in group.project_meta.items():
+        copied = _remap(value)
+        if isinstance(copied, dict) and isinstance(meta.get(key), dict):
+            meta[key] = {**meta[key], **copied}
+        else:
+            meta[key] = copied
+
+    assets = dict(meta.get("node_prompt_assets") or {})
+    for spec in group.nodes:
+        if spec.prompt_assets is not None:
+            assets[local_to_id[spec.local_key]] = json.loads(json.dumps(spec.prompt_assets))
+    if any(spec.prompt_assets is not None for spec in group.nodes):
+        meta["node_prompt_assets"] = assets
+
+    custom = dict(meta.get("custom_prompts") or {})
+    overrides = dict(getattr(project, "gpt_text_overrides", None) or {})
+    for spec in group.nodes:
+        if spec.prompt_texts is None:
+            continue
+        node_id = local_to_id[spec.local_key]
+        existing = custom.get(node_id)
+        custom[node_id] = {**(existing if isinstance(existing, dict) else {}), **spec.prompt_texts}
+        if "main" in spec.prompt_texts:
+            overrides[node_id] = spec.prompt_texts["main"]
+    if any(spec.prompt_texts is not None for spec in group.nodes):
+        meta["custom_prompts"] = custom
+        project.gpt_text_overrides = overrides
 
     meta["canvas_graph"] = build_canvas_graph_payload(
         workflow_id=int(workflow_id or 0),

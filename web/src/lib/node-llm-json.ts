@@ -77,6 +77,7 @@ export const nodeLlmJson = {
 /** Медиа-ноды: генерируют картинки/видео/звук, ответа ЛЛМ у них нет. */
 const MEDIA_NODE_TYPES = new Set([
   "images",
+  "locations",
   "videos",
   "audio",
   "music",

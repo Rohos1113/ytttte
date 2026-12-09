@@ -37,6 +37,7 @@ import {
 } from "./canvas-actions-context";
 import { NodeVMenu } from "./node-v-menu";
 import { NodeResultBadge } from "./node-result-badge";
+import { NodeCheckImageOverlay, frameNumberFromLabel, unitCodeFromTitle } from "@/components/studio/node-check-image-overlay";
 import { hideResultBadgeForNodeType } from "@/lib/xlsx-sheets";
 import { isHitlNodeType } from "@/lib/gpt-text-steps";
 import { ExcelFeedPanel } from "./excel-feed-panel";
@@ -400,6 +401,7 @@ export function PipelineNode({ data, selected }: NodeProps) {
             )}
             <PosterTile
               projectId={actions?.projectId ?? null}
+              nodeType={d.type}
               title={title}
               customBg={d.customBg}
               onFlyDelete={actions ? () => actions.onDeleteNode(d.nodeKey) : undefined}
@@ -975,6 +977,18 @@ function PosterTile({
   const text = has && !media.length && !audio.length
     ? (items.map((i) => i.content).filter(Boolean).join("\n\n") || snapshot?.summary || "").trim()
     : "";
+  // Меню проверки живёт слева сверху самой ноды (локации/персонажи/фоны),
+  // а не только в полноэкранном просмотре результата.
+  const checkScope =
+    nodeType === "locations"
+      ? ("locations" as const)
+      : nodeType === "hero"
+        ? ("heroes" as const)
+        : nodeType === "backgrounds"
+          ? ("backgrounds" as const)
+          : nodeType === "images"
+            ? ("frames" as const)
+            : null;
   const cfg = STATUS_CONFIG[status];
   const dot =
     status === "done" ? (
@@ -994,15 +1008,38 @@ function PosterTile({
     body = null;
   } else if (media.length) {
     body = (
-      <div className={cn("absolute inset-0 grid gap-px bg-black", shown.length === 1 ? "grid-cols-1" : "grid-cols-2")}>
-        {shown.map((m) =>
-          isVideoItem(m) ? (
-            <video key={m.id} src={m.previewUrl ?? undefined} muted preload="metadata" controls={false} className={cn("h-full w-full object-cover", blur)} />
-          ) : (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img key={m.id} src={toThumbnailUrl(m.previewUrl) ?? undefined} alt={m.label} draggable={false} className={cn("h-full w-full object-cover", blur)} loading="lazy" />
-          ),
+      <div
+        className={cn(
+          "absolute inset-0 grid gap-px bg-black",
+          shown.length === 1 ? "grid-cols-1 grid-rows-1" : shown.length <= 2 ? "grid-cols-2 grid-rows-1" : "grid-cols-2 grid-rows-2",
         )}
+      >
+        {shown.map((m) => {
+          const code = !checkScope
+            ? null
+            : checkScope === "frames"
+              ? (m.frameNumber != null
+                ? String(m.frameNumber)
+                : (frameNumberFromLabel(m.label) ??
+                  frameNumberFromLabel(m.filePath) ??
+                  frameNumberFromLabel(m.previewUrl)))
+              : (unitCodeFromTitle(m.label) ??
+                unitCodeFromTitle(m.filePath) ??
+                unitCodeFromTitle(m.previewUrl));
+          return (
+            <div key={m.id} className="relative min-h-0 min-w-0 overflow-hidden">
+              {isVideoItem(m) ? (
+                <video src={m.previewUrl ?? undefined} muted preload="metadata" controls={false} className={cn("h-full w-full object-cover", blur)} />
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={toThumbnailUrl(m.previewUrl) ?? undefined} alt={m.label} draggable={false} className={cn("h-full w-full object-cover", blur)} loading="lazy" />
+              )}
+              {checkScope && code ? (
+                <NodeCheckImageOverlay projectId={projectId} scope={checkScope} code={code} />
+              ) : null}
+            </div>
+          );
+        })}
       </div>
     );
   } else if (settingsLines.length) {

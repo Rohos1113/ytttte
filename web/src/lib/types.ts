@@ -7,19 +7,19 @@ export type ProjectStatus =
   | "scene_designing" | "scene_agents_ready" | "scene_assembling" | "scene_design_ready"
   | "generating_hero" | "generating_items"
   | "enriching_1" | "enriching_2" | "enriching_3" | "enriching_4" | "enriching_5"
-  | "generating_image_prompts" | "generating_images"
+  | "generating_locations" | "generating_image_prompts" | "generating_images"
   | "generating_animation_prompts" | "generating_videos"
   | "generating_audio" | "generating_music" | "assembling" | "publishing"
   | "plan_ready" | "script_ready" | "frames_ready"
   | "hero_ready" | "items_ready"
   | "enrich_1_ready" | "enrich_2_ready" | "enrich_3_ready" | "enrich_4_ready" | "enrich_5_ready"
-  | "image_prompts_ready" | "images_ready" | "animation_prompts_ready"
+  | "locations_ready" | "image_prompts_ready" | "images_ready" | "animation_prompts_ready"
   | "videos_ready" | "audio_ready" | "music_ready"
   | "assembled" | "published" | "paused" | "failed";
 
 export type NodeType =
   | "plan" | "script" | "split" | "scene_design" | "sd_agent" | "sd_assemble"
-  | "hero" | "items" | "backgrounds"
+  | "hero" | "items" | "backgrounds" | "locations"
   | "enrich_1" | "enrich_2" | "enrich_3" | "enrich"
   | "image_prompts" | "images"
   | "animation_prompts" | "videos"
@@ -589,6 +589,10 @@ export interface MontageCheckFrameResult {
   cell: number | null;
   checked_at: string | null;
   regen_round: number;
+  /** Что автоматика сделала с кадром: пропустила, переделала или ждёт команды. */
+  action?: "skip" | "regenerated" | "wait" | null;
+  /** Промт, который агент вернул для перегенерации (этим кадр и переделали). */
+  regen_prompt?: string | null;
 }
 
 /** Версия картинки кадра в истории (активная или архивная). */
@@ -603,6 +607,8 @@ export interface MontageCheckHistoryItem {
   verdict: "pass" | "fail" | "unknown";
   problems: string[];
   active: boolean;
+  /** Обновлённый промт, с которым перегенерировали эту версию. */
+  regen_prompt?: string | null;
 }
 
 /** Фоновая джоба проверки картинок. */
@@ -625,7 +631,192 @@ export interface MontageCheckDTO {
   job: MontageCheckJob;
   frames: MontageCheckFrameResult[];
   history: MontageCheckHistoryItem[];
-  summary: { total: number; pass: number; fail: number; skip: number };
+  summary: {
+    total: number;
+    pass: number;
+    fail: number;
+    skip: number;
+    /** Кадры, которые ждут команды человека. */
+    wait?: number;
+    /** Кадры, которые автоматика уже переделала. */
+    regenerated?: number;
+  };
+  /** Итог последнего прогона (не накопленная meta). */
+  last_run?: Record<string, unknown> | null;
+}
+
+/** Нода, у которой есть проверка вердиктов по карточкам. */
+export type NodeCheckScope = "locations" | "heroes" | "backgrounds" | "frames";
+
+/** Фоновая джоба проверки карточек ноды. */
+export interface NodeCheckJob {
+  status: "idle" | "running" | "done" | "error" | "cancelled";
+  started_at?: string | null;
+  finished_at?: string | null;
+  error?: string | null;
+  units_total?: number;
+  units_done?: number;
+  /** Номер текущего цикла «проверка → регенерация», 1..cycle_of. */
+  cycle?: number | null;
+  /** Сколько всего циклов за прогон (settings.max_cycles). */
+  cycle_of?: number | null;
+}
+
+/** Картинка карточки (лист или панель листа) вместе с подписью. */
+export interface NodeCheckImage {
+  url: string | null;
+  /** Подпись: вид, ракурс, панель листа. */
+  role?: string | null;
+}
+
+/** Один цикл проверки карточки — история перепроверок после регенерации. */
+export interface NodeCheckCycleItem {
+  cycle?: number | null;
+  verdict?: "pass" | "fail" | null;
+  score?: number | null;
+  problems?: string[];
+  regen_prompt?: string | null;
+  checked_at?: string | null;
+  image_url?: string | null;
+  missing?: boolean;
+}
+
+/** Вердикт проверки одной карточки (локация, персонаж, фон). */
+export interface NodeCheckUnit {
+  key: string;
+  title: string;
+  image_url: string | null;
+  /** Все картинки карточки; старые ответы бэкенда поля не отдают. */
+  images?: NodeCheckImage[];
+  verdict: "pass" | "fail" | null;
+  score: number | null;
+  prompt_match: boolean | null;
+  problems: string[];
+  regen_prompt: string | null;
+  checked_at: string | null;
+  missing: boolean;
+  /** История циклов проверки карточки (если бэкенд отдаёт). */
+  history?: NodeCheckCycleItem[];
+  /** Номер последнего цикла и след перегенерации (новые поля сервиса). */
+  cycle?: number | null;
+  regen_round?: number | null;
+  regen_prompt_used?: string | null;
+}
+
+/** Настройки проверки карточек ноды (GET/POST .../settings). */
+export interface NodeCheckSettings {
+  /** notify — только вердикты; auto — перегенерация с повторной проверкой. */
+  mode?: "notify" | "auto";
+  /** true — проверять каждое поступившее изображение без нажатия кнопки. */
+  auto_check?: boolean;
+  /** 1..5 — сколько циклов «проверка → регенерация» делать за прогон. */
+  max_cycles?: number;
+  /** id варианта агента проверки. */
+  agent?: string | null;
+  /** Переключатели механик: id → включена ли (пусто = включены все). */
+  mechanics?: Record<string, boolean> | null;
+  /** Реакция на ошибку по механике: id → critical / attention / ignore. */
+  severity?: Record<string, NodeCheckSeverity> | null;
+  /** Отредактированные тексты правил: id → текст (перекрывает дефолт). */
+  rule_texts?: Record<string, string> | null;
+  /** Свои правила, добавленные вручную. */
+  custom_mechanics?: NodeCheckCustomMechanic[] | null;
+}
+
+/** Своё правило проверки, добавленное владельцем. */
+export interface NodeCheckCustomMechanic {
+  id?: string;
+  title: string;
+  rule: string;
+  severity?: NodeCheckSeverity;
+}
+
+/** Три варианта реагирования на ошибку: красное, жёлтое, белое. */
+export type NodeCheckSeverity = "critical" | "attention" | "ignore";
+
+/** Одна механика проверки: реальный текст правила и реакция на ошибку. */
+export interface NodeCheckMechanic {
+  id: string;
+  /** Кусок промта, к которому привязано правило (check / pair / panel / …). */
+  group: string;
+  group_title: string;
+  title: string;
+  hint: string;
+  /** Реальный текст проверки — то, что уходит агенту. */
+  rule: string;
+  severity: NodeCheckSeverity;
+  severity_title: string;
+  enabled: boolean;
+  /** Текст правила правил человек (а не дефолт). */
+  edited: boolean;
+  /** Своё правило владельца (можно удалить). */
+  custom: boolean;
+}
+
+/** Ответ `GET /api/projects/{id}/node-check/{scope}/prompt`: правила проверки. */
+export interface NodeCheckPromptResponse {
+  scope: NodeCheckScope;
+  agent: string;
+  /** Готовый промт: правила включённых механик уже подставлены. */
+  text: string;
+  /** Шаблон с {{MECHANICS}} — его и правим, правила подставляются при сборке. */
+  template?: string;
+}
+
+/** Ответ `GET/POST /api/projects/{id}/node-check/{scope}/settings`. */
+export interface NodeCheckSettingsResponse {
+  settings: NodeCheckSettings;
+}
+
+/** Ответ `GET /api/projects/{id}/node-check/{scope}`. */
+export interface NodeCheckResponse {
+  scope: NodeCheckScope;
+  agents: string[];
+  /** Настройки проверки; бэкенд может отдавать их только в /settings. */
+  settings?: NodeCheckSettings;
+  job: NodeCheckJob;
+  units: NodeCheckUnit[];
+  summary: string | null;
+  checked_at: string | null;
+  model: string | null;
+  /** Механики проверки списком (что оцениваем и что выключено). */
+  mechanics?: NodeCheckMechanic[];
+}
+
+/** Референс из истории версий ноды: артефакт или архивная копия файла. */
+export interface NodeCheckHistoryItem {
+  unit_key: string;
+  code: string;
+  kind?: string | null;
+  path?: string | null;
+  /** Превью для сетки (`/api/files?...&thumb=1`). */
+  url: string;
+  /** Полный размер для просмотра крупно. */
+  full_url?: string | null;
+  /** Ссылка на скачивание (сервер отдаёт Content-Disposition: attachment). */
+  download_url?: string | null;
+  created_at?: string | null;
+  size?: number | null;
+  exists?: boolean;
+  prompt_chars?: number | null;
+  /** Первые ~600 символов промта, которым рисовали. */
+  prompt?: string | null;
+  verdict?: "pass" | "fail" | null;
+  score?: number | null;
+  checked_at?: string | null;
+  /** Старая версия из <каталог>/history — уже не активна. */
+  archived?: boolean;
+}
+
+/** Ответ `GET /api/projects/{id}/node-check/{scope}/history`. */
+export interface NodeCheckHistoryResponse {
+  scope: NodeCheckScope;
+  /** Фильтр, с которым запрашивали (пусто — все единицы). */
+  unit_key?: string | null;
+  total: number;
+  offset?: number;
+  limit?: number;
+  items: NodeCheckHistoryItem[];
 }
 
 

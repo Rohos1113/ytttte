@@ -13,8 +13,17 @@ import {
 } from "@/lib/hitl-visual-bulk";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { Badge } from "@/components/ui/badge";
+import { MediaGalleryCard, MediaGalleryGrid } from "./media-gallery-card";
+import { NodeCheckImageOverlay } from "@/components/studio/node-check-image-overlay";
 import { cn } from "@/lib/utils";
+
+/** Код единицы проверки для кадра: номер кадра (`12`) или шот (`12-s2`). */
+function frameCheckCode(frame: MediaFrameItem): string {
+  const number = String(frame.number ?? "").trim() || String(frame.frame_id ?? "");
+  const label = String(frame.label ?? "").trim();
+  const shot = label.match(/K(\d+)/i)?.[1];
+  return shot && Number(shot) > 1 ? `${number}-s${shot}` : number;
+}
 
 export type MediaFrameItem = {
   frame_id: number;
@@ -27,8 +36,6 @@ export type MediaFrameItem = {
   status?: string;
   preview_url?: string | null;
 };
-
-const COLS = 3;
 
 export function MediaFrameGallery({
   projectId,
@@ -112,26 +119,21 @@ export function MediaFrameGallery({
   }
 
   return (
-    <div
-      className="grid gap-3"
-      style={{ gridTemplateColumns: `repeat(${COLS}, minmax(0, 1fr))` }}
-    >
+    <MediaGalleryGrid>
       {items.map((frame) => {
         const approved =
           frame.status === "image_approved" || frame.status === "video_approved";
         const rejected = frame.status === "failed";
         return (
-          <div
-            key={frame.label ?? frame.frame_id}
-            className="flex flex-col overflow-hidden rounded-xl border border-white/10 bg-black/40 backdrop-blur-md shadow-sm"
-          >
-            <div className="flex items-center justify-between border-b border-white/10 bg-white/[0.02] px-2.5 py-1.5">
-              <Badge variant="muted" className="font-mono text-[10px] text-cyan-300">
-                {frame.label ?? `#${frame.number}`}
-              </Badge>
-              <span className="text-[9px] text-muted-foreground">{frame.status}</span>
-            </div>
-            <div className="aspect-[9/16] max-h-48 bg-black/40">
+          <MediaGalleryCard key={frame.label ?? frame.frame_id} label={frame.label ?? `#${frame.number}`} status={frame.status}>
+            <div className="relative aspect-[9/16] max-h-48 bg-black/40">
+              {kind === "images" && (
+                <NodeCheckImageOverlay
+                  projectId={projectId}
+                  scope="frames"
+                  code={frameCheckCode(frame)}
+                />
+              )}
               {kind === "videos" ? (
                 <video
                   src={frame.preview_url!}
@@ -266,9 +268,9 @@ export function MediaFrameGallery({
                 </Button>
               </div>
             )}
-          </div>
+          </MediaGalleryCard>
         );
       })}
-    </div>
+    </MediaGalleryGrid>
   );
 }

@@ -53,9 +53,9 @@ export function mediaOptionsForModel(modelId: string | null | undefined): NodeMe
   const id = normalizeModelId(modelId || "");
   if (!id) return null;
 
-  if (id === "gpt-image-2") {
+  if (id === "gpt-image-2" || id === "gpt-image-2.6-sunburst") {
     return {
-      resolutions: ["1K", "2K", "4K"],
+      resolutions: ["1K", "2K"],
       qualities: NODE_IMAGE_QUALITY_OPTIONS,
       aspects: [...GPT_IMAGE_ASPECTS],
       defaultResolution: "2K",

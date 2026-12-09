@@ -155,6 +155,9 @@ _SCENERY_MARKERS = (
 #: Строка списка: «- », «* », «1. », «1) ».
 _BULLET_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(.*\S)\s*$")
 _FRAME_SPLIT_RE = re.compile(r"[,;]")
+#: Код предмета из «Шотов» (``p01``): имени вещи в нём нет, поэтому в реестр
+#: имя-код не идёт — иначе реф-лист рисует «p01» вместо «повестки».
+_PROP_CODE_RE = re.compile(r"^p\d{1,3}$", re.IGNORECASE)
 
 
 def _prop_name(value: Any) -> str:
@@ -171,6 +174,23 @@ def is_scenery(name: str) -> bool:
     return any(marker in low for marker in _SCENERY_MARKERS)
 
 
+def _scene_label(card: dict[str, Any], index: int) -> str:
+    """Подпись сцены для реестра кадров.
+
+    Карточки «Кино по плану» нового флоу пишут ``id_плана`` (``P8``) вместо
+    ``номер``: без запасного варианта все сцены получали одну подпись «сцена»,
+    сквозные предметы теряли второй кадр и в реестр не попадали вовсе.
+    """
+    scene_no = str(card.get("номер") or "").strip()
+    if not scene_no:
+        plan_ids = card.get("id_плана")
+        if isinstance(plan_ids, (list, tuple)) and plan_ids:
+            scene_no = str(plan_ids[0] or "").strip()
+        if not scene_no:
+            scene_no = f"#{index + 1}"
+    return f"сцена {scene_no}"
+
+
 def _prop_usage_from_cards(cards: list[Any]) -> dict[str, dict[str, Any]]:
     """Предмет → кадры, где он появляется, и его вид (из карточек сцен).
 
@@ -185,24 +205,23 @@ def _prop_usage_from_cards(cards: list[Any]) -> dict[str, dict[str, Any]]:
 
     def push(value: Any, label: str) -> None:
         name = _prop_name(value)
-        if not name:
+        if not name or _PROP_CODE_RE.match(name):
             return
         key = name.casefold()
         display.setdefault(key, name)
         usage.setdefault(key, {}).setdefault(label, name)
 
-    for card in cards:
+    for index, card in enumerate(cards):
         if not isinstance(card, dict):
             continue
-        scene_no = str(card.get("номер") or "").strip()
-        scene_label = f"сцена {scene_no}" if scene_no else "сцена"
+        scene_label = _scene_label(card, index)
         for value in card.get("предметы") or []:
             push(value, scene_label)
         for shot in card.get("кадры") or []:
             if not isinstance(shot, dict):
                 continue
             shot_no = str(shot.get("номер") or shot.get("порядок") or "").strip()
-            frame_label = f"сцена {scene_no}, кадр {shot_no}" if shot_no else scene_label
+            frame_label = f"{scene_label}, кадр {shot_no}" if shot_no else scene_label
             for value in shot.get("предметы") or []:
                 push(value, frame_label)
 

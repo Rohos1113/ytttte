@@ -31,6 +31,7 @@ const NO_EXCEL_NODE_TYPES = new Set([
 ]);
 
 export const NO_PROMPTS_NODE_TYPES = new Set([
+  "locations",
   "images",
   "videos",
   "audio",

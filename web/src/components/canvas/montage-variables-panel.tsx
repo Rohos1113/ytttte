@@ -88,6 +88,7 @@ const NODE_ICONS: Record<string, IconComponent> = {
   backgrounds: ImageIcon,
   image_prompts: PenLine,
   images: ImageIcon,
+  locations: ImageIcon,
   animation_prompts: PenLine,
   videos: Video,
   audio: Mic,

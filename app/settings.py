@@ -168,9 +168,20 @@ class Settings(BaseSettings):
     pay52_gemini_key: str = Field(
         "", validation_alias=AliasChoices("PAY52_GEMINI_KEY", "PAY52_GEMINI_API_KEY")
     )
+    # Qwen (группа «千问»): отдельный ключ, к другим группам модели не пускают —
+    # на чужом ключе релей отвечает «эта ключ не может модель qwen…».
+    pay52_qwen_key: str = Field(
+        "", validation_alias=AliasChoices("PAY52_QWEN_KEY", "PAY52_QWEN_API_KEY")
+    )
     pay52_seedream_key: str = Field("", alias="PAY52_SEEDREAM_KEY")
     pay52_banana_key: str = Field("", alias="PAY52_BANANA_KEY")
     pay52_gpt_image_key: str = Field("", alias="PAY52_GPT_IMAGE_KEY")
+
+    # Чем проверять картинки монтажа. Провайдер + vision-модель; пустая модель →
+    # общий текстовый маршрут (прежнее поведение). На 52pay «omni» у Qwen нет:
+    # в каталоге qwen3.8-flash / qwen3.8-max / qwen4-max (группа «千问»).
+    image_check_provider: str = Field("52pay", alias="IMAGE_CHECK_PROVIDER")
+    image_check_model: str = Field("qwen3.8-flash", alias="IMAGE_CHECK_MODEL")
 
     # Seedance 52pay видео-ключи
     seedance_mini_key: str = Field("", alias="SEEDANCE_MINI_KEY")

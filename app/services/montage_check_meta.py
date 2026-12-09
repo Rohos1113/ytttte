@@ -283,6 +283,10 @@ def append_history(project, entries: list[dict[str, Any]]) -> list[dict[str, Any
             "problems": [str(p) for p in (entry.get("problems") or [])][:20],
             "active": bool(entry.get("active", True)),
         }
+        prompt = str(entry.get("regen_prompt") or "").strip()
+        if prompt:
+            # Промт, с которым перегенерировали: агент вернул обновлённый текст.
+            item["regen_prompt"] = prompt[:4000]
         # Дедуп: та же версия картинки не должна жить в истории дважды.
         history = [h for h in history if not (int(h.get("frame_number") or 0) == number and h.get("file") == name)]
         if item["active"]:
@@ -318,7 +322,7 @@ def write_last_run(project, run: dict[str, Any]) -> None:
 
 
 def summary_of(results: dict[str, dict[str, Any]]) -> dict[str, int]:
-    total = pass_ = fail = skip = 0
+    total = pass_ = fail = skip = wait = regenerated = 0
     for value in results.values():
         if not isinstance(value, dict):
             continue
@@ -330,4 +334,17 @@ def summary_of(results: dict[str, dict[str, Any]]) -> dict[str, int]:
             fail += 1
         else:
             skip += 1
-    return {"total": total, "pass": pass_, "fail": fail, "skip": skip}
+        action = str(value.get("action") or "")
+        if action == "wait":
+            wait += 1
+        elif action == "regenerated":
+            regenerated += 1
+    return {
+        "total": total,
+        "pass": pass_,
+        "fail": fail,
+        "skip": skip,
+        # Сколько кадров ждёт команды человека и сколько уже переделано.
+        "wait": wait,
+        "regenerated": regenerated,
+    }

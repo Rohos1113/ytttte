@@ -1,3 +1,4 @@
+import { isCanonicalLocationArtifact } from "@/lib/locations-contract";
 import { api, type ProjectAsset } from "@/lib/api";
 import type { ArtifactDTO, FrameDTO, NodeRunStatus, ProjectDetail } from "@/lib/types";
 import { MIN_GENERAL_PLAN_CHARS } from "@/lib/node-run-status";
@@ -469,15 +470,10 @@ function computeNodeResult(
     }
 
     case "backgrounds": {
-      // Фоны локаций: PNG в data/videos/<slug>/backgrounds/f0N.png лежат и
-      // артефактами background_reference, и файлами на диске. Показываем те же
-      // карточки с картинкой, что у персонажей, — владелец просил одинаковый
-      // интерфейс и механику («результаты как в персонажах»).
-      const isBgAsset = (a: ProjectAsset) =>
-        a.kind.includes("background") || /[/\\]backgrounds[/\\]/i.test(a.path ?? "");
-      const bgAssets = ctx.assets.filter(isBgAsset);
+      // Only the background owner: location_reference belongs exclusively to Locations.
+      const bgAssets = ctx.assets.filter((a) => a.kind === "background_reference");
       const bgItems = dedupeResultItems([
-        ...artifactItems(arts.filter((a) => a.kind.includes("background"))),
+        ...artifactItems(arts.filter((a) => a.kind === "background_reference")),
         ...assetItems(bgAssets),
       ]).sort((a, b) => {
         const code = (it: NodeResultItem) =>
@@ -497,7 +493,7 @@ function computeNodeResult(
           ? String((cachedStyle as Record<string, unknown>).name ?? "").trim()
           : "";
       const artifactStyleName = ctx.artifacts
-        .filter((a) => a.kind.includes("background"))
+        .filter((a) => a.kind === "background_reference")
         .map((a) => String((a.meta as Record<string, unknown> | undefined)?.style ?? "").trim())
         .find((name) => name.length > 0);
       const styleName = cachedStyleName || artifactStyleName || "";
@@ -728,6 +724,18 @@ function computeNodeResult(
         );
       }
       return empty("Промты картинок ещё не готовы", "studio", "frame_prompts");
+    }
+
+    case "locations": {
+      const canonical = ctx.artifacts.filter(isCanonicalLocationArtifact);
+      const cards = artifactItems(canonical).map((item, index) => ({
+        ...item,
+        label: String(canonical[index].meta.location_code || item.label),
+        content: typeof canonical[index].meta.prompt === "string" ? canonical[index].meta.prompt as string : item.content,
+      }));
+      return cards.length
+        ? ready(cards, `${cards.length} локаций`, "assets", "frame_images")
+        : empty("Локации ещё не созданы", "assets", "frame_images");
     }
 
     case "images":

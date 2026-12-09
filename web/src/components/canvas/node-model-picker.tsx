@@ -576,7 +576,7 @@ function ModelRow({
           <div className="flex gap-2">
             {media.resolutions.length ? (
               <MiniMenu
-                label="Качество"
+                label="Разрешение"
                 value={resolution}
                 options={media.resolutions.map((r) => ({ id: r, label: r }))}
                 onChange={setResolution}
@@ -584,7 +584,7 @@ function ModelRow({
             ) : null}
             {media.qualities.length ? (
               <MiniMenu
-                label="Детализация"
+                label="Качество"
                 value={quality}
                 options={media.qualities}
                 onChange={(id) => setQuality(id as MediaQualityId)}

@@ -48,6 +48,7 @@ PAY52_IMAGE_IDS = frozenset(
         "gpt-image-2",
         "gpt-image-2-4k",
         "gpt-image-2-vip",
+        "gpt-image-2.6-sunburst",
         "gpt-image-1.5",
     }
 )
@@ -113,6 +114,8 @@ def image_provider_for(model_slug: str | None) -> str:
 
         if seedream_configured():
             return "pay52"
+    if cid == "gpt-image-2.6-sunburst":
+        return "pay52"  # Missing credentials must fail here, never select a different backend.
     if cid in PAY52_IMAGE_IDS and (getattr(settings, "pay52_gpt_image_key", "") or "").strip():
         return "pay52"
     if cid in KIE_IMAGE_IDS:

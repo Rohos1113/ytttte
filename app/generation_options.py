@@ -43,6 +43,9 @@ class OptionChoice:
 
 # ---- 1. Генераторы картинок (без Topaz Upscale — это не генератор) ---------
 
+SUNBURST_MODEL_ID = "gpt-image-2.6-sunburst"
+SUNBURST_GENERATOR_ID = "gpt_image_2_6_sunburst"
+
 IMAGE_GENERATORS: list[OptionChoice] = [
     OptionChoice(
         "flux_2_pro",
@@ -67,6 +70,12 @@ IMAGE_GENERATORS: list[OptionChoice] = [
         "+ GPT Image 2",
         "gpt-image-2",
         "Outsee · GPT Image 2",
+    ),
+    OptionChoice(
+        SUNBURST_GENERATOR_ID,
+        "GPT Image 2.6 Sunburst",
+        SUNBURST_MODEL_ID,
+        "52pay · GPT Image 2.6 Sunburst",
     ),
     OptionChoice(
         "gpt_image_2_5",
@@ -112,6 +121,7 @@ IMAGE_RESOLUTIONS_BY_GENERATOR: dict[str, tuple[str, ...]] = {
     "nano_banana_2": ("1k", "2k"),
     "gpt_image_1_5": ("2k",),
     "gpt_image_2": ("1k", "2k"),
+    SUNBURST_GENERATOR_ID: ("1k", "2k"),
     "gpt_image_2_5": ("1k",),
     "flux_2_pro": ("1k", "2k"),
     "seedream_5_pro": ("1k", "2k"),
@@ -137,7 +147,7 @@ IMAGE_QUALITY_DOM_VALUE: dict[str, str] = {
     "Высокое": "high",
 }
 
-GPT_IMAGE_GENERATOR_IDS = frozenset({"gpt_image_1_5", "gpt_image_2"})
+GPT_IMAGE_GENERATOR_IDS = frozenset({"gpt_image_1_5", "gpt_image_2", SUNBURST_GENERATOR_ID})
 
 
 def is_gpt_image_generator(generator_id: str | None) -> bool:
@@ -153,11 +163,14 @@ def clamp_image_resolution_id(
     generator_id: str | None,
     resolution_id: str | None,
 ) -> str:
-    """Если выбранное разрешение недоступно модели — ближайшее из её списка."""
+    """Точные GPT-модели отклоняют неподдержанное; legacy-модели берут ближайшее."""
     allowed = allowed_image_resolution_ids(generator_id)
-    rid = (resolution_id or "2k").lower()
+    rid = (resolution_id or "2k").strip().lower()
     if rid in allowed:
         return rid
+    if generator_id in {"gpt_image_2", SUNBURST_GENERATOR_ID}:
+        model_id = SUNBURST_MODEL_ID if generator_id == SUNBURST_GENERATOR_ID else "gpt-image-2"
+        raise ValueError(f"{model_id}: unsupported resolution {resolution_id!r}; choose 1K or 2K")
     order = ("1k", "2k")
     try:
         want = order.index(rid) if rid in order else order.index("2k")
@@ -369,11 +382,26 @@ def resolve_image_quality_slug(
     generator_id: str | None,
     quality_id: str | None = None,
 ) -> str | None:
-    """Метка кнопки качества на outsee (Низкое/Среднее/Высокое) или None."""
+    """Outsee-метка качества или точное API quality для Sunburst.
+
+    Sunburst использует quality, не complexity. UI предлагает low/medium/high;
+    API также допускает явно заданное auto. Отсутствующее качество — medium.
+    """
     gid = generator_id or DEFAULTS["image_generator"]
     if not is_gpt_image_generator(gid):
         return None
     qid = quality_id or DEFAULTS.get("image_quality", "medium")
+    if gid == SUNBURST_GENERATOR_ID:
+        qid = str(qid).strip().lower()
+        if qid not in {"low", "medium", "high", "auto"}:
+            raise ValueError(f"{SUNBURST_MODEL_ID}: unsupported quality {quality_id!r}")
+        return qid
+    if gid == "gpt_image_2":
+        qid = str(qid).strip().lower()
+        if qid == "auto":
+            return qid
+        if qid not in IMAGE_QUALITIES_BY_ID:
+            raise ValueError(f"gpt-image-2: unsupported quality {quality_id!r}")
     choice = IMAGE_QUALITIES_BY_ID.get(qid)
     return choice.outsee_slug if choice else None
 

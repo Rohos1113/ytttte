@@ -177,6 +177,18 @@ def _validate_size(size: str) -> tuple[int, int]:
     return width, height
 
 
+def response_size_matches(actual: tuple[int, int], expected: tuple[int, int]) -> bool:
+    """Allow only provider pixel rounding, never resize or change aspect selection.
+
+    Request dimensions keep their own strict provider validation. Decoded output
+    pixels may differ by at most one pixel per axis; larger deviations remain a
+    response-contract failure, irrespective of their relative percentage.
+    """
+    return all(
+        got > 0 and want > 0 and abs(got - want) <= 1 for got, want in zip(actual, expected, strict=True)
+    )
+
+
 def size_for_aspect(
     aspect_ratio: str | None,
     *,
@@ -362,7 +374,7 @@ async def generate_image(
         with Image.open(BytesIO(raw)) as image:
             image.load()
             expected = _validate_size(payload_size)
-            if image.size != expected:
+            if not response_size_matches(image.size, expected):
                 # A paid provider response must not disappear on validation.
                 # Keep it separate from the accepted target; never crop or
                 # stretch it, and never submit another POST automatically.
@@ -390,6 +402,13 @@ async def generate_image(
                 raise ResponseContractMismatchError(
                     f"pay52: запрошен {payload_size}, получен {image.width}x{image.height}; "
                     f"изображение не принято, без обрезки и растяжения; исходный ответ сохранён: {rejected.name}"
+                )
+            if image.size != expected:
+                logger.info(
+                    "pay52 images: accepted pixel rounding requested={} actual={}x{} tolerance=1px; pixels unchanged",
+                    payload_size,
+                    image.width,
+                    image.height,
                 )
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(raw)
@@ -429,7 +448,7 @@ def fit_aspect(raw: bytes, aspect_ratio: str | None, *, tolerance: float = 0.02)
 
         from PIL import Image
 
-        im = Image.open(BytesIO(raw))
+        im: Image.Image = Image.open(BytesIO(raw))
         w, h = im.size
         if w <= 0 or h <= 0:
             return raw

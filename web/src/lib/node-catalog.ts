@@ -189,6 +189,14 @@ export const NODE_CATALOG: Record<string, NodeSpec> = {
     accent: "270 50% 62%",
     iconKey: "wand",
   },
+  locations: {
+    type: "locations",
+    label: "Локации",
+    description: "Канонический вид сверху для каждой физической локации.",
+    category: "media",
+    accent: "270 50% 62%",
+    iconKey: "image",
+  },
   images: {
     type: "images",
     label: "Картинки",

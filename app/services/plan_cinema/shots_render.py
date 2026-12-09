@@ -121,6 +121,16 @@ async def _record(
         "mtime": int(path.stat().st_mtime),
         "refs": [str(r.name) for r in refs],
     }
+    # Проверка картинок по нодам (scope frames) собирает единицы по
+    # Artifact.frame_id: без него кадры-шоты выпадают из проверки.
+    from app.models import Frame
+
+    frame_id = (
+        await session.execute(
+            select(Frame.id).where(Frame.project_id == project.id, Frame.number == frame_number)
+        )
+    ).scalars().first()
+    frame_id = int(frame_id) if frame_id is not None else None
     if source_fingerprint is not None:
         meta.update(image_prompt_version=2, source_fingerprint=source_fingerprint)
     rows = (
@@ -139,6 +149,8 @@ async def _record(
         if (art.meta or {}).get("shot_id") == shot_id:
             art.path = str(path)
             art.meta = {**(art.meta or {}), **meta}
+            if frame_id is not None:
+                art.frame_id = frame_id
             return
     import uuid
 
@@ -146,6 +158,7 @@ async def _record(
         Artifact(
             project_id=project.id,
             kind=ArtifactKind.scene_image,
+            frame_id=frame_id,
             uuid=uuid.uuid4().hex,
             path=str(path),
             storage_key="",

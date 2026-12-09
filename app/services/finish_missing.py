@@ -37,6 +37,7 @@ async def _prepare_manual_finish_restart(
     """
     from loguru import logger
 
+    from app.services.manual_start import release_failure_policy_hold
     from app.services.mass_factory import mass_parent_id
     from app.services.project_control import (
         clear_auto_await_manual_start,
@@ -49,7 +50,6 @@ async def _prepare_manual_finish_restart(
         clear_stop,
         is_generation_active,
     )
-    from app.services.step_failure_policy import clear_failure_backoff_for_manual_start
     from app.services.xlsx_flow_locks import clear_xlsx_flow_locks
 
     actions: list[str] = []
@@ -63,8 +63,7 @@ async def _prepare_manual_finish_restart(
             actions.append("xlsx_locks:" + ",".join(xlsx_stopped))
     clear_stop(project.id)
     actions.append("stop_file")
-    if clear_failure_backoff_for_manual_start(project, running_key=running.value):
-        actions.append("failure_backoff")
+    actions.extend(release_failure_policy_hold(project, running_key=running.value, manual=True))
     cleared = clear_user_stop_gate(project)
     actions.extend(cleared)
     if clear_auto_await_manual_start(project):

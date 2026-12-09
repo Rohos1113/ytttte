@@ -693,6 +693,39 @@ def prompt_path(step_code: str, name: str) -> Path:
     return step_dir(step_code) / f"{clean}.md"
 
 
+def _portable_prompt_node(meta: dict, step_code: str) -> str | None:
+    """Legacy step callers can use a single imported node; never guess between two."""
+    candidates = [
+        str(key) for key, assets in (meta.get("node_prompt_assets") or {}).items()
+        if isinstance(assets, list) and any(
+            isinstance(asset, dict) and asset.get("step") == step_code for asset in assets
+        )
+    ]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _portable_node_prompt(project: Any, node_key: str | None, step_code: str, name: str) -> str | None:
+    """Read a node's imported master without consulting another PC's library."""
+    meta = getattr(project, "meta", None) or {}
+    node_key = node_key or _portable_prompt_node(meta, step_code)
+    assets = (meta.get("node_prompt_assets") or {}).get(str(node_key or ""), [])
+    clean = _clean_variant_name(name) if name else ""
+    for asset in assets if isinstance(assets, list) else []:
+        if not isinstance(asset, dict) or asset.get("step") != step_code:
+            continue
+        if _clean_variant_name(str(asset.get("name") or "")) != clean:
+            continue
+        text = asset.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError(f"Пустой перенесённый промпт: {node_key}/{step_code}/{name}")
+        import hashlib
+
+        if hashlib.sha256(text.encode("utf-8")).hexdigest() != asset.get("sha256"):
+            raise ValueError(f"Изменён перенесённый промпт: {node_key}/{step_code}/{name}")
+        return text
+    return None
+
+
 def read_prompt(
     step_code: str,
     name: str,
@@ -716,6 +749,9 @@ def read_prompt(
     """
     from app.services import prompt_store
 
+    portable = _portable_node_prompt(project, node_key, step_code, name)
+    if portable is not None:
+        return portable
     from_db = prompt_store.resolve(step_code, name)
     if from_db is not None:
         return from_db
@@ -1162,7 +1198,9 @@ def _resolve_prompt_variant_raw(
 ) -> tuple[str, str]:
     overrides = overrides or {}
     # Node Studio gpt-слот по умолчанию id=main.
-    effective_slot = (slot_id or "").strip() or ("main" if node_key else None)
+    if not node_key:
+        node_key = _portable_prompt_node(meta or {}, step_code)
+    effective_slot = (slot_id or "").strip() or ("style" if step_code == "hero_style" and node_key else "main" if node_key else None)
 
     if node_key and effective_slot:
         from app.services.node_config import prompt_slots_for_node
@@ -1179,7 +1217,13 @@ def _resolve_prompt_variant_raw(
                     if clean:
                         bound = clean
                         break
-            if bound and prompt_exists(step_code, bound):
+            imported = (meta or {}).get("node_prompt_assets", {}).get(str(node_key), [])
+            has_imported = any(
+                isinstance(asset, dict) and asset.get("step") == step_code
+                and _clean_variant_name(str(asset.get("name") or "")) == bound
+                for asset in imported if isinstance(imported, list)
+            )
+            if bound and (has_imported or prompt_exists(step_code, bound)):
                 return bound, "slot"
         if effective_slot and effective_slot != "main":
             preferred = _clean_variant_name(effective_slot)
@@ -1273,7 +1317,7 @@ def read_resolved_project_prompt(
             text = read_prompt(step_code, name, group_id=gid, project=project, node_key=node_key)
         else:
             path = prompt_path(step_code, name)
-            text = read_prompt(step_code, name)
+            text = read_prompt(step_code, name, project=project, node_key=node_key)
     from app.services.gpt_text_builder import inject_topic_placeholders
     from app.services.prompt_style_vars import apply_style_vars
 

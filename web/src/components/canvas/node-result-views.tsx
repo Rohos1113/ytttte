@@ -31,11 +31,14 @@ import { toThumbnailUrl } from "@/lib/thumbnail-url";
 import { api } from "@/lib/api";
 import type { NodeResultItem, NodeResultSnapshot } from "@/lib/node-result-resolver";
 import { Button } from "@/components/ui/button";
+import { NodeCheckImageOverlay } from "@/components/studio/node-check-image-overlay";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import type { ProjectDetail } from "@/lib/types";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
+import { LocationsResultsView } from "./locations-results-view";
+import { NodeSheetCheckPanel } from "@/components/studio/node-sheet-check-panel";
 import { MediaFrameGallery } from "@/components/hitl/media-frame-gallery";
 import { TopicEditor } from "@/components/inspector/topic-editor";
 import {
@@ -60,6 +63,7 @@ export function NodeResultViewBody({
   if (nodeType === "hero" || nodeType === "hitl_hero") {
     return <HeroResultsView projectId={projectId} nodeKey={nodeKey} items={snapshot.items} onHeroReplaced={onHeroReplaced} />;
   }
+  if (nodeType === "locations") return <LocationsResultsView projectId={projectId} />;
   if (nodeType === "items") {
     return <ItemResultsView projectId={projectId} nodeKey={nodeKey} items={snapshot.items} />;
   }
@@ -1179,6 +1183,9 @@ function HeroResultsView({
         <span className="text-[11px] text-muted-foreground">
           {items.length} из {total || items.length} готовы
         </span>
+        <div className="ml-auto">
+          <NodeSheetCheckPanel projectId={projectId} scope="heroes" />
+        </div>
       </div>
 
       <div className="grid grid-cols-2 gap-3">
@@ -1207,12 +1214,14 @@ function HeroResultsView({
                   >
                     <img src={item.previewUrl} alt="" className="block h-auto w-full object-contain" loading="lazy" />
                   </button>
-                ) : (
-                  <div className="flex h-full w-full flex-col items-center justify-center gap-1 select-none">
+                ) : (                  <div className="flex h-full w-full flex-col items-center justify-center gap-1 select-none">
                     <span className="text-[13px] uppercase tracking-[0.22em] text-white/30">empty</span>
                     <span className="text-[10px] tracking-[0.12em] text-white/20">16:9</span>
                   </div>
                 )}
+                {item?.previewUrl ? (
+                  <NodeCheckImageOverlay projectId={projectId} scope="heroes" code={code} />
+                ) : null}
                 <span
                   className="pointer-events-none absolute right-1.5 top-1.5 z-[2] rounded bg-black/75 px-1.5 py-0.5 font-mono text-[10px] font-medium tracking-wide text-white/90 backdrop-blur-sm"
                   title="ID персонажа"
@@ -1429,6 +1438,9 @@ function BackgroundsResultsView({
             стиль: {styleName}
           </span>
         ) : null}
+        <div className="ml-auto">
+          <NodeSheetCheckPanel projectId={projectId} scope="backgrounds" />
+        </div>
       </div>
 
       {cards.length === 0 ? (
@@ -1473,6 +1485,9 @@ function BackgroundsResultsView({
                     <span className="text-[10px] tracking-[0.12em] text-white/20">16:9</span>
                   </div>
                 )}
+                {item?.previewUrl && hasCode ? (
+                  <NodeCheckImageOverlay projectId={projectId} scope="backgrounds" code={code} />
+                ) : null}
                 <span
                   className="pointer-events-none absolute right-1.5 top-1.5 z-[2] rounded bg-black/75 px-1.5 py-0.5 font-mono text-[10px] font-medium tracking-wide text-white/90 backdrop-blur-sm"
                   title="Код фона"

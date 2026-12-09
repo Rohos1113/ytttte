@@ -88,7 +88,7 @@ async def test_render_roundtrip_preserves_contract_and_orientations(local, monke
 
     from PIL import Image
 
-    from app.services import outsee_retry
+    from app.services import node_sheet_check, outsee_retry
     from app.services.plan_cinema import location_artifacts
 
     project, attrs = local
@@ -106,6 +106,7 @@ async def test_render_roundtrip_preserves_contract_and_orientations(local, monke
         return SimpleNamespace(file_path=kwargs["out_path"])
     monkeypatch.setattr(outsee_retry, "generate_image_with_retries", generate)
     monkeypatch.setattr(location_artifacts, "record_location_artifact", AsyncMock())
+    monkeypatch.setattr(node_sheet_check, "notify_new_image", lambda *args: None)
     monkeypatch.setattr(locations, "load_locations", AsyncMock(return_value={"local_test": attrs}))
     monkeypatch.setattr(locations, "media_settings", lambda p: cfg)
     assert await locations._render_location(session, project, spec, retry_run=None)

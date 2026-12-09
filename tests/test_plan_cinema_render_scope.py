@@ -1,6 +1,6 @@
 """Partial own-node rendering must never touch another scene's queue/status."""
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -96,6 +96,7 @@ async def test_background_scope_filters_before_sheet_expansion_and_paid_boundary
     monkeypatch.setattr(backgrounds_render, "render_one", draw)
     monkeypatch.setattr(backgrounds_render, "record_artifact", AsyncMock())
     monkeypatch.setattr(backgrounds_render, "_commit_background_results", AsyncMock())
+    monkeypatch.setattr(backgrounds_render, "_notify_check", Mock())
     result = await backgrounds_render.render_missing(SimpleNamespace(), p, force=True)
     assert result == (1, 0)
     assert seen == [{"f01"}]

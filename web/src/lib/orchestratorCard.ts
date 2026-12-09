@@ -130,6 +130,7 @@ const NODE_TYPE_RU: Record<string, string> = {
   items: "Предметы",
   image_prompts: "Промты картинок",
   images: "Картинки",
+  locations: "Локации",
   animation_prompts: "Промты анимации",
   videos: "Видео",
   audio: "Озвучка",

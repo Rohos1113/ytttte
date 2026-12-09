@@ -12,6 +12,7 @@ export const NODE_TO_STEP: Record<string, string> = {
   backgrounds: "bg",
   excel_gpt: "excel_gpt",
   image_prompts: "img_pr",
+  locations: "loc",
   images: "img",
   animation_prompts: "anim_pr",
   videos: "video",

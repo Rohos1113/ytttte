@@ -23,6 +23,8 @@ const PROJECT_STATUS: Partial<Record<ProjectStatus, string>> = {
   image_prompts_ready: "промты картинок готовы",
   generating_images: "картинки",
   images_ready: "картинки готовы",
+  generating_locations: "локации",
+  locations_ready: "локации готовы",
   generating_animation_prompts: "промты анимации",
   animation_prompts_ready: "промты анимации готовы",
   generating_videos: "видео",

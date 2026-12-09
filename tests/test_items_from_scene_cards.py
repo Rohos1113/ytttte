@@ -187,6 +187,35 @@ def test_usage_dedupes_case_and_collects_frames_across_scenes() -> None:
     }
 
 
+def test_usage_reads_plan_id_cards_and_skips_prop_codes() -> None:
+    """Карточки нового флоу без «номер», коды p01 из «Шотов» — не имена."""
+    from app.orchestrator.steps.generate_items import _prop_usage_from_cards
+
+    cards = [
+        {
+            "id_плана": ["P3"],
+            "предметы": ["повестка", "вещи Аделфуса"],
+            "кадры": [
+                {"порядок": 1, "предметы": ["p01"]},
+                {"порядок": 2, "предметы": ["p02"]},
+            ],
+        },
+        {
+            "id_плана": ["P7"],
+            "предметы": ["вещи Аделфуса", "повестка"],
+            "кадры": [{"порядок": 1, "предметы": ["p01"]}],
+        },
+    ]
+
+    usage = _prop_usage_from_cards(cards)
+
+    assert usage == {
+        "повестка": {"description": "", "frames": ["сцена P3", "сцена P7"]},
+        "вещи Аделфуса": {"description": "", "frames": ["сцена P3", "сцена P7"]},
+    }
+    assert not [name for name in usage if name.lower().startswith("p0")]
+
+
 def test_parse_props_reply_reads_name_appearance_and_frames() -> None:
     from app.orchestrator.steps.generate_items import parse_props_reply
 

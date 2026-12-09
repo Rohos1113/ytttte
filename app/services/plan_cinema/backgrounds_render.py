@@ -832,9 +832,18 @@ async def render_one(
                    "media_settings": cfg,
                    "layout_reference": layout_reference or {}},
         )
+    _notify_check(project, code)
     return path
 
 
+def _notify_check(project: Any, code: str) -> None:
+    """Автопроверка после генерации картинки (если она включена в настройках)."""
+    project_id = getattr(project, "id", None)
+    if not project_id:
+        return
+    from app.services.node_sheet_check import notify_new_image
+
+    notify_new_image(int(project_id), "backgrounds", f"bg:{code}")
 
 
 def prompt_fingerprint(
@@ -1134,6 +1143,7 @@ async def render_missing(
                 rendered += 1
                 await _commit_background_results(session, project, failures, style_info)
                 logger.info("[#{}] фон {}: PNG и артефакт опубликованы", project.id, code)
+                _notify_check(project, code)
 
         await asyncio.gather(*(_draw(code, info) for code, info in todo))
     if failures:

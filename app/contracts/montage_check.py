@@ -39,6 +39,22 @@ class MontageCheckCell(BaseModel):
         default_factory=list,
         description="Короткие фразы по-русски: что не так на картинке",
     )
+    #: Обновлённый промт для перегенерации: полный текст, а не перечисление ошибок.
+    #: Обязателен при verdict=fail, если брак исправим промтом; на языке промта кадра.
+    #: None — брак технический (артефакты/мыло) или кадр перегенерировать не нужно.
+    regen_prompt: str | None = Field(
+        default=None,
+        description=(
+            "Полный исправленный промт картинки на языке исходного промта (не список ошибок). "
+            "Заполняй при verdict=fail, если перегенерация с новым промтом исправит брак."
+        ),
+    )
+
+    @field_validator("regen_prompt")
+    @classmethod
+    def _clean_regen_prompt(cls, value: str | None) -> str | None:
+        text = (value or "").strip()
+        return text or None
 
 
 class MontageCheckReport(BaseModel):

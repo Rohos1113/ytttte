@@ -8,6 +8,7 @@ export const MIN_GENERAL_PLAN_CHARS = 200;
 const NODE_RUNNING_STATUS: Record<string, ProjectStatus> = {
   image_prompts: "generating_image_prompts",
   images: "generating_images",
+  locations: "generating_locations",
   animation_prompts: "generating_animation_prompts",
   videos: "generating_videos",
   audio: "generating_audio",
@@ -18,6 +19,7 @@ const NODE_RUNNING_STATUS: Record<string, ProjectStatus> = {
 const NODE_READY_STATUS: Record<string, ProjectStatus> = {
   image_prompts: "image_prompts_ready",
   images: "images_ready",
+  locations: "locations_ready",
   animation_prompts: "animation_prompts_ready",
   videos: "videos_ready",
   audio: "audio_ready",

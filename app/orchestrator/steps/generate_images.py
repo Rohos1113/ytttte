@@ -2338,6 +2338,11 @@ async def _generate_and_send(
     if sub_line:
         frame.attrs = _frame_card_with_substitution(frame.attrs, str(sub_line))
     await session.flush()
+    # Автопроверка ноды «Картинки»: картинка кадра уже на диске.
+    from app.services.node_sheet_check import notify_new_image
+
+    shot_suffix = f"-s{shot}" if is_shot2 else ""
+    notify_new_image(project.id, "frames", f"frame:{frame.number}{shot_suffix}")
 
     try:
         if not is_shot2:

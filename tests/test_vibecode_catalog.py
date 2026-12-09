@@ -74,7 +74,7 @@ def test_grouped_vendors_match_ui_tabs() -> None:
     assert counts["gemini"] == 2
     assert counts["xai"] == 1
     assert "moonshot" not in counts
-    assert counts["images"] == 7
+    assert counts["images"] == 8
     assert counts["video"] == 7
     sonnet = find_model("claude-sonnet-5-5")
     assert sonnet is not None

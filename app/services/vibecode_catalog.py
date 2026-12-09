@@ -12,6 +12,8 @@ from typing import Any
 
 from loguru import logger
 
+from app.generation_options import SUNBURST_GENERATOR_ID, SUNBURST_MODEL_ID
+
 PRICE_MARKUP = 1.5
 PRICE_MARKUP_STABLE = PRICE_MARKUP
 
@@ -64,6 +66,7 @@ TEXT_MODEL_ALIASES = {
 
 IMAGE_MODEL_TO_GENERATOR: dict[str, str] = {
     "gpt-image-2": "gpt_image_2",
+    SUNBURST_MODEL_ID: SUNBURST_GENERATOR_ID,
     "gpt-image-2.5": "gpt_image_2_5",
     "nano-banana": "nano_banana",
     "nano-banana-2": "nano_banana_2",
@@ -194,6 +197,18 @@ def _kie_image_usd_per_image(model_id: str) -> float | None:
     return round(cr * CREDIT_USD, 6) if cr is not None else None
 
 
+PAY52_IMAGE_CATALOG_RAW: list[dict[str, Any]] = [
+    {
+        "id": SUNBURST_MODEL_ID,
+        "display_name": "GPT Image 2.6 Sunburst",
+        "is_image": True,
+        "owned_by": "pay52",
+        # Цена не подтверждена: в UI остаётся «—», не ноль и не цена GPT Image 2.
+        "pricing": {"currency": "usd"},
+    },
+]
+
+
 KIE_IMAGE_CATALOG_RAW: list[dict[str, Any]] = [
     {
         "id": "flux-2-pro",
@@ -241,6 +256,8 @@ def _vendor_of(model_id: str, is_image: bool, is_video: bool = False) -> str:
 
 
 def _resolution_badge(display_name: str, model_id: str) -> str | None:
+    if model_id == SUNBURST_MODEL_ID:
+        return "1K/2K"
     name = f"{display_name} {model_id}".lower()
     if "1k/2k/4k" in name or model_id in {"nano-banana-2", "nano-banana-pro"}:
         return "1K/2K/4K"
@@ -323,7 +340,7 @@ def normalize_model(raw: dict[str, Any], *, channel: str | None = None) -> dict[
     elif is_image:
         from app.services.media_route import image_provider_for
 
-        provider = image_provider_for(mid)
+        provider = "pay52" if mid == SUNBURST_MODEL_ID else image_provider_for(mid)
     else:
         provider = "52pay"
     return {
@@ -346,7 +363,8 @@ def models_for_channel(
     *,
     channel: str | None = None,
 ) -> list[dict[str, Any]]:
-    src = list(raw_models if raw_models is not None else load_snapshot())
+    src = list(PAY52_IMAGE_CATALOG_RAW)
+    src.extend(raw_models if raw_models is not None else load_snapshot())
     src.extend(VIDEO_CATALOG_RAW)
     src.extend(KIE_IMAGE_CATALOG_RAW)
     out: list[dict[str, Any]] = []
@@ -463,26 +481,6 @@ def read_node_media_fields(node: dict[str, Any] | None) -> dict[str, str | None]
     }
 
 
-def _pay52_native_aspect_needed(model_slug: str | None) -> bool:
-    """Картинки этой модели идут через 52pay (там нет 16:9/9:16)?"""
-    try:
-        from app.bots.pay52_images import pay52_images_configured
-        from app.services.media_route import image_provider_for
-
-        return pay52_images_configured() and image_provider_for(model_slug) == "pay52"
-    except Exception:  # noqa: BLE001
-        return False
-
-
-def _pay52_native_aspect(aspect_slug: str | None) -> str:
-    try:
-        from app.bots.pay52_images import native_aspect
-
-        return native_aspect(aspect_slug)
-    except Exception:  # noqa: BLE001
-        return aspect_slug or "3:2"
-
-
 def resolve_node_media_settings(
     project: Any,
     *,
@@ -495,6 +493,7 @@ def resolve_node_media_settings(
         DEFAULTS,
         IMAGE_RESOLUTIONS_BY_ID,
         clamp_image_resolution_id,
+        normalize_aspect_ratio_id,
         resolve_image_quality_slug,
     )
 
@@ -508,24 +507,24 @@ def resolve_node_media_settings(
     ir = IMAGE_RESOLUTIONS_BY_ID.get(res_id)
 
     aspect_id = fields["aspect_ratio"] or getattr(project, "aspect_ratio", None) or DEFAULTS["aspect_ratio"]
-    ar = ASPECT_RATIOS_BY_ID.get(aspect_id)
-    aspect_slug = fields["aspect_slug"] or (ar.outsee_slug if ar else None) or "9:16"
-    # gpt-image-2 через 52pay физически отдаёт только 1:1 / 3:2 / 2:3 — 16:9 и
-    # 9:16 он не умеет. Приёмка кадра сверяет пропорцию PNG с aspect_slug и
-    # бракует по aspect_mismatch (живой прогон 2026-11-16). Поэтому настройку
-    # приводим к нативному аспекту: генерация и приёмка говорят об одном и том
-    # же, картинку после генерации не режем.
-    from app.generation_options import IMAGE_GENERATORS_BY_ID
-
-    ig_probe = IMAGE_GENERATORS_BY_ID.get(img_gid)
-    if _pay52_native_aspect_needed(getattr(ig_probe, "outsee_slug", None)):
-        native = _pay52_native_aspect(aspect_slug)
-        if native != aspect_slug:
-            logger.info("media: аспект {} → {} (gpt-image-2 через 52pay)", aspect_slug, native)
-            aspect_slug = native
+    if img_gid in {"gpt_image_2", SUNBURST_GENERATOR_ID}:
+        normalized_aspect = normalize_aspect_ratio_id(aspect_id)
+        if normalized_aspect is None:
+            model_id = SUNBURST_MODEL_ID if img_gid == SUNBURST_GENERATOR_ID else "gpt-image-2"
+            raise ValueError(f"{model_id}: unsupported aspect {aspect_id!r}")
+        aspect_id = normalized_aspect
+        aspect_slug = ASPECT_RATIOS_BY_ID[aspect_id].outsee_slug
+    else:
+        ar = ASPECT_RATIOS_BY_ID.get(aspect_id)
+        aspect_slug = fields["aspect_slug"] or (ar.outsee_slug if ar else None) or "9:16"
+    # Не заменяем выбранную пропорцию «нативной» пропорцией провайдера.
+    # Транспорт обязан сохранить её либо явно отклонить запрос, но не отдать
+    # 3:2 при выбранном 16:9 (и не сделать квадрат из неоднозначного «2K»).
 
     quality_raw = fields["image_quality"] or getattr(project, "image_quality", None)
     quality_slug = resolve_image_quality_slug(img_gid, quality_raw)
+    if img_gid == SUNBURST_GENERATOR_ID:
+        quality_raw = quality_slug
     # Nano Banana и прочие: если на ноде явно выбрали детализацию — всё равно отдаём slug.
     if quality_slug is None and fields["image_quality"]:
         from app.generation_options import IMAGE_QUALITIES_BY_ID
@@ -591,6 +590,13 @@ def resolve_node_choice(
         # настройки проекта и .env. Выбор — только то, что человек выбрал.
         return None
     found = find_model(mid, channel=channel)
+    if mid.startswith(SUNBURST_MODEL_ID) and (
+        mid != SUNBURST_MODEL_ID
+        or not found
+        or found.get("kind") != "image"
+        or found.get("image_generator") != SUNBURST_GENERATOR_ID
+    ):
+        raise ValueError(f"Unsupported or unavailable Sunburst model {mid!r}; no model fallback allowed")
     if found:
         data = _node_data_dict(node)
         effort = str(data.get("reasoningEffort") or data.get("reasoning_effort") or "").strip()

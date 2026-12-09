@@ -128,7 +128,7 @@ def _read_hero_style(project: Project) -> str | None:
     try:
         from app.services.prompt_library import read_prompt
 
-        text = read_prompt("hero_style", name)
+        text = read_prompt("hero_style", name, project=project)
     except (FileNotFoundError, ValueError):
         return None
     except Exception as e:  # noqa: BLE001
@@ -1043,6 +1043,9 @@ async def run(session: AsyncSession, project: Project, bot: Any = None) -> None:
     session.add(art)
     project.status = ProjectStatus.hero_ready
     await session.flush()
+    from app.services.node_sheet_check import notify_new_image
+
+    notify_new_image(project.id, "heroes", f"hero:{file_path.stem}")
 
     # 6) xlsx — пишем «текущий» референс героя.
     try:
@@ -1596,6 +1599,9 @@ async def _generate_one_excel_character(
     # Без HITL: всегда продолжаем batch/wave в _run_excel.
     project.status = ProjectStatus.generating_hero
     await session.flush()
+    from app.services.node_sheet_check import notify_new_image
+
+    notify_new_image(project.id, "heroes", f"hero:{ch.id}")
     generated_now = await _excel_ids_with_artifact(session, project)
     remaining_n = sum(1 for c in chars if c.id not in generated_now)
     logger.info(

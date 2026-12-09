@@ -382,7 +382,15 @@ async def pause_project(session: AsyncSession, project: Project) -> None:
     await session.flush()
 
 
-async def resume_project(session: AsyncSession, project: Project) -> str:
+async def resume_project(session: AsyncSession, project: Project, *, manual: bool = True) -> str:
+    """Снять паузу проекта.
+
+    ``manual`` (по умолчанию) — человек нажал «Продолжить»/снял паузу: вместе
+    с паузой снимаются сон после ошибок и исчерпанные ретраи, иначе воркер
+    пропускает тики «пауза после ошибок до …» и проект выглядит запущенным,
+    но ни один шаг не идёт (``app.services.manual_start``). Авто-ветки зовут
+    с ``manual=False`` и политику падений уважают.
+    """
     if project.status is not ProjectStatus.paused:
         return project.status.value
     meta = dict(project.meta or {})
@@ -392,6 +400,15 @@ async def resume_project(session: AsyncSession, project: Project) -> str:
         target = ProjectStatus(from_status) if from_status else None
     except ValueError:
         target = None
+    if manual:
+        # Ключ счётчика — шаг, на котором остановили ошибки (running-статус).
+        # Готовность (ready) ключа не имеет: счётчик обнулит следующий ▶.
+        from app.services.manual_start import release_failure_policy_hold
+
+        running_key = (
+            target.value if target is not None and step_by_running_status(target) is not None else None
+        )
+        release_failure_policy_hold(project, running_key=running_key, manual=True)
     if target is None or target is ProjectStatus.paused:
         # Старые сдачи шага после ошибок ставили paused без paused_from_status:
         # место берём из следа сбоя, а не откатываем проект в new.

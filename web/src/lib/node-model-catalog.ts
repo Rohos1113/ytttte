@@ -75,6 +75,7 @@ export const DEFAULT_IMAGE_MODEL_ID = "gpt-image-2";
 export const DEFAULT_VIDEO_MODEL_ID = "veo-3-1-lite";
 export const IMAGE_NODE_TYPES = new Set([
   "images",
+  "locations",
   "hero",
   "items",
   "backgrounds",
@@ -83,6 +84,7 @@ export const IMAGE_NODE_TYPES = new Set([
 export const VIDEO_NODE_TYPES = new Set(["videos", "hitl_videos"]);
 export const MEDIA_NODE_TYPES = new Set([
   "images",
+  "locations",
   "hero",
   "items",
   "backgrounds",

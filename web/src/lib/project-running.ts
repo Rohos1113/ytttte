@@ -14,6 +14,7 @@ const RUNNING_PROJECT_STATUSES: ReadonlySet<ProjectStatus> = new Set([
   "enriching_5",
   "generating_image_prompts",
   "generating_images",
+  "generating_locations",
   "generating_animation_prompts",
   "generating_videos",
   "generating_audio",

@@ -37,17 +37,21 @@ def launch_json(row, *, replay=False):
 
 
 def require_idle_project(project):
+    """Проект свободен для управляемого (ручного) запуска ноды.
+
+    Блокировки политики падений здесь не отказ: вызывающий уже снял их
+    ``release_failure_policy_hold`` — управляемый запуск такой же ручной старт,
+    как ▶ ноды (правило владельца). Отказ остаётся только на ⏹ пользователя и
+    на уже идущей работе.
+    """
     from app.services.project_state import is_running_status
     from app.services.step_cancel import is_generation_active, stop_flag_path
-    from app.services.step_failure_policy import is_sleeping
 
     if project is None:
         raise ValueError("project unavailable")
     meta = project.meta or {}
     if meta.get("user_stop") or meta.get("mass_lane_user_stop") or stop_flag_path(project.id).exists():
         raise ValueError("user_stop is active; managed launch cannot clear it")
-    if is_sleeping(project) or (meta.get("step_failure") or {}).get("abandoned_at"):
-        raise ValueError("native backoff/exhaustion requires the existing recovery flow")
     if is_generation_active(project.id) or is_running_status(project.status):
         raise ValueError("project already has active work")
 
@@ -153,6 +157,11 @@ async def prepare(observer, *, project_id, request, initiator):
             raise ValueError("existing observation/managed history must be handled explicitly")
         run = await s.get(WorkflowRun, request["workflow_run_id"])
         project = await s.get(Project, project_id)
+        if project is not None:
+            # Ручной управляемый запуск — то же правило, что ▶: снять сон/исчерпание.
+            from app.services.manual_start import release_failure_policy_hold
+
+            release_failure_policy_hold(project, manual=True)
         require_idle_project(project)
         if not run or run.project_id != project_id:
             raise ValueError("workflow/project mismatch")
@@ -386,6 +395,9 @@ async def allowed_actions(session, execution_id, configured):
 
 async def native_entry(session, project, step_code, node_key):
     from app.orchestrator.node_registry import spec_for_node
+
+    # Ручной старт ноды из панели: сон/исчерпание ретраев не блокируют (▶ человека).
+    from app.orchestrator.pipeline_steps import step_by_code
     from app.services.actions_v1 import evaluate_start, get_permission
     from app.services.excel_gpt_node import (
         effective_node_type,
@@ -393,9 +405,16 @@ async def native_entry(session, project, step_code, node_key):
         slot_index_from_node,
     )
     from app.services.gen_queue import assert_can_start_in_queue
+    from app.services.manual_start import release_failure_policy_hold
     from app.services.node_capabilities import require_managed_node
     from app.services.run_sync import prepare_node_for_step_start
 
+    _step = step_by_code(step_code)
+    release_failure_policy_hold(
+        project,
+        running_key=_step.running_status.value if _step is not None else None,
+        manual=True,
+    )
     require_idle_project(project)
     run = await session.scalar(select(WorkflowRun).where(WorkflowRun.project_id == project.id))
     node = next((n for n in run.nodes_snapshot if n.get("id") == node_key), None) if run else None

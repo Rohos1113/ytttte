@@ -17,6 +17,12 @@ import type {
   MontageCheckDTO,
   MontageCheckJob,
   MontageCheckSettings,
+  NodeCheckHistoryResponse,
+  NodeCheckPromptResponse,
+  NodeCheckResponse,
+  NodeCheckScope,
+  NodeCheckSettings,
+  NodeCheckSettingsResponse,
   MontageImproveReport,
   MontageRefAsset,
   MontageVariablesDTO,
@@ -2095,7 +2101,13 @@ export const api = {
 
   runMontageCheck: (
     projectId: number,
-    body: { frame_numbers?: number[]; scene?: number; kind?: "images" } = {},
+    body: {
+      frame_numbers?: number[];
+      scene?: number;
+      kind?: "images";
+      /** Проверка без перегенерации: режим auto не трогает картинки. */
+      check_only?: boolean;
+    } = {},
   ) =>
     http<{
       started: boolean;
@@ -2130,6 +2142,103 @@ export const api = {
       `/api/projects/${projectId}/montage-board/check/cancel`,
       { method: "POST" },
     ),
+
+  // ---- Проверка карточек нод: локации / персонажи / фоны ----
+
+  getNodeCheck: (projectId: number, scope: NodeCheckScope) =>
+    http<NodeCheckResponse>(
+      `/api/projects/${projectId}/node-check/${scope}`,
+      undefined,
+      120_000,
+    ),
+
+  runNodeCheck: (
+    projectId: number,
+    scope: NodeCheckScope,
+    unitKeys?: string[] | null,
+    checkOnly?: boolean,
+  ) =>
+    http<{
+      started: boolean;
+      already_running: boolean;
+      job: Partial<NodeCheckResponse["job"]>;
+    }>(`/api/projects/${projectId}/node-check/${scope}/run`, {
+      method: "POST",
+      body: JSON.stringify({
+        unit_keys: unitKeys ?? null,
+        agent: null,
+        ...(typeof checkOnly === "boolean" ? { check_only: checkOnly } : {}),
+      }),
+    }),
+
+  getNodeCheckSettings: (projectId: number, scope: NodeCheckScope) =>
+    http<NodeCheckSettingsResponse>(
+      `/api/projects/${projectId}/node-check/${scope}/settings`,
+      undefined,
+      30_000,
+    ),
+
+  saveNodeCheckSettings: (
+    projectId: number,
+    scope: NodeCheckScope,
+    patch: Partial<NodeCheckSettings>,
+  ) =>
+    http<NodeCheckSettingsResponse>(
+      `/api/projects/${projectId}/node-check/${scope}/settings`,
+      { method: "POST", body: JSON.stringify(patch) },
+    ),
+
+  /** Правила проверки (промт агента): посмотреть и отредактировать из меню. */
+  getNodeCheckPrompt: (projectId: number, scope: NodeCheckScope, agent = "default") =>
+    http<NodeCheckPromptResponse>(
+      `/api/projects/${projectId}/node-check/${scope}/prompt?agent=${encodeURIComponent(agent)}`,
+      undefined,
+      60_000,
+    ),
+
+  saveNodeCheckPrompt: (
+    projectId: number,
+    scope: NodeCheckScope,
+    body: { agent?: string; text: string },
+  ) =>
+    http<{ scope: NodeCheckScope; agent: string; size: number; path: string }>(
+      `/api/projects/${projectId}/node-check/${scope}/prompt`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+
+  /** «Перегенерировать» карточку по промту агента; вердикт обновится polling'ом. */
+  applyNodeCheckRegen: (
+    projectId: number,
+    scope: NodeCheckScope,
+    body: { unit_key: string; regen_prompt: string },
+  ) =>
+    http<{ started: boolean; unit_key: string }>(
+      `/api/projects/${projectId}/node-check/${scope}/apply`,
+      { method: "POST", body: JSON.stringify(body) },
+      120_000,
+    ),
+
+  cancelNodeCheck: (projectId: number, scope: NodeCheckScope) =>
+    http<{ cancelled: boolean }>(
+      `/api/projects/${projectId}/node-check/${scope}/cancel`,
+      { method: "POST" },
+    ),
+
+  /** История референсов ноды: все версии картинок, свежие сверху. */
+  getNodeCheckHistory: (
+    projectId: number,
+    scope: NodeCheckScope,
+    unitKey?: string | null,
+    limit = 300,
+  ) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (unitKey) params.set("unit_key", unitKey);
+    return http<NodeCheckHistoryResponse>(
+      `/api/projects/${projectId}/node-check/${scope}/history?${params.toString()}`,
+      undefined,
+      60_000,
+    );
+  },
 
   listAudioAlignMethods: () =>
     http<{ methods: Array<{ id: string; title: string; summary: string }> }>(
@@ -3264,9 +3373,14 @@ export const api = {
     if (opts?.nodeKey) qs.set("node_key", opts.nodeKey);
     if (opts?.slotId) qs.set("slot_id", opts.slotId);
     const q = qs.toString();
-    return http<{ name: string; source: string; source_label: string; modified: number | null }>(
-      `/api/prompt-files/${stepCode}/resolve${q ? `?${q}` : ""}`,
-    );
+    return http<{
+      name: string;
+      source: string;
+      source_label: string;
+      modified: number | null;
+      /** Где лежит файл варианта: `library` (05_excel_gpt) или `group`. */
+      folder?: string | null;
+    }>(`/api/prompt-files/${stepCode}/resolve${q ? `?${q}` : ""}`);
   },
   getPromptFile: (
     stepCode: string,
