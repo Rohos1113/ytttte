@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { safeAuthNext } from "@/lib/safe-next";
 import { useT } from "@/i18n/provider";
+import { LangSwitch } from "@/i18n/lang-switch";
 import { translate } from "@/i18n";
 import { readUserPrefs } from "@/lib/user-prefs";
 import { ArrowLeft, Check, CircleAlert, Eye, EyeOff, Loader2, Lock, Mail, MailCheck, User, ImageIcon } from "lucide-react";
@@ -125,15 +126,20 @@ function Shell({ title, sub, children, foot }: { title: string; sub?: string; ch
             </div>
           </div>
         </aside>
-        <main className="flex items-center justify-center px-6 py-12">
-          <div className="via-in w-full max-w-[460px]">
-            <a href="/home" className="mb-8 inline-flex items-center lg:hidden">
+        <main className="flex flex-col px-6 pb-12 pt-4">
+          <div className="sticky top-0 z-20 -mx-6 mb-2 flex items-center justify-between gap-4 bg-[#070909] px-6 py-3">
+            <a href="/home" className="inline-flex items-center lg:hidden">
               <img src="/via-logo.png" alt="VIA" className="h-8 w-auto select-none" draggable={false} />
             </a>
-            <h1 className="text-[36px] font-semibold leading-tight">{title}</h1>
-            {sub ? <p className="mt-2 text-[17px] text-zinc-400">{sub}</p> : null}
-            <div className="mt-8">{children}</div>
-            {foot ? <div className="mt-8 text-[16px] text-zinc-400">{foot}</div> : null}
+            <LangSwitch className="ml-auto" />
+          </div>
+          <div className="flex flex-1 items-center justify-center py-6">
+            <div className="via-in w-full max-w-[460px]">
+              <h1 className="text-[36px] font-semibold leading-tight">{title}</h1>
+              {sub ? <p className="mt-2 text-[17px] text-zinc-400">{sub}</p> : null}
+              <div className="mt-8">{children}</div>
+              {foot ? <div className="mt-8 text-[16px] text-zinc-400">{foot}</div> : null}
+            </div>
           </div>
         </main>
       </div>

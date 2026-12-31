@@ -43,12 +43,14 @@ const DialogContent = React.forwardRef<
         style={{ backdropFilter: "none", WebkitBackdropFilter: "none", ...style }}
         className={cn(
           "fixed left-[50%] top-[50%] z-50 grid w-full max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 border border-zinc-800 bg-zinc-950 p-6 shadow-2xl duration-200 sm:rounded-2xl",
+          // Телефон: окно во весь экран, контент прокручивается, низ не прячется под жестовой полосой.
+          "max-md:inset-0 max-md:left-0 max-md:top-0 max-md:h-dvh max-md:max-h-dvh max-md:w-screen max-md:max-w-none max-md:translate-x-0 max-md:translate-y-0 max-md:gap-3 max-md:overflow-y-auto max-md:rounded-none max-md:border-0 max-md:p-4 max-md:pb-[max(1rem,env(safe-area-inset-bottom,0px))]",
           className
         )}
         {...props}
       >
         {children}
-        <DialogPrimitive.Close className="absolute right-4 top-4 rounded-lg border border-transparent opacity-70 transition-all hover:opacity-100 hover:border-white/10 hover:bg-white/[0.04] focus:outline-none focus:ring-1 focus:ring-ring disabled:pointer-events-none">
+        <DialogPrimitive.Close className="absolute right-3 top-3 flex h-9 w-9 items-center justify-center rounded-lg border border-transparent opacity-70 transition-all hover:opacity-100 hover:border-white/10 hover:bg-white/[0.04] focus:outline-none focus:ring-1 focus:ring-ring disabled:pointer-events-none sm:right-4 sm:top-4">
           <X className="h-4 w-4" />
           <span className="sr-only">{t("Закрыть")}</span>
         </DialogPrimitive.Close>

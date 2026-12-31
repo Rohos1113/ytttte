@@ -104,6 +104,9 @@ const en: Record<string, string> = {
   "демо-данные": "demo data",
   "успешно": "success",
   "ошибка": "error",
+
+  /* Переключатель языка (LangSwitch) */
+  "Язык интерфейса": "Interface language",
 };
 
 export default en;

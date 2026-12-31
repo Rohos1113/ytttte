@@ -746,6 +746,11 @@ export function CryptoTopupModal({ onClose, onCredited }: { onClose: () => void;
                                 />
                               </div>
                               <div className="mt-1.5 text-[11.5px] text-zinc-500">{t("Наведи камеру кошелька.")}</div>
+                              {selected.network === "tron" && selected.asset !== "trx" ? (
+                                <div className="mt-1.5 text-[11.5px] leading-snug text-amber-200/90">
+                                  {t("QR содержит только адрес. В кошельке выбери USDT (TRC-20), а не TRX.")}
+                                </div>
+                              ) : null}
                             </div>
                           </div>
                         </>

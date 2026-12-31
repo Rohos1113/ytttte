@@ -17,7 +17,7 @@ export function VideoStyleMenu({ projectId }: { projectId: number }) {
   const project = useQuery({ queryKey: ["project", projectId], queryFn: () => api.getProject(projectId!), enabled: open && projectId != null });
   const choices = (project.data?.meta?.video_style_prompts || {}) as Record<string, { step: string; name: string }>;
   return <>
-    <button type="button" aria-label={t("Стиль ролика")} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)} className="flex h-8 w-[114px] items-center justify-between gap-1 rounded-lg border border-teal-400/35 bg-[#102b28] px-1.5 text-teal-200 shadow-[0_2px_11px_#14b8a625] transition hover:border-teal-300/70 hover:bg-[#173c36]">
+    <button type="button" aria-label={t("Стиль ролика")} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)} className="flex h-8 w-[114px] items-center justify-between gap-1 rounded-lg border border-teal-400/35 bg-[#102b28] px-1.5 text-teal-200 shadow-[0_2px_11px_#14b8a625] transition hover:border-teal-300/70 hover:bg-[#173c36] max-md:h-10">
       <Palette className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} /><span className="whitespace-nowrap text-[10px] font-semibold">{t("Стиль ролика")}</span><ChevronDown className="h-2.5 w-2.5 shrink-0 opacity-60" />
     </button>
     <Dialog open={open} onOpenChange={setOpen}>

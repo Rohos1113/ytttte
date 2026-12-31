@@ -41,6 +41,7 @@ import { GenQueueDialog } from "@/components/sidebar/gen-queue-dialog";
 import { SidebarResizeHandle } from "@/components/sidebar/sidebar-resize-handle";
 import { usePersistedState } from "@/hooks/use-persisted-state";
 import { useSidebarWidth } from "@/hooks/use-sidebar-width";
+import { useMediaQuery, NARROW_QUERY } from "@/hooks/use-media-query";
 
 type DragPayload =
   | { kind: "project"; id: number; folderId: string | null }
@@ -87,6 +88,9 @@ export function ProjectSidebar({
 }) {
   const t = useT("sidebar");
   const fmt = useFormat();
+  // На телефоне сайдбар — выдвижной ящик поверх канваса (закрыт по умолчанию).
+  const isNarrow = useMediaQuery(NARROW_QUERY);
+  const mobileWidth = "min(88vw, 360px)";
   const [slideAnimating, setSlideAnimating] = useState(false);
   const firstCollapsedRef = useRef(true);
   useEffect(() => {
@@ -116,6 +120,16 @@ export function ProjectSidebar({
     window.addEventListener("studio-open-new-project", openWizard);
     return () => window.removeEventListener("studio-open-new-project", openWizard);
   }, []);
+
+  // Ящик на телефоне закрывается по Esc.
+  useEffect(() => {
+    if (!isNarrow || collapsed) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onToggleCollapsed();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isNarrow, collapsed, onToggleCollapsed]);
   const [newFolderName, setNewFolderName] = useState("");
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
   const [queueDialogProject, setQueueDialogProject] = useState<ProjectSummary | null>(null);
@@ -528,28 +542,42 @@ export function ProjectSidebar({
   const visibleRootProjects = rootProjects.filter(matchProject);
 
   return (
+    <>
+    {isNarrow && !collapsed ? (
+      <div
+        className="fixed inset-0 z-40 bg-black/60 backdrop-blur-[2px]"
+        onClick={onToggleCollapsed}
+        aria-hidden="true"
+        data-testid="project-sidebar-backdrop"
+      />
+    ) : null}
     <div
       aria-hidden={collapsed}
-      className="relative flex min-h-0 shrink-0 overflow-hidden"
+      className={
+        "relative flex min-h-0 shrink-0 overflow-hidden " +
+        (isNarrow ? "fixed inset-y-0 left-0 z-50 h-dvh" : "")
+      }
       style={{
-        width: collapsed ? 0 : sidebarWidth,
+        width: collapsed ? 0 : isNarrow ? mobileWidth : sidebarWidth,
         transition: slideAnimating ? `width ${SLIDE_MS}ms ${SLIDE_EASE}` : undefined,
       }}
     >
     <aside
       style={{
-        width: sidebarWidth,
+        width: isNarrow ? mobileWidth : sidebarWidth,
         transform: collapsed ? "translateX(-100%)" : "translateX(0)",
         transition: slideAnimating ? `transform ${SLIDE_MS}ms ${SLIDE_EASE}` : undefined,
       }}
       className="relative flex h-full min-h-0 shrink-0 flex-col border-r border-[#232327] bg-[#111114] font-normal"
     >
-      <SidebarResizeHandle
-        width={sidebarWidth}
-        onWidthChange={setSidebarWidth}
-        minWidth={minWidth}
-        maxWidth={maxWidth}
-      />
+      {!isNarrow ? (
+        <SidebarResizeHandle
+          width={sidebarWidth}
+          onWidthChange={setSidebarWidth}
+          minWidth={minWidth}
+          maxWidth={maxWidth}
+        />
+      ) : null}
       <div className="flex items-center justify-between gap-2 px-3.5 py-3.5">
         <div className="flex min-w-0 items-center gap-2.5">
           <div className="flex h-8 w-8 items-center justify-center rounded-none bg-[#1a1a1e]">
@@ -579,7 +607,7 @@ export function ProjectSidebar({
                 type="button"
                 size="icon"
                 variant="ghost"
-                className="h-8 w-8 rounded-none bg-transparent text-zinc-400 hover:bg-[#1a1a1e] hover:text-white"
+                className="h-9 w-9 rounded-none bg-transparent text-zinc-400 hover:bg-[#1a1a1e] hover:text-white"
                 title={t("Новый проект")}
                 aria-label={t("Новый проект")}
               >
@@ -591,7 +619,7 @@ export function ProjectSidebar({
             type="button"
             size="icon"
             variant="ghost"
-            className="h-8 w-8 rounded-none bg-transparent text-zinc-400 hover:bg-[#1a1a1e] hover:text-white"
+            className="h-9 w-9 rounded-none bg-transparent text-zinc-400 hover:bg-[#1a1a1e] hover:text-white"
             title={t("Новая папка")}
             onClick={() => setNewFolderOpen(true)}
           >
@@ -601,7 +629,7 @@ export function ProjectSidebar({
             type="button"
             size="icon"
             variant="ghost"
-            className="h-8 w-8 rounded-none bg-transparent text-zinc-400 hover:bg-[#1a1a1e] hover:text-white"
+            className="h-9 w-9 rounded-none bg-transparent text-zinc-400 hover:bg-[#1a1a1e] hover:text-white"
             title={t("Скрыть панель")}
             onClick={onToggleCollapsed}
           >
@@ -921,6 +949,7 @@ export function ProjectSidebar({
       />
     </aside>
     </div>
+    </>
   );
 }
 

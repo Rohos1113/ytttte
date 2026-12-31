@@ -120,7 +120,8 @@ export BITCART_CRYPTOS=btc,eth,trx,ltc,bch
 - взять **store_id** (из URL страницы магазина или ответа API);
 - создать **API-токен** (в админке, раздел настроек сервера/токенов; точный путь — по UI, swagger
   на `https://pay.<домен>/api`). Права — только на инвойсы и чтение магазинов, `full_control`
-  не давать. Токен идёт в заголовке `Authorization: <token>`.
+  не давать. Токен идёт в заголовке `Authorization: Bearer <token>`; сырой токен API
+  отклоняет с `403 Anonymous invoice creation is disabled`.
 
 ### 2.6. Плагин ETH payments (для USDT/ETH/TRX)
 
@@ -210,7 +211,7 @@ $2000/мес; точные цифры видны в панели при поку
      `CRYPTO_TOPUP_MAX_OPEN` (иначе `TopupLimitReached` → 429).
   2. `INSERT crypto_invoices(status='new')` — сначала наша строка, потом внешний вызов (при
      ошибке Bitcart строка остаётся `error` с `last_error`, деньги не теряются).
-  3. `POST {BITCART_URL}/api/invoices`, `Authorization: <token>`, тело:
+  3. `POST {BITCART_URL}/api/invoices`, `Authorization: Bearer <token>`, тело:
      `{"price": amount_usd, "currency": "USD", "store_id": "...", "order_id": "<crypto_invoice.id>",
        "notification_url": f"{PUBLIC_BASE}/api/crypto/webhook/{secret}",
        "redirect_url": f"{PUBLIC_BASE}/home", "expiration": 30}`.
@@ -255,6 +256,13 @@ $2000/мес; точные цифры видны в панели при поку
   Ответ: `{"invoice": {"id","status","amount_usd","credits","expires_at","methods","warning"}}`.
   `methods` — `[{asset, network, label, amount, address, uri, required_confirmations,
   sender_address_required}]`; QR рисуется на фронте из `uri`/адреса.
+  `asset` берётся из `symbol` ответа Bitcart (`USDT`), а не из `currency` (`trx`/`bnb`),
+  иначе модалка показывала нативную монету; `sender_address_required` читается из
+  `wallet.sender_address_required`. **TRON-токену URI не отдаётся:** демон Bitcart для
+  TRC-20 всегда возвращает `tron:<адрес>` без контракта и суммы — такой QR перевёл бы
+  TRX, поэтому для `asset != trx` поле `uri` пустое, а модалка показывает адрес, сумму
+  и отдельное предупреждение «выбери USDT (TRC-20), а не TRX». BSC-токен сохраняет
+  EIP-681 (`ethereum:<USDT>@56/transfer?...`).
   Ошибки: 400 (сумма/лимиты), 429 (слишком много открытых), 503 (выключено/не настроено/шлюз
   недоступен).
 - `GET /api/billing/topup/crypto/options` — курс и правила для модалки:
@@ -573,7 +581,7 @@ accounts-режим на сервере, сборка фронта, выклад
 перезапускался, живая БД и `.env` не менялись. Перед выкладкой — §7–§8.
 
 0. **Проверки до сервера:** `.venv\Scripts\python.exe -m pytest
-   tests/test_crypto_payments.py tests/test_crypto_webhook.py -q` → 83/83; E2E на моке
+   tests/test_crypto_payments.py tests/test_crypto_webhook.py -q` → 84/84; E2E на моке
    (`scripts/e2e_crypto_mock.py`, см. §6); на живом Postgres — `tests/test_rls_postgres.py`;
    `ruff`/`mypy` по крипто-файлам.
 1. **Миграции:** `alembic upgrade head`. В цепочке `0024 → 0025_crypto_invoices` (таблица,

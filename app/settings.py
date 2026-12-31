@@ -821,9 +821,14 @@ class Settings(BaseSettings):
         return bool(self.smtp_host.strip() and self.smtp_user.strip())
 
     @property
-    def email_transport_configured(self) -> bool:
+    def email_configured(self) -> bool:
         """Настроен ли хотя бы один реальный транспорт отправки email (Resend или SMTP)."""
         return self.resend_configured or self.smtp_configured
+
+    @property
+    def email_transport_configured(self) -> bool:
+        """Устаревшее имя `email_configured`; оставлено для совместимости."""
+        return self.email_configured
 
 
 settings = Settings()  # type: ignore[call-arg]

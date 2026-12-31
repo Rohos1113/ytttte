@@ -44,6 +44,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { api, ApiError, type DbOrchestratorChatResult } from "@/lib/api";
 import { usePersistedState } from "@/hooks/use-persisted-state";
+import { useMediaQuery, NARROW_QUERY } from "@/hooks/use-media-query";
 import { cn } from "@/lib/utils";
 import { TextLlmPicker } from "@/components/shell/text-llm-picker";
 import { MarkdownRenderer } from "@/components/gpt/markdown-renderer";
@@ -346,6 +347,9 @@ export function OrchestratorPanel({ projectId }: Props) {
   const [registrarOpen, setRegistrarOpen] = useState(false);
   const [rect, setRect] = usePersistedState<WindowRect>("vp-ai-agent-window-rect-v1", DEFAULT_RECT);
   const [isMaximized, setIsMaximized] = useState(false);
+  // На телефоне окно ИИ-агента всегда во весь экран: перетаскивать и растягивать нечем.
+  const isNarrow = useMediaQuery(NARROW_QUERY);
+  const fullscreen = isMaximized || isNarrow;
 
   // Единое хранилище всех сессий и логов чатов по всей Студии (переживает переключение проектов)
   const sessionsKey = "vp-ai-agent-sessions-unified";
@@ -531,8 +535,10 @@ export function OrchestratorPanel({ projectId }: Props) {
   const handleSwitchChat = useCallback(
     (id: string) => {
       setActiveSessionId(id);
+      // На телефоне список диалогов — оверлей: после выбора возвращаемся к переписке.
+      if (isNarrow) setIsChatsOpen(false);
     },
-    [setActiveSessionId],
+    [setActiveSessionId, isNarrow, setIsChatsOpen],
   );
 
   const handleStartRename = useCallback((s: ChatSession, e: ReactMouseEvent) => {
@@ -1720,17 +1726,19 @@ export function OrchestratorPanel({ projectId }: Props) {
     <div
       className={cn(
         "flex flex-col bg-[#0c0c0e]/98 backdrop-blur-2xl select-none",
-        isMaximized
-          ? "w-64 shrink-0 h-full border-r border-white/[0.08]"
-          : "pointer-events-auto absolute top-0 right-[calc(100%+8px)] h-full w-64 border border-white/[0.14] rounded-2xl shadow-2xl shadow-black/90 ring-1 ring-emerald-500/20 overflow-hidden animate-in fade-in slide-in-from-right-3 duration-150",
+        isNarrow
+          ? "absolute inset-0 z-40 h-full w-full"
+          : isMaximized
+            ? "w-64 shrink-0 h-full border-r border-white/[0.08]"
+            : "pointer-events-auto absolute top-0 right-[calc(100%+8px)] h-full w-64 border border-white/[0.14] rounded-2xl shadow-2xl shadow-black/90 ring-1 ring-emerald-500/20 overflow-hidden animate-in fade-in slide-in-from-right-3 duration-150",
       )}
     >
       {/* Шапка боковой панели чатов */}
       <div
-        onMouseDown={!isMaximized ? onHeaderMouseDown : undefined}
+        onMouseDown={!fullscreen ? onHeaderMouseDown : undefined}
         className={cn(
           "flex h-11 shrink-0 items-center justify-between border-b border-white/[0.08] px-3 bg-gradient-to-r from-emerald-950/40 via-black/40 to-black/40 select-none",
-          !isMaximized ? "cursor-grab active:cursor-grabbing" : "cursor-default",
+          !fullscreen ? "cursor-grab active:cursor-grabbing" : "cursor-default",
         )}
       >
         <div className="flex items-center gap-2 text-white/90">
@@ -1750,6 +1758,16 @@ export function OrchestratorPanel({ projectId }: Props) {
             <Plus className="h-3 w-3" />
             <span>{t("Новый")}</span>
           </button>
+          {isNarrow ? (
+            <button
+              type="button"
+              onClick={() => setIsChatsOpen(false)}
+              className="flex h-8 w-8 items-center justify-center rounded-md text-white/60 transition-colors hover:bg-white/[0.08] hover:text-white"
+              title={t("Скрыть панель диалогов")}
+            >
+              <X className="h-4 w-4" />
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -1895,25 +1913,28 @@ export function OrchestratorPanel({ projectId }: Props) {
     <div
       ref={panelRef}
       style={
-        isMaximized
-          ? {
-              left: "64px",
-              top: 0,
-              width: "calc(100vw - 64px)",
-              height: "100vh",
-            }
-          : {
-              left: `${rect.x}px`,
-              top: `${rect.y}px`,
-              width: `${rect.width}px`,
-              height: `${rect.height}px`,
-            }
+        isNarrow
+          ? { left: 0, top: 0, width: "100vw", height: "100dvh" }
+          : isMaximized
+            ? {
+                left: "64px",
+                top: 0,
+                width: "calc(100vw - 64px)",
+                height: "100vh",
+              }
+            : {
+                left: `${rect.x}px`,
+                top: `${rect.y}px`,
+                width: `${rect.width}px`,
+                height: `${rect.height}px`,
+              }
       }
       className={cn(
         "fixed z-50 transition-none",
-        isMaximized
-          ? "pointer-events-auto flex flex-row overflow-hidden bg-[#0c0c0e]/95 backdrop-blur-2xl border-l border-white/[0.14]"
+        fullscreen
+          ? "pointer-events-auto flex overflow-hidden bg-[#0c0c0e]/95 backdrop-blur-2xl"
           : "pointer-events-none",
+        isMaximized ? "flex-row border-l border-white/[0.14]" : isNarrow ? "flex-col" : "",
       )}
     >
       {isChatsOpen && renderChatsSidebar()}
@@ -1921,13 +1942,15 @@ export function OrchestratorPanel({ projectId }: Props) {
       <div
         className={cn(
           "flex flex-col overflow-hidden",
-          isMaximized
-            ? "flex-1 min-w-0 h-full"
-            : "pointer-events-auto relative w-full h-full bg-[#0c0c0e]/95 backdrop-blur-2xl border border-white/[0.14] shadow-2xl shadow-black/90 ring-1 ring-emerald-500/20 rounded-2xl",
+          isNarrow
+            ? "pointer-events-auto relative h-full w-full min-w-0 bg-[#0c0c0e]/98 backdrop-blur-2xl"
+            : isMaximized
+              ? "flex-1 min-w-0 h-full"
+              : "pointer-events-auto relative w-full h-full bg-[#0c0c0e]/95 backdrop-blur-2xl border border-white/[0.14] shadow-2xl shadow-black/90 ring-1 ring-emerald-500/20 rounded-2xl",
         )}
       >
         {/* Ручки изменения размера (resizing handles) по всем 4 сторонам и 4 углам */}
-        {!isMaximized && (
+        {!fullscreen && (
           <>
             <div
               onMouseDown={(e) => startResize("e", e)}
@@ -1976,10 +1999,10 @@ export function OrchestratorPanel({ projectId }: Props) {
 
         {/* Заголовок окна (drag handle для перемещения) */}
         <div
-          onMouseDown={onHeaderMouseDown}
+          onMouseDown={fullscreen ? undefined : onHeaderMouseDown}
           className={cn(
-            "flex h-11 shrink-0 items-center gap-2 border-b border-white/[0.08] px-3.5 bg-gradient-to-r from-emerald-950/40 via-black/50 to-black/50 select-none",
-            !isMaximized ? "cursor-grab active:cursor-grabbing" : "cursor-default",
+            "flex h-11 shrink-0 items-center gap-2 border-b border-white/[0.08] px-2 bg-gradient-to-r from-emerald-950/40 via-black/50 to-black/50 select-none sm:px-3.5",
+            !fullscreen ? "cursor-grab active:cursor-grabbing" : "cursor-default",
           )}
         >
           <div className="flex min-w-0 flex-1 items-center gap-2 px-0.5 text-[11px]">
@@ -1992,7 +2015,7 @@ export function OrchestratorPanel({ projectId }: Props) {
               }}
               onMouseDown={(e) => e.stopPropagation()}
               className={cn(
-                "flex h-7 w-7 items-center justify-center rounded-lg border transition-all cursor-pointer select-none shrink-0 relative",
+                "flex h-9 w-9 items-center justify-center rounded-lg border transition-all cursor-pointer select-none shrink-0 relative",
                 isChatsOpen
                   ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-300 shadow-sm shadow-emerald-950/50"
                   : "bg-white/[0.04] border-white/10 text-white/60 hover:bg-white/[0.08] hover:text-white",
@@ -2036,7 +2059,7 @@ export function OrchestratorPanel({ projectId }: Props) {
           data-testid="ai-agent-registrar"
           aria-pressed={registrarOpen}
           className={cn(
-            "h-7 w-7 shrink-0 p-0 hover:text-white hover:bg-white/[0.08]",
+            "h-9 w-9 shrink-0 p-0 hover:text-white hover:bg-white/[0.08]",
             registrarOpen ? "text-emerald-300 bg-emerald-500/15" : "text-white/50",
           )}
           onMouseDown={(e) => e.stopPropagation()}
@@ -2050,11 +2073,12 @@ export function OrchestratorPanel({ projectId }: Props) {
           <Settings className="h-3.5 w-3.5" />
         </Button>
 
+        {!isNarrow ? (
         <Button
           type="button"
           size="sm"
           variant="ghost"
-          className="h-7 w-7 shrink-0 p-0 text-white/50 hover:text-white hover:bg-white/[0.08]"
+          className="h-9 w-9 shrink-0 p-0 text-white/50 hover:text-white hover:bg-white/[0.08]"
           onClick={onToggleMaximized}
           title={
             isMaximized ? t("Восстановить плавающее окно") : t("Развернуть на весь экран")
@@ -2066,12 +2090,13 @@ export function OrchestratorPanel({ projectId }: Props) {
             <Maximize2 className="h-3.5 w-3.5" />
           )}
         </Button>
+        ) : null}
 
         <Button
           type="button"
           size="sm"
           variant="ghost"
-          className="h-7 w-7 shrink-0 p-0 text-white/50 hover:text-white hover:bg-white/[0.08]"
+          className="h-9 w-9 shrink-0 p-0 text-white/50 hover:text-white hover:bg-white/[0.08]"
           onClick={() => setOpen(false)}
           title={t("Скрыть окно (открыть можно из левой панели)")}
         >
@@ -2679,7 +2704,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                       size="sm"
                       variant="default"
                       onClick={() => cancelBusy()}
-                      className="h-7 w-7 p-0 rounded-lg bg-red-600 hover:bg-red-500 text-white shadow-md shadow-red-950/50 transition-all shrink-0 flex items-center justify-center cursor-pointer"
+                      className="h-9 w-9 p-0 rounded-lg bg-red-600 hover:bg-red-500 text-white shadow-md shadow-red-950/50 transition-all shrink-0 flex items-center justify-center cursor-pointer"
                       title={t("Остановить генерацию")}
                     >
                       <Square className="h-3 w-3 fill-current" />
@@ -2694,7 +2719,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                         (!chatInput.trim() && attachments.length === 0)
                       }
                       onClick={() => void sendChat()}
-                      className="h-7 w-7 p-0 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-md shadow-emerald-950/40 transition-all shrink-0 flex items-center justify-center disabled:opacity-40 cursor-pointer"
+                      className="h-9 w-9 p-0 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-md shadow-emerald-950/40 transition-all shrink-0 flex items-center justify-center disabled:opacity-40 cursor-pointer"
                       title={t("Отправить (Enter)")}
                     >
                       <ArrowUp className="h-3.5 w-3.5 stroke-[2.5]" />

@@ -50,9 +50,9 @@ EXPECTED_METHODS: list[dict[str, Any]] = [
         "label": "USDT (TRON)",
         "amount": "10.0",
         "address": "TXyz1234567890",
-        "uri": "tron:TXyz1234567890?amount=10",
+        "uri": "",
         "required_confirmations": 1,
-        "sender_address_required": False,
+        "sender_address_required": True,
     }
 ]
 

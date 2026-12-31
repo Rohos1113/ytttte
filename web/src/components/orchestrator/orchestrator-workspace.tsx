@@ -166,9 +166,9 @@ export function OrchestratorWorkspace() {
   };
 
   return (
-    <div className="flex h-[calc(100vh-48px)] min-h-0 flex-col bg-background" data-orch-page="">
-      <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-white/[0.06] px-4">
-        <div className="flex min-w-0 items-center gap-2">
+    <div className="flex h-[calc(100vh-48px)] min-h-0 flex-col bg-background max-md:h-full max-md:overflow-hidden" data-orch-page="">
+      <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-white/[0.06] px-4 max-md:h-auto max-md:min-h-12 max-md:flex-wrap max-md:gap-y-1.5 max-md:px-3 max-md:py-2">
+        <div className="flex min-w-0 items-center gap-2 max-md:flex-wrap">
           <Bot className="h-4 w-4 shrink-0 text-primary" />
           <span className="text-sm font-semibold tracking-tight text-white">{t("Оркестратор")}</span>
           <Badge variant="muted" className="normal-case tracking-normal">
@@ -184,7 +184,7 @@ export function OrchestratorWorkspace() {
             </span>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2 max-md:flex-wrap">
           <Button
             type="button"
             variant="outline"
@@ -342,8 +342,8 @@ export function OrchestratorWorkspace() {
           onSubmit={() => chat.submitToken(tokenDraft || chat.token)}
         />
       ) : (
-        <div className="flex min-h-0 flex-1">
-          <section className="flex min-w-0 flex-1 flex-col border-r border-white/[0.06]">
+        <div className="flex min-h-0 flex-1 max-md:flex-col">
+          <section className="flex min-w-0 flex-1 flex-col border-r border-white/[0.06] max-md:border-r-0">
             <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3" data-testid="orch-transcript">
               {chat.state.messages.length === 0 ? (
                 <p className="text-xs leading-relaxed text-white/35">
@@ -493,7 +493,7 @@ export function OrchestratorWorkspace() {
             </div>
           </section>
 
-          <aside className="flex w-[340px] shrink-0 flex-col bg-black/30" data-testid="orch-task-panel">
+          <aside className="flex w-[340px] shrink-0 flex-col bg-black/30 max-md:max-h-[42dvh] max-md:w-full max-md:border-t max-md:border-white/[0.06]" data-testid="orch-task-panel">
             <div className="border-b border-white/[0.06] px-4 py-3">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-white/40">{t("Агенты")}</div>
               <div

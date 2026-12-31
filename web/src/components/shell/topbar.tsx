@@ -8,6 +8,7 @@ import { StudioVersionBadge } from "@/components/shell/studio-version-badge";
 import { TextLlmPicker } from "@/components/shell/text-llm-picker";
 import { BugReportButton } from "@/components/shell/bug-report-button";
 import { useT } from "@/i18n/provider";
+import { LangSwitch } from "@/i18n/lang-switch";
 import { StoragePanel } from "@/components/panels/left-top/storage-panel";
 import { PaymentsPanel } from "@/components/panels/left-bottom/payments-panel";
 import { PayoutsPanel } from "@/components/panels/left-bottom/payouts-panel";
@@ -112,6 +113,7 @@ export function Topbar({ children }: { children?: React.ReactNode }) {
         <div className="min-h-2" style={{ flexGrow: 1.55 }} />
         <RailBtn icon={<CreditCard className="h-[18px] w-[18px]" />} label={t("Оплата")} active={railPanel === "payments"} onClick={() => togglePanel("payments")} />
         <RailBtn icon={<Wallet className="h-[18px] w-[18px]" />} label={t("Выплаты")} active={railPanel === "payouts"} onClick={() => togglePanel("payouts")} />
+        <LangSwitch size="sm" className="my-0.5" />
         {railPanel === "storage" ? <StoragePanel onClose={() => setRailPanel(null)} /> : null}
         {railPanel === "payments" ? <PaymentsPanel onClose={() => setRailPanel(null)} /> : null}
         {railPanel === "payouts" ? <PayoutsPanel onClose={() => setRailPanel(null)} /> : null}

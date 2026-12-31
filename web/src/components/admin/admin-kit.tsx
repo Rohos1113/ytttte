@@ -427,6 +427,7 @@ export function Drawer({
     <div className="fixed inset-0 z-[80] flex justify-end" style={FONT}>
       <button type="button" aria-label={t("Закрыть")} className="absolute inset-0 bg-black/55 backdrop-blur-[2px]" onClick={onClose} />
       <aside
+        data-admin-drawer
         className={`relative flex h-full ${width === "100vw" || width === "100%" ? "w-screen" : "max-w-full"} flex-col overflow-hidden border-l border-white/10 bg-[#141518] shadow-2xl transition-[width] duration-200`}
         style={{ width, animation: "vpDrawerIn .22s ease both" }}
       >
@@ -437,7 +438,7 @@ export function Drawer({
             {subtitle ? <div className="mt-0.5 truncate text-[13px] text-zinc-500">{subtitle}</div> : null}
           </div>
           {extraHeader}
-          <button type="button" onClick={onClose} aria-label={t("Закрыть")} className="flex h-8 w-8 items-center justify-center rounded-[8px] text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-white">
+          <button type="button" onClick={onClose} aria-label={t("Закрыть")} className="flex h-9 w-9 items-center justify-center rounded-[8px] text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-white">
             <X className="h-4 w-4" />
           </button>
         </div>

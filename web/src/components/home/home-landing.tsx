@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { PLANS, PLAN_GROUPS, limitRows, type Plan } from "@/lib/pricing";
 import { FactoryCard, FactoryStyles, IndustrialDivider } from "@/components/home/factory-cards";
 import { useFormat, useT } from "@/i18n/provider";
+import { LangSwitch } from "@/i18n/lang-switch";
 
 
 const N = (t: string) => `/prompt-bg/node/${t}.webp`;
@@ -246,6 +247,7 @@ function HomeHeader({ active }: { active: string }) {
         </a>
         <nav className="hidden items-center gap-1 lg:flex">{NAV.map((n) => link(n))}</nav>
         <div className="ml-auto hidden items-center gap-3 lg:flex">
+          <LangSwitch size="sm" />
           <a href="/login" className="rounded-xl px-4 py-2.5 text-base text-white/70 transition hover:bg-white/[0.05] hover:text-white">{t("Войти")}</a>
           <a href="/register" className="rounded-xl bg-[#2bb8a0]/20 px-5 py-2.5 text-base text-[#bff3e8] ring-1 ring-[#2bb8a0]/35 transition hover:bg-[#2bb8a0]/30">{t("Регистрация")}</a>
         </div>
@@ -259,6 +261,10 @@ function HomeHeader({ active }: { active: string }) {
         <div className="overflow-hidden">
           <nav className="flex flex-col gap-1 border-t border-white/[0.06] px-6 py-4">
             {NAV.map((n) => link(n, true))}
+            <div className="mt-3 flex items-center justify-between gap-4 rounded-xl bg-white/[0.04] px-4 py-2.5 ring-1 ring-white/10">
+              <span className="text-base text-white/60">{t("Язык")}</span>
+              <LangSwitch />
+            </div>
             <div className="mt-3 grid grid-cols-2 gap-3">
               <a href="/login" className="rounded-xl bg-white/[0.04] py-3 text-center text-lg text-white/75 ring-1 ring-white/10">{t("Войти")}</a>
               <a href="/register" className="rounded-xl bg-[#2bb8a0]/20 py-3 text-center text-lg text-[#bff3e8] ring-1 ring-[#2bb8a0]/35">{t("Регистрация")}</a>
@@ -303,7 +309,7 @@ export function HomeLanding({ fontClass = "" }: { fontClass?: string }) {
       <section id="top" className="mx-auto grid max-w-7xl items-center gap-14 px-6 pb-12 pt-12 lg:grid-cols-[1.1fr_1fr]">
         <Reveal>
           <div className="mb-6 inline-flex rounded-full bg-[#2bb8a0]/10 px-4 py-2 text-sm text-[#7fe3cf] ring-1 ring-[#2bb8a0]/25">{t("Контент-завод для видео")}</div>
-          <h1 className="text-5xl font-bold leading-[1.05] md:text-7xl">{t("Любые мультфильмы, сериалы и ролики —")} <span className="text-[#5fd6bf]">{t("потоком")}</span></h1>
+          <h1 className="text-4xl font-bold leading-[1.05] sm:text-5xl md:text-7xl">{t("Любые мультфильмы, сериалы и ролики —")} <span className="text-[#5fd6bf]">{t("потоком")}</span></h1>
           <p className="mt-7 max-w-xl text-xl leading-relaxed text-white/60">{t("VIA превращает тему в готовое видео: план, сценарий, озвучка, персонажи, кадры, анимация, музыка, звуки, сборка и публикация — в одном пайплайне на нодовом холсте.")}</p>
           <div className="mt-10 flex flex-wrap gap-4"><StartProjectBtn /><Btn href="#pipeline">{t("Как это работает")}</Btn></div>
         </Reveal>

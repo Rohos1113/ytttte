@@ -172,9 +172,9 @@ export function AdminPanel() {
   /* ── панель ── */
 
   return (
-    <div className="min-h-screen bg-[#141518] text-zinc-200" style={FONT}>
+    <div data-admin-page className="min-h-screen bg-[#141518] text-zinc-200" style={FONT}>
       <style>{`@keyframes vpFadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}`}</style>
-      <div className="mx-auto flex max-w-[1500px] flex-col gap-4 px-5 py-4">
+      <div className="mx-auto flex max-w-[1500px] flex-col gap-4 px-3 py-3 pb-[max(1rem,env(safe-area-inset-bottom,0px))] sm:px-5 sm:py-4">
         <header className="flex flex-wrap items-center gap-3">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src="/via-logo.png" alt="VIA" className="h-7 opacity-90" />

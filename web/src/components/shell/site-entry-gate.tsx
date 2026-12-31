@@ -37,6 +37,22 @@ export function SiteEntryGate({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  if (!ready) return null;
+  // Пока проверяем вход, показываем лёгкую заглушку на весь экран, а не пустоту:
+  // на телефоне пустой экран выглядит как «сайт не загрузился».
+  if (!ready) {
+    return (
+      <div
+        className="flex h-dvh w-full flex-col items-center justify-center gap-4 bg-[#0e0e10] px-6"
+        role="status"
+        aria-label="VIA Studio"
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src="/via-logo.png" alt="VIA" className="h-8 w-auto opacity-90" />
+        <div className="h-1 w-32 overflow-hidden rounded-full bg-white/10">
+          <div className="h-full w-1/2 animate-pulse rounded-full bg-[#2dd4bf]" />
+        </div>
+      </div>
+    );
+  }
   return <>{children}</>;
 }

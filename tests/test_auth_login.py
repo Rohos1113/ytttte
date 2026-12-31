@@ -253,6 +253,26 @@ async def test_new_password_actually_works_for_login(env) -> None:
     assert stale.status_code == 401
 
 
+async def test_password_change_sends_no_email(env, monkeypatch) -> None:
+    """Смена пароля не шлёт писем: обрабатывать результат отправки нечего."""
+    from app.services import email_service
+
+    calls: list[tuple[str, str, str]] = []
+
+    async def fake_send(email_addr: str, code: str, purpose: str = "register") -> bool:
+        calls.append((email_addr, code, purpose))
+        return True
+
+    monkeypatch.setattr(email_service, "send_verification_code", fake_send)
+    res = await env["client"].post(
+        "/api/auth/password",
+        json={"current_password": ah.PASSWORD, "new_password": NEW_PASSWORD},
+        headers=env["member"].auth,
+    )
+    assert res.status_code == 200
+    assert calls == []
+
+
 async def test_password_change_needs_a_token(env) -> None:
     res = await env["client"].post(
         "/api/auth/password",

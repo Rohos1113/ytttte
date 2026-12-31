@@ -49,14 +49,16 @@ WEBHOOK_SECRET = "whsec-5b1e7a9c4d2f"  # gitleaks:allow — фикстура т�
 STUDIO_BASE = "https://studio.example.test"
 STORE_ID = "store-test"
 
-#: Один метод оплаты в том виде, в каком его отдаёт Bitcart: токен с суффиксом
-#: сети, адрес и uri для QR. Используется всеми ответами мока.
+#: Один метод оплаты в том виде, в каком его отдаёт Bitcart: в `currency`
+#: код сети (`trx`), токен — в `symbol`, флаг отправителя — в `wallet`, а
+#: TRON-URI содержит только адрес. Используется всеми ответами мока.
 PAYMENT: dict[str, Any] = {
-    "currency": "usdt_trx",
+    "currency": "trx",
+    "symbol": "USDT",
     "amount": "10.0",
     "payment_address": "TXyz1234567890",
-    "payment_url": "tron:TXyz1234567890?amount=10",
-    "wallet": {"network": "tron"},
+    "payment_url": "tron:TXyz1234567890",
+    "wallet": {"network": "tron:728126428", "sender_address_required": True},
     "required_confirmations": 1,
 }
 
@@ -251,9 +253,9 @@ async def test_created_invoice_carries_methods_for_the_modal(
             "label": "USDT (TRON)",
             "amount": "10.0",
             "address": "TXyz1234567890",
-            "uri": "tron:TXyz1234567890?amount=10",
+            "uri": "",
             "required_confirmations": 1,
-            "sender_address_required": False,
+            "sender_address_required": True,
         }
     ]
     # Подсказка «что выбрал клиент» лежит и в полях строки — историю видно
@@ -261,6 +263,69 @@ async def test_created_invoice_carries_methods_for_the_modal(
     assert (invoice.asset, invoice.network) == ("usdt", "tron")
     assert invoice.address == "TXyz1234567890"
     assert invoice.expected_amount == "10.0"
+
+
+def test_normalize_methods_prefers_symbol_and_keeps_only_safe_uris() -> None:
+    """Реальный ответ Bitcart: токен в `symbol`, флаг — в `wallet`.
+
+    TRON-токен не получает URI (`tron:<адрес>` без контракта — это перевод
+    TRX), BSC-токен сохраняет EIP-681, а нативный TRX и старый формат
+    `usdt_trx` продолжают разбираться.
+    """
+    methods = cp.normalize_methods(
+        {
+            "payments": [
+                {
+                    "currency": "bnb",
+                    "symbol": "USDT",
+                    "amount": "5.0",
+                    "payment_address": "0xCE227d0f276df6A0fD4a3D912c780ea2811FA438",
+                    "payment_url": (
+                        "ethereum:0x55d398326f99059fF775485246999027B3197955@56/transfer"
+                        "?address=0xCE227d0f276df6A0fD4a3D912c780ea2811FA438&uint256=5000000000000000000"
+                    ),
+                    "wallet": {"network": "eip155:56", "sender_address_required": True},
+                },
+                {
+                    "currency": "trx",
+                    "symbol": "USDT",
+                    "amount": "5.0",
+                    "payment_address": "TJUaovUh4pfdMyc5X5Nd594m3A3Uvz2Qa2",
+                    "payment_url": "tron:TJUaovUh4pfdMyc5X5Nd594m3A3Uvz2Qa2",
+                    "wallet": {"network": "tron:728126428", "sender_address_required": True},
+                },
+                {
+                    "currency": "trx",
+                    "amount": "2.0",
+                    "payment_address": "TXyz1234567890",
+                    "payment_url": "tron:TXyz1234567890",
+                    "wallet": {"network": "tron:728126428", "sender_address_required": False},
+                },
+                {
+                    "currency": "usdt_trx",
+                    "amount": "3.0",
+                    "payment_address": "TXyz1234567890",
+                    "payment_url": "tron:TXyz1234567890?amount=3",
+                    "wallet": {"network": "tron"},
+                },
+            ]
+        }
+    )
+
+    assert [(m["asset"], m["network"], m["label"]) for m in methods] == [
+        ("usdt", "bsc", "USDT (BEP-20)"),
+        ("usdt", "tron", "USDT (TRON)"),
+        ("trx", "tron", "TRX (TRON)"),
+        ("usdt", "tron", "USDT (TRON)"),
+    ]
+    assert methods[0]["uri"].startswith("ethereum:0x55d398")
+    assert methods[0]["sender_address_required"] is True
+    assert methods[1]["uri"] == ""
+    assert methods[1]["sender_address_required"] is True
+    assert methods[2]["uri"] == "tron:TXyz1234567890"
+    assert methods[2]["sender_address_required"] is False
+    assert methods[3]["uri"] == ""
+    assert methods[3]["sender_address_required"] is False
 
 
 async def test_no_public_base_means_no_notification_url(
@@ -897,11 +962,12 @@ async def test_raw_never_keeps_the_webhook_secret(
     assert TOKEN not in dumped
 
 
-async def test_bitcart_client_sends_token_without_bearer(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_bitcart_client_sends_bearer_token(monkeypatch: pytest.MonkeyPatch) -> None:
     """Заголовок, адрес и таймаут клиента — контракт §6.
 
-    `Authorization: <token>` без `Bearer`; таймаут задан целиком (зависший
-    коннект к чужому инстансу — тоже отказ); токена нет в `repr`.
+    `Authorization: Bearer <token>`: сырой токен Bitcart отклоняет как
+    анонимный запрос. Таймаут задан целиком (зависший коннект к чужому
+    инстансу — тоже отказ); токена нет в `repr`.
     """
     real_client = httpx.AsyncClient
     seen: dict[str, Any] = {}
@@ -923,7 +989,7 @@ async def test_bitcart_client_sends_token_without_bearer(monkeypatch: pytest.Mon
 
     assert seen["method"] == "POST"
     assert seen["url"] == "https://pay.example.test/api/invoices"
-    assert seen["headers"]["authorization"] == TOKEN
+    assert seen["headers"]["authorization"] == f"Bearer {TOKEN}"
     assert seen["body"] == {"price": "10.00"}
     timeout = seen["kwargs"]["timeout"]
     assert isinstance(timeout, httpx.Timeout)

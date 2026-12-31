@@ -86,6 +86,8 @@ const en: Record<string, string> = {
   "Ссылка для кошелька — если платишь вручную": "Wallet link — for manual payment",
   "Скопировать ссылку": "Copy link",
   "Наведи камеру кошелька.": "Point your wallet camera at the code.",
+  "QR содержит только адрес. В кошельке выбери USDT (TRC-20), а не TRX.":
+    "The QR code contains only the address. In your wallet, choose USDT (TRC-20), not TRX.",
   "Не вышло скопировать автоматически — выдели текст и скопируй вручную.":
     "Automatic copy failed — select the text and copy it manually.",
   "Оплатить до {time} (МСК)": "Pay before {time} (MSK)",

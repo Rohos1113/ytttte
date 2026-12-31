@@ -41,10 +41,10 @@ const SheetContent = React.forwardRef<
 >(({ side = "right", className, children, hideClose, ...props }, ref) => {
   const t = useT();
   const sideClass = {
-    right: "right-0 top-0 h-full w-[90vw] max-w-3xl border-l",
-    left: "left-0 top-0 h-full w-[90vw] max-w-3xl border-r",
+    right: "right-0 top-0 h-full w-[90vw] max-w-3xl border-l max-md:w-screen max-md:max-w-none",
+    left: "left-0 top-0 h-full w-[90vw] max-w-3xl border-r max-md:w-screen max-md:max-w-none",
     top: "top-0 left-0 right-0 h-1/2 border-b",
-    bottom: "bottom-0 left-0 right-0 h-[55vh] max-h-[640px] border-t",
+    bottom: "bottom-0 left-0 right-0 h-[55vh] max-h-[640px] border-t max-md:h-[85dvh] max-md:max-h-[85dvh]",
   }[side];
   return (
     <SheetPortal>
@@ -52,7 +52,7 @@ const SheetContent = React.forwardRef<
       <DialogPrimitive.Content
         ref={ref}
         className={cn(
-          "fixed z-[120] flex flex-col border-white/10 bg-card/95 shadow-[0_24px_80px_rgba(0,0,0,0.6)] backdrop-blur-xl transition ease-in-out",
+          "fixed z-[120] flex flex-col border-white/10 bg-card/95 shadow-[0_24px_80px_rgba(0,0,0,0.6)] backdrop-blur-xl transition ease-in-out max-md:pb-[env(safe-area-inset-bottom,0px)]",
           "data-[state=closed]:duration-200 data-[state=open]:duration-300",
           side === "right" && "data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right",
           side === "bottom" && "data-[state=closed]:slide-out-to-bottom data-[state=open]:slide-in-from-bottom",
@@ -65,7 +65,7 @@ const SheetContent = React.forwardRef<
       >
         {children}
         {!hideClose && (
-          <DialogPrimitive.Close className="absolute right-4 top-4 z-[200] flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus:outline-none focus:ring-2 focus:ring-ring">
+          <DialogPrimitive.Close className="absolute right-3 top-3 z-[200] flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus:outline-none focus:ring-2 focus:ring-ring sm:right-4 sm:top-4">
             <X className="h-4 w-4" />
             <span className="sr-only">{t("Закрыть")}</span>
           </DialogPrimitive.Close>

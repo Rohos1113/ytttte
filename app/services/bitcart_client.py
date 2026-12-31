@@ -1,8 +1,8 @@
 """Клиент Bitcart: два запроса, никакой автоматики сверх них.
 
 Шлюз у нас свой (`docs/CRYPTO-TOPUP-BITCART.md` §2), API — обычный REST под
-`{base}/api`, авторизация одним заголовком `Authorization: <token>` без
-`Bearer`. Задача клиента — довезти запрос и вернуть словарь; что делать с
+`{base}/api`, авторизация заголовком `Authorization: Bearer <token>` (сырой
+токен Bitcart отклоняет как анонимный запрос). Задача клиента — довезти запрос и вернуть словарь; что делать с
 ответом (какой статус, начислять ли), решает `crypto_payments`, а не он.
 
 **Почему ретраев на создание нет.** `POST /api/invoices` не идемпотентен:
@@ -70,7 +70,7 @@ class BitcartClient:
     ) -> dict:
         if not self._base:
             raise BitcartError("адрес Bitcart не задан")
-        headers = {"Authorization": self._token, "Accept": "application/json"}
+        headers = {"Authorization": f"Bearer {self._token}", "Accept": "application/json"}
         response = await self._send(method, f"{self._base}{path}", headers, payload, retry_transport)
         if response.status_code >= 400:
             snippet = " ".join(response.text[:_ERROR_BODY_CHARS].split())

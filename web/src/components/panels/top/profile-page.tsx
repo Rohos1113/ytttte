@@ -271,8 +271,8 @@ function Projects({ d, onlyPublished }: { d: D; onlyPublished?: boolean }) {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("Поиск по названию…")} className="h-10 min-w-[240px] flex-1 rounded-[10px] border border-white/[0.08] bg-black/30 px-3.5 text-[14px] text-white outline-none transition-colors placeholder:text-zinc-600 focus:border-[#2dd4bf]/60" />
-        <div className="w-[220px]"><Seg value={sort} onChange={setSort} options={[{ v: "new", t: t("Новые") }, { v: "az", t: t("А–Я") }]} /></div>
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("Поиск по названию…")} className="h-10 min-w-0 flex-1 basis-full rounded-[10px] border border-white/[0.08] bg-black/30 px-3.5 text-[14px] text-white outline-none transition-colors placeholder:text-zinc-600 focus:border-[#2dd4bf]/60 sm:basis-[240px]" />
+        <div className="w-[180px] sm:w-[220px]"><Seg value={sort} onChange={setSort} options={[{ v: "new", t: t("Новые") }, { v: "az", t: t("А–Я") }]} /></div>
         <span className="text-[13px] text-zinc-500">{fmt.number(list.length)} {t("шт.")}</span>
       </div>
       {d.projects.isError ? <ErrorBox err={d.projects.error} retry={() => d.projects.refetch()} /> : null}
@@ -617,9 +617,9 @@ function Header({ d }: { d: D }) {
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src="/prompt-bg/node/assemble.webp" alt="" className="absolute inset-0 h-full w-full object-cover opacity-70" />
       <div className="absolute inset-0 bg-gradient-to-t from-[#141518] via-[#141518]/70 to-transparent" />
-      <div className="relative flex flex-wrap items-end gap-5 px-6 pb-5 pt-24">
+      <div className="relative flex flex-wrap items-end gap-4 px-4 pb-4 pt-16 sm:gap-5 sm:px-6 sm:pb-5 sm:pt-24">
         <div className="group relative">
-          <div className="h-[104px] w-[104px] overflow-hidden rounded-full border-4 border-[#141518] text-[40px] font-medium text-black shadow-xl" style={{ background: A }}>
+          <div className="h-20 w-20 overflow-hidden rounded-full border-4 border-[#141518] text-[32px] font-medium text-black shadow-xl sm:h-[104px] sm:w-[104px] sm:text-[40px]" style={{ background: A }}>
             {p?.avatar_url ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img src={p.avatar_url} alt="" className="h-full w-full object-cover" />
@@ -633,8 +633,8 @@ function Header({ d }: { d: D }) {
         <div className="min-w-0 flex-1 pb-1">
           {editing ? (
             <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); save.mutate({ name, handle }); }}>
-              <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={t("Имя")} className="h-11 w-[240px] rounded-[10px] border border-white/10 bg-black/50 px-3 text-[20px] text-white outline-none focus:border-[#2dd4bf]/60" />
-              <div className="flex h-11 items-center rounded-[10px] border border-white/10 bg-black/50 px-3 text-[15px] text-zinc-400 focus-within:border-[#2dd4bf]/60">@<input value={handle} onChange={(e) => setHandle(e.target.value)} className="w-[150px] bg-transparent text-white outline-none" /></div>
+              <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={t("Имя")} className="h-11 w-full min-w-0 rounded-[10px] border border-white/10 bg-black/50 px-3 text-[20px] text-white outline-none focus:border-[#2dd4bf]/60 sm:w-[240px]" />
+              <div className="flex h-11 w-full min-w-0 items-center rounded-[10px] border border-white/10 bg-black/50 px-3 text-[15px] text-zinc-400 focus-within:border-[#2dd4bf]/60 sm:w-auto">@<input value={handle} onChange={(e) => setHandle(e.target.value)} className="min-w-0 flex-1 bg-transparent text-white outline-none sm:w-[150px] sm:flex-none" /></div>
               <Btn type="submit" accent disabled={save.isPending || !name.trim()}><Check className="h-4 w-4" />{t("Сохранить")}</Btn>
               <Btn onClick={() => setEditing(false)}>{t("Отмена")}</Btn>
             </form>
@@ -688,9 +688,9 @@ export function ProfilePage() {
   return (
     <div data-profile-page className="min-h-screen bg-[#141518] text-zinc-200" style={FONT}>
       <style>{`@keyframes vpFadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}`}</style>
-      <div className="mx-auto flex max-w-[1400px] flex-col gap-4 px-5 py-4">
+      <div className="mx-auto flex max-w-[1400px] flex-col gap-4 px-3 py-3 sm:px-5 sm:py-4">
         <div className="flex items-center gap-3">
-          <a href="/" className="inline-flex items-center gap-2 rounded-[10px] bg-white/[0.05] px-3.5 py-2 text-[14px] text-zinc-200 transition-colors hover:bg-white/[0.09]"><ArrowLeft className="h-4 w-4" />{t("В студию")}</a>
+          <a href="/" className="inline-flex h-10 items-center gap-2 rounded-[10px] bg-white/[0.05] px-3 text-[14px] text-zinc-200 transition-colors hover:bg-white/[0.09] sm:px-3.5"><ArrowLeft className="h-4 w-4" />{t("В студию")}</a>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src="/via-logo.png" alt="VIA" className="h-6 opacity-80" />
           <div className="flex-1" />

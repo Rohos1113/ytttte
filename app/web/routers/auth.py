@@ -307,6 +307,22 @@ async def change_password(
     return {"ok": True, "token": token, "revoked_others": True}
 
 
+#: В режиме учётных записей почта обязана быть настроена: иначе «код отправлен» —
+#: ложь, и пользователь ждёт письмо, которого не будет.
+EMAIL_NOT_CONFIGURED_DETAIL = (
+    "Отправка писем не настроена: не задан RESEND_API_KEY или SMTP_HOST/SMTP_USER"
+)
+
+#: Транспорт настроен, но письмо не ушло.
+EMAIL_SEND_FAILED_DETAIL = "Не удалось отправить письмо с кодом. Попробуйте позже."
+
+
+def _require_email_transport() -> None:
+    """Отказать явно, если реальный транспорт писем не настроен."""
+    if not settings.email_configured:
+        raise HTTPException(status_code=503, detail=EMAIL_NOT_CONFIGURED_DETAIL)
+
+
 @router.post("/register/send-code")
 async def register_send_code(
     body: RegisterSendCodeBody,
@@ -331,16 +347,21 @@ async def register_send_code(
     except passwords.WeakPasswordError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    _require_email_transport()
+
     try:
         code = await verification_codes.issue_code(session, email, purpose="register")
     except verification_codes.RateLimitError as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
 
     sent = await email_service.send_verification_code(email, code, purpose="register")
-    await session.commit()
+    if not sent:
+        # Письмо не ушло: код не считается выданным. Откат снимает и запись,
+        # и рейт-лимит, чтобы пользователь мог повторить попытку сразу.
+        await session.rollback()
+        raise HTTPException(status_code=502, detail=EMAIL_SEND_FAILED_DETAIL)
 
-    if not sent and settings.smtp_configured:
-        raise HTTPException(status_code=502, detail="Не удалось отправить письмо с кодом. Попробуйте позже.")
+    await session.commit()
 
     return {
         "ok": True,
@@ -415,14 +436,24 @@ async def reset_password_send_code(
     if not email or "@" not in email:
         raise HTTPException(status_code=400, detail="Некорректный адрес электронной почты")
 
+    # Проверяем транспорт до поиска учётки: без почты ответ «код отправлен»
+    # был бы ложью для любого адреса, а не только для существующего.
+    _require_email_transport()
+
     user = await studio_users.find_by_email(session, email)
     if user is not None and user.is_active:
         try:
             code = await verification_codes.issue_code(session, email, purpose="reset_password")
-            await email_service.send_verification_code(email, code, purpose="reset_password")
-            await session.commit()
         except verification_codes.RateLimitError as exc:
             raise HTTPException(status_code=429, detail=str(exc)) from exc
+
+        sent = await email_service.send_verification_code(email, code, purpose="reset_password")
+        if not sent:
+            # Не доставлено — не считаем код выданным и не даём ложный успех.
+            await session.rollback()
+            raise HTTPException(status_code=502, detail=EMAIL_SEND_FAILED_DETAIL)
+
+        await session.commit()
 
     return {
         "ok": True,
@@ -486,5 +517,8 @@ async def auth_status() -> dict:
         "auth_required": settings.accounts_enabled,
         "accounts": settings.accounts_enabled,
         "sso": settings.accounts_enabled,
+        # Общий признак «письма можно отправлять»: Resend или SMTP.
+        "email_configured": settings.email_configured,
+        # Оставлено для совместимости: старые клиенты спрашивали только SMTP.
         "smtp_configured": settings.smtp_configured,
     }

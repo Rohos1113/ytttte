@@ -920,7 +920,7 @@ export function NodeStudio({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm"
+      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/65 p-0 backdrop-blur-sm sm:p-4"
       onMouseDown={(e) => {
         backdropMouseDownRef.current = e.target;
       }}
@@ -933,6 +933,8 @@ export function NodeStudio({
       <aside
         className={cn(
           "vp-menu nowheel nopan relative isolate flex max-h-[calc(100vh-2rem)] cursor-auto flex-col overflow-hidden rounded-[14px] border border-white/[0.12] bg-[#0c0c0e] text-left text-white shadow-2xl backdrop-blur-xl",
+          // Телефон: окно ноды во весь экран, как отдельная страница.
+          "max-md:h-dvh max-md:max-h-dvh max-md:w-screen max-md:max-w-none max-md:rounded-none max-md:border-0",
           nodeType === "topic"
             ? "h-auto w-[min(680px,96vw)]"
             : cn(
@@ -977,7 +979,7 @@ export function NodeStudio({
               title={t("Закрыть")}
               data-vp-menu-close
               onClick={() => requestClose()}
-              className="nodrag absolute right-2 top-1/2 z-[1] flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md bg-black/45 text-white/85 backdrop-blur-sm hover:bg-black/70 hover:text-white"
+              className="nodrag absolute right-2 top-1/2 z-[1] flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md bg-black/45 text-white/85 backdrop-blur-sm hover:bg-black/70 hover:text-white"
             >
               <XIcon className="h-4 w-4" />
             </button>
@@ -1004,7 +1006,7 @@ export function NodeStudio({
         </div>
         )}
         {nodeType === "topic" ? (
-          <div className="nodrag flex flex-col gap-4 p-5 sm:p-6 overflow-y-auto max-h-[calc(100vh-5rem)]">
+          <div className="nodrag flex max-h-[calc(100vh-5rem)] flex-col gap-4 overflow-y-auto p-4 sm:p-6 max-md:max-h-[calc(100dvh-3.5rem)]">
             {nodeDisabled ? (
               <div className="flex flex-col gap-2 rounded-[10px] border border-amber-400/30 px-4 py-3">
                 <p className="text-[13px] text-amber-300">{t("Нода отключена в графе — шаг не запустится.")}</p>

@@ -600,3 +600,256 @@ input[type="text"]:focus-visible {
   color: hsl(var(--destructive));
 }
 
+/* ==========================================================================
+   Адаптив: телефоны 360–430px и планшеты
+   Слой общий, поверх Tailwind-классов; десктоп не меняется.
+   ========================================================================== */
+
+/* 1. Страница не шире вьюпорта. `clip` (где поддержан) не ломает position: sticky. */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+html,
+body {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+@supports (overflow: clip) {
+  html,
+  body {
+    overflow-x: clip;
+  }
+}
+
+/* 2. Длинные строки (id, URL, base64, промты) переносятся, а не растягивают layout. */
+body {
+  overflow-wrap: break-word;
+}
+
+/* 3. Модалки и окна: на телефоне — во весь экран, с учётом safe-area.
+      Оверлеи с role="dialog" и фиксированным inset-0 растягиваем на весь экран. */
+@media (max-width: 767.98px) {
+  body {
+    overflow-wrap: anywhere;
+  }
+
+  /* 3.1. Radix-окна, свёрстанные не через ui/dialog (crypto-модалка, промты кадров,
+          админские окна): убираем внешние отступы, чтобы контент получил всю ширину. */
+  [role="dialog"].fixed.inset-0 {
+    padding: 0 !important;
+    align-items: stretch !important;
+  }
+  [role="dialog"].fixed.inset-0 > * {
+    max-width: 100vw !important;
+    max-height: 100dvh !important;
+  }
+  /* 3.2. Текст внутри любых диалогов переносится по словам и не создаёт горизонтальный скролл. */
+  [role="dialog"] {
+    overflow-wrap: anywhere;
+  }
+  [role="dialog"] :where(p, li, dd, dt, td, th, span, div) {
+    min-width: 0;
+  }
+  /* 3.3. Кнопки в модалках/панелях — не меньше 36px по высоте (палец, а не курсор). */
+  [role="dialog"] button,
+  [data-rail-panel] button,
+  [data-user-panel] button {
+    min-height: 36px;
+  }
+  [data-rail-panel] button,
+  [data-user-panel] button {
+    min-width: 36px;
+  }
+  /* Кнопки в поповере настроек и переключателе языка — тоже под палец. */
+  .app-shell nav .absolute.left-full button,
+  .app-shell nav [data-lang-switch] button {
+    min-height: 36px;
+    min-width: 32px;
+  }
+  [role="dialog"] input,
+  [role="dialog"] select,
+  [role="dialog"] textarea,
+  [data-rail-panel] input,
+  [data-rail-panel] select,
+  [data-user-panel] input {
+    min-height: 40px;
+  }
+  /* 3.35. iOS не зумит страницу при фокусе в поле: на телефоне поля не мельче 16px. */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+  /* 3.4. Таблицы внутри диалогов и панелей скроллятся по горизонтали, а не ломают окно. */
+  [role="dialog"] table,
+  [data-rail-panel] table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* 4. Оболочка студии: левая рельса превращается в нижнюю навигацию. */
+  .app-shell {
+    height: 100dvh;
+    max-width: 100vw;
+    padding-bottom: calc(58px + env(safe-area-inset-bottom, 0px));
+  }
+  .app-shell nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    top: auto;
+    z-index: 40;
+    width: 100%;
+    height: calc(58px + env(safe-area-inset-bottom, 0px));
+    padding: 4px max(6px, env(safe-area-inset-left, 0px)) calc(4px + env(safe-area-inset-bottom, 0px))
+      max(6px, env(safe-area-inset-right, 0px));
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 2px;
+    border-right: 0;
+    border-top: 1px solid rgb(255 255 255 / 0.08);
+    background: #0e0e10;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .app-shell nav::-webkit-scrollbar {
+    display: none;
+  }
+  .app-shell nav > * {
+    flex: 0 0 auto;
+  }
+  /* Распорки, раздвигавшие рельсу по вертикали, в горизонтальной ленте не нужны. */
+  .app-shell nav > div.min-h-2 {
+    display: none;
+  }
+  .app-shell nav > a {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 42px;
+    height: 44px;
+  }
+  .app-shell nav > a img {
+    width: 34px;
+    margin-bottom: 0;
+  }
+  /* Пункты рельсы: иконка над подписью, удобная зона нажатия. */
+  .app-shell nav > button,
+  .app-shell nav > .relative > button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .app-shell nav > button.w-\[62px\],
+  .app-shell nav > button.w-\[56px\] {
+    width: auto;
+    min-width: 56px;
+    padding: 3px 6px;
+  }
+  .app-shell nav > button.h-10,
+  .app-shell nav > .relative > button.h-10 {
+    width: 44px;
+    height: 44px;
+  }
+  .app-shell nav > [data-lang-switch] {
+    margin: 0 2px;
+  }
+  /* Настройки из всплывающей колонки превращаются в лист над нижней лентой. */
+  .app-shell nav .absolute.left-full {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    top: auto;
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+    width: auto;
+    margin-left: 0;
+    z-index: 45;
+    max-height: calc(100dvh - 96px - env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+    border-radius: 14px;
+  }
+  /* Панели рельсы (Хранилище, Оплата, Выплаты) — лист над нижней лентой во всю ширину. */
+  [data-rail-panel] {
+    position: fixed !important;
+    left: 8px !important;
+    right: 8px !important;
+    top: auto !important;
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;
+    width: auto !important;
+    max-width: none !important;
+    max-height: calc(100dvh - 88px - env(safe-area-inset-bottom, 0px)) !important;
+    z-index: 45 !important;
+    overflow: hidden;
+  }
+  [data-user-panel] {
+    position: fixed !important;
+    left: 8px !important;
+    right: 8px !important;
+    top: auto !important;
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;
+    width: auto !important;
+    max-width: none !important;
+    max-height: calc(100dvh - 88px - env(safe-area-inset-bottom, 0px)) !important;
+    z-index: 45 !important;
+  }
+
+  /* 4.5. Админка: выдвижная панель на телефоне — во всю ширину. */
+  [data-admin-drawer] {
+    width: 100vw !important;
+    max-width: 100vw !important;
+  }
+
+  /* 4.6. Канвас: мини-карта на телефоне меньше, чтобы не закрывать ноды. */
+  .react-flow__minimap {
+    width: 112px !important;
+    height: 76px !important;
+  }
+
+  /* 5. Канвас: служебные оверлеи не должны занимать весь экран. */
+  .app-shell main .absolute.left-4.top-4 {
+    left: 8px;
+    top: 8px;
+  }
+  /* Горизонтальные ленты фильтров/чипов скроллятся, а не переносятся в кашу. */
+  .vp-hscroll {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .vp-hscroll::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* 6. Планшеты: плотные двухколоночные раскладки не должны зажимать контент. */
+@media (min-width: 768px) and (max-width: 1023.98px) {
+  .app-shell {
+    max-width: 100vw;
+  }
+  .app-shell main {
+    min-width: 0;
+  }
+}
+
+/* 7. Мелкие телефоны (360–390px): уменьшаем чрезмерные фиксированные отступы. */
+@media (max-width: 430px) {
+  .app-shell main .absolute.left-4.top-4 {
+    left: 6px;
+    top: 6px;
+  }
+  [data-rail-panel],
+  [data-user-panel] {
+    left: 6px !important;
+    right: 6px !important;
+  }
+}
+

@@ -1662,7 +1662,7 @@ function CreateUserModal({
 
   return (
     <div
-      className="fixed inset-0 z-[90] flex items-start justify-center overflow-y-auto bg-black/70 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[90] flex items-stretch justify-center overflow-y-auto bg-black/70 p-0 backdrop-blur-[2px] sm:items-start sm:p-4"
       onMouseDown={(e) => {
         // Клик по подложке не закрывает модалку, пока идёт запрос.
         if (!busy && e.target === e.currentTarget) onClose();
@@ -1672,7 +1672,7 @@ function CreateUserModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="create-user-title"
-        className="mb-8 mt-16 w-full max-w-[560px] rounded-[18px] border border-white/[0.08] bg-[#1b1d20] shadow-2xl"
+        className="min-h-dvh w-full max-w-none bg-[#1b1d20] shadow-2xl sm:mb-8 sm:mt-16 sm:min-h-0 sm:max-w-[560px] sm:rounded-[18px] sm:border sm:border-white/[0.08]"
       >
         <div className="flex items-start gap-3 border-b border-white/[0.07] px-5 py-4">
           <span
@@ -1692,13 +1692,13 @@ function CreateUserModal({
             onClick={onClose}
             disabled={busy}
             aria-label={t("Закрыть")}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-white disabled:opacity-40"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-white disabled:opacity-40"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <form className="flex flex-col gap-2.5 px-5 py-4" onSubmit={submit}>
+        <form className="flex flex-col gap-2.5 px-4 py-4 pb-[max(1rem,env(safe-area-inset-bottom,0px))] sm:px-5" onSubmit={submit}>
           <div className="grid gap-2.5 md:grid-cols-2">
             <Field label="Email">
               <TextInput

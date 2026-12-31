@@ -176,7 +176,7 @@ export function ReportEditor() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background" data-testid="orch-reports">
-      <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-white/[0.06] px-4">
+      <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-white/[0.06] px-4 max-md:px-3">
         <div className="flex min-w-0 items-center gap-2">
           <FileText className="h-4 w-4 shrink-0 text-primary" />
           <span className="text-sm font-semibold tracking-tight text-white">{t("Отчёты")}</span>
@@ -209,8 +209,8 @@ export function ReportEditor() {
           {t("Нужен токен оркестратора. Откройте чат и сохраните его.")}
         </p>
       ) : (
-        <div className="grid min-h-0 flex-1 grid-cols-[260px_minmax(0,1fr)_340px] overflow-hidden">
-          <aside className="flex min-h-0 flex-col overflow-hidden border-r border-white/[0.06]" data-testid="orch-report-list">
+        <div className="grid min-h-0 flex-1 grid-cols-[260px_minmax(0,1fr)_340px] overflow-hidden max-md:grid-cols-1 max-md:overflow-x-hidden max-md:overflow-y-auto">
+          <aside className="flex min-h-0 flex-col overflow-hidden border-r border-white/[0.06] max-md:max-h-[42dvh] max-md:border-r-0 max-md:border-b" data-testid="orch-report-list">
             <div className="shrink-0 space-y-2 border-b border-white/[0.06] p-3">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-white/40">{t("Новый отчёт")}</div>
               <Input
@@ -265,7 +265,7 @@ export function ReportEditor() {
             </div>
           </aside>
 
-          <section className="min-h-0 overflow-y-auto px-4 py-3">
+          <section className="min-h-0 overflow-y-auto px-4 py-3 max-md:overflow-visible">
             {conflict ? (
               <div
                 data-testid="orch-report-conflict"
@@ -331,7 +331,7 @@ export function ReportEditor() {
             )}
           </section>
 
-          <aside className="flex min-h-0 flex-col border-l border-white/[0.06] bg-black/30">
+          <aside className="flex min-h-0 flex-col border-l border-white/[0.06] bg-black/30 max-md:border-l-0 max-md:border-t">
             <div className="border-b border-white/[0.06] p-3">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-white/40">{t("Просмотр")}</div>
               <iframe
