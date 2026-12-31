@@ -5,7 +5,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from app.services.node_progress import progress_path, track_node_progress
-from app.services.plan_cinema import assembled_prompt_node as node, apply, nodes, locations_render
+from app.services.plan_cinema import apply, locations_render, nodes
+from app.services.plan_cinema import assembled_prompt_node as node
 
 
 def card_data(pair=False):

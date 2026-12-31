@@ -2010,9 +2010,9 @@ async def _run_cast_lf(session: Any, project: Any, *, node_key: str) -> NodeResu
                     )
                 )
             mode = str(row.get("режим") or "готово")
-            if ("задача" == mode) or (entry["режим"] == "задача"):
+            if (mode == "задача") or (entry["режим"] == "задача"):
                 entry["режим"] = "задача"
-            elif ("частично" == mode or entry["режим"] == "частично"):
+            elif (mode == "частично" or entry["режим"] == "частично"):
                 entry["режим"] = "частично"
             for key, raw in (row.get("готово") or {}).items():
                 value = _fact_text(raw)
@@ -2325,9 +2325,9 @@ async def _run_items_lf(session: Any, project: Any, *, node_key: str) -> NodeRes
                 entries[code] = entry
                 order.append(code)
             mode = str(row.get("режим") or "готово")
-            if "задача" == mode or entry["режим"] == "задача":
+            if mode == "задача" or entry["режим"] == "задача":
                 entry["режим"] = "задача"
-            elif "частично" == mode or entry["режим"] == "частично":
+            elif mode == "частично" or entry["режим"] == "частично":
                 entry["режим"] = "частично"
             for key, raw in (row.get("готово") or {}).items():
                 value = _fact_text(raw)
@@ -4588,9 +4588,7 @@ def _logic_problems(
 
     state: dict[str, dict[str, Any]] = {}
     initial = payload.get("начальное_состояние")
-    if not isinstance(initial, list):
-        problems.append("нет начального_состояния")
-    elif not initial and not allow_actorless and not payload.get("входы"):
+    if not isinstance(initial, list) or not initial and not allow_actorless and not payload.get("входы"):
         problems.append("нет начального_состояния")
     else:
         for row in initial:
@@ -6971,7 +6969,6 @@ async def _run_logic_audit(session: Any, project: Any, *, node_key: str) -> Node
     from html import escape as _esc
 
     from app.services import excel_characters
-    from app.services.plan_cinema import locations_render
     from app.services.vision_check_db import load_character_rows
 
     apply = _apply()
@@ -7079,8 +7076,9 @@ async def _run_logic_audit(session: Any, project: Any, *, node_key: str) -> Node
     # ── Персонажи ──────────────────────────────────────────────────────────
     from app.services.plan_cinema.scene_intake import (
         _CLONE_RE as _CLONE_RE2,
+    )
+    from app.services.plan_cinema.scene_intake import (
         _LOC_CODE_RE,
-        _NON_ITEM_RE,
         _collective_parts_in,
         _non_item_reason,
         location_code,
@@ -7124,7 +7122,7 @@ async def _run_logic_audit(session: Any, project: Any, *, node_key: str) -> Node
     for code, row in declared_chars.items():
         card = cast_by_code.get(code)
         if not card:
-            add("ошибка", "персонажи", f"персонаж из логики не записан в cast.json", entity=code)
+            add("ошибка", "персонажи", "персонаж из логики не записан в cast.json", entity=code)
             continue
         parent = row.get("_parent_code") or row["родитель"]
         cparent = _first_text(card.get("родитель"))
@@ -8278,7 +8276,6 @@ async def _run_repair_integrity_apply(
     """
     from app.db import SessionLocal
     from app.models import Project
-
     from app.services.plan_cinema import integrity_full_repair, integrity_repair
     from app.services.plan_cinema.patch_repair import (
         PatchError,

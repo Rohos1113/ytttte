@@ -6,8 +6,15 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from app.services.plan_cinema import apply, assembled_prompt_node as node, locations_render, nodes
-from app.services.plan_cinema.prompt_blocks import BACKGROUND_LOCK, PREVIOUS_NOTE, START_NOTE, prompt_body, prompt_suffix
+from app.services.plan_cinema import apply, locations_render, nodes
+from app.services.plan_cinema import assembled_prompt_node as node
+from app.services.plan_cinema.prompt_blocks import (
+    BACKGROUND_LOCK,
+    PREVIOUS_NOTE,
+    START_NOTE,
+    prompt_body,
+    prompt_suffix,
+)
 from app.services.plan_cinema.prompt_shortening import verified_shortening
 from tests.test_assembled_prompt_node import card_data
 

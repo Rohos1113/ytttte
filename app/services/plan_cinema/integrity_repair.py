@@ -20,7 +20,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Entity, Frame, Project
+from app.models import Entity, Project
 
 SCHEMA = "plan_cinema_patch_manifest_v1"
 
@@ -233,7 +233,7 @@ async def build_repair_manifest(
     for label, row in planned:
         if row is None:
             name, description, frames = next(
-                (spec for spec in EXTRA_ITEMS if f"extra:{spec[0]}" == label)
+                spec for spec in EXTRA_ITEMS if f"extra:{spec[0]}" == label
             )
         else:
             name = _text(row.get("название"))

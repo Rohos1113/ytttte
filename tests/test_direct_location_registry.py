@@ -1,5 +1,4 @@
 """Direct image preparation uses the same passport registry as Locations."""
-import copy
 import hashlib
 import json
 from types import SimpleNamespace
@@ -7,7 +6,13 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from app.services.plan_cinema import apply, background_reference, direct_prompt_node, direct_shot_images, nodes
+from app.services.plan_cinema import (
+    apply,
+    background_reference,
+    direct_prompt_node,
+    direct_shot_images,
+    nodes,
+)
 from tests.test_direct_shot_prompts import data
 from tests.test_plan_cinema_prompts_v2 import TEMPLATE
 

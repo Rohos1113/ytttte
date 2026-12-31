@@ -4,14 +4,15 @@ from __future__ import annotations
 import copy
 import hashlib
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 from PIL import Image
 
 from app.services.plan_cinema import direct_shot_images as direct_images
-from app.services.plan_cinema import shot_inputs, space_frames as sf
 from app.services.plan_cinema import image_prompt_refs_v2 as refs_v2
+from app.services.plan_cinema import shot_inputs
+from app.services.plan_cinema import space_frames as sf
 from tests.test_direct_shot_prompts import data
 from tests.test_plan_cinema_prompts_v2 import TEMPLATE
 
@@ -246,7 +247,7 @@ async def test_resolve_card_refs_uses_child_reference_for_child_shot(monkeypatch
                                    "паспорт_локации": {"id": "home"}})
     monkeypatch.setattr(refs_v2, "_current_sources", AsyncMock(return_value=([scene], {}, {})))
     from app.services import media_route
-    from app.services.plan_cinema import locations_render, shots_render, direct_shot_images
+    from app.services.plan_cinema import direct_shot_images, locations_render, shots_render
 
     monkeypatch.setattr(locations_render, "load_locations",
                         AsyncMock(return_value={child: location}))

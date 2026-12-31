@@ -15,6 +15,7 @@ from sqlalchemy import select
 from app.models import Artifact, ArtifactKind
 from app.services.plan_cinema import background_reference as reference
 
+
 class CardNotFoundError(LookupError):
     pass
 

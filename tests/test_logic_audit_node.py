@@ -1,13 +1,9 @@
-# -*- coding: utf-8 -*-
 """Проверка логики: кодовая нода и отчёт; дочерние персонажи через родителя."""
 from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
 from types import SimpleNamespace
-
-import pytest
 
 from app.services import excel_characters
 from app.services.plan_cinema import nodes

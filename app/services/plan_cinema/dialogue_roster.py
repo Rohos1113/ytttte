@@ -1,5 +1,6 @@
 """Recoverable omission for dialogue speakers missing from the project registry."""
 from __future__ import annotations
+
 import copy
 from collections.abc import Mapping, Set
 from typing import Any

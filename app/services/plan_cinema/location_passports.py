@@ -1,8 +1,11 @@
 """Read-only passport adapter for the Locations image node."""
 from __future__ import annotations
-import hashlib,json
+
+import hashlib
+import json
 from pathlib import Path
 from typing import Any
+
 
 def load_passports(project: Any) -> dict[str,dict[str,Any]]:
  path=Path(project.data_dir)/"spatial-layout-v1.json"

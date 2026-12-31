@@ -16,9 +16,10 @@ import os
 import re
 import threading
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 ROOT_DIR = "image_history"
 KINDS = {

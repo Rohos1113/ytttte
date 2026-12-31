@@ -24,7 +24,7 @@ from typing import Any
 
 import httpx
 import uvicorn
-from fastapi import FastAPI, HTTPException, Header
+from fastapi import FastAPI, Header, HTTPException
 
 AUTO_CONFIRM = float(os.environ.get("MOCK_AUTO_CONFIRM_SECONDS", "20"))
 app = FastAPI(title="mock-bitcart")

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+
 from app.services.plan_cinema import locations_render as renderer
 
 
@@ -117,6 +118,7 @@ async def test_cancel_drains_all_provider_tasks_and_marks_progress(monkeypatch):
 @pytest.mark.asyncio
 async def test_deferred_render_persists_files_but_never_touches_orm_or_meta(monkeypatch, tmp_path):
     from PIL import Image
+
     from app.services import outsee_retry
     from app.services.plan_cinema import location_artifacts
 

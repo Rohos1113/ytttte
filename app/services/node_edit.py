@@ -342,10 +342,7 @@ def sanitize_media_node_models(nodes: list[dict[str, Any]]) -> int:
                 if cfg.get("modelId") != replacement:
                     cfg["modelId"] = replacement
                     node_changed = True
-            elif top_after_valid and (not cfg_raw or cfg_raw != top_after):
-                cfg["modelId"] = top_after
-                node_changed = True
-            elif not cfg_raw and top_after_valid:
+            elif top_after_valid and (not cfg_raw or cfg_raw != top_after) or not cfg_raw and top_after_valid:
                 cfg["modelId"] = top_after
                 node_changed = True
 

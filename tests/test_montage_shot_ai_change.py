@@ -171,7 +171,7 @@ async def test_run_op_shot_ai_change_start_rewrites_and_regens_selected_shot(
     assert "K1" not in json.dumps(row["кадры"], ensure_ascii=False)
     assert row["shot01_action"] == "K2: рука выводит строки заявления"
     assert row["действие"] == "K2: рука выводит строки заявления"
-    assert "закадр всего кадра" != row["voiceover_text"]
+    assert row["voiceover_text"] != "закадр всего кадра"
     assert "закадр K2" in row["voiceover_text"]
 
     # Промт записан в START выбранного шота, END и соседний K1 не тронуты.

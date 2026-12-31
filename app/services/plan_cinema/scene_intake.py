@@ -239,9 +239,7 @@ def _normalize_units(
         actor_code = ""
         # Актёр только из заявленных в нужно.персонажи: клоны/копии и
         # самовольно придуманные имена не должны становиться персонажами.
-        if subject_raw and _text(unit.get("субъект") or "").casefold() in ("", "персонаж", "человек"):
-            actor_code = chars.resolve(subject_raw, assign=False)
-        elif subject_raw and _CHAR_CODE_RE.match(_text(subject_raw)):
+        if subject_raw and _text(unit.get("субъект") or "").casefold() in ("", "персонаж", "человек") or subject_raw and _CHAR_CODE_RE.match(_text(subject_raw)):
             actor_code = chars.resolve(subject_raw, assign=False)
         unit["кто_код"] = actor_code
         if actor_code:

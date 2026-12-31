@@ -683,7 +683,7 @@ async def _upload_ref_imgbb(client: httpx.AsyncClient, path: Path) -> str:
                 isinstance(success, dict) and str(success.get("code")) == "200"
             )
             if r.status_code < 400 and ok:
-                url = str(((payload.get("image") or {}).get("url") or "")).strip()
+                url = str((payload.get("image") or {}).get("url") or "").strip()
                 if url.startswith(("http://", "https://")):
                     check = await client.get(
                         url,

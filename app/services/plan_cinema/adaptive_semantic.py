@@ -5,8 +5,9 @@ import copy
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from app.services.adaptive_batching import adaptive_ordered_batches
 

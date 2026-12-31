@@ -17,6 +17,7 @@ def test_plain_victor_does_not_match_second_victor():
 async def test_explicit_codes_do_not_get_recomputed(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
+
     from app.services.plan_cinema import nodes
 
     frame=SimpleNamespace(uuid='test',attrs={'персонажи':['c01','c02'],

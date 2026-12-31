@@ -95,10 +95,15 @@ async def resolve_legacy_change_inputs(
 
     from app.models import Frame
     from app.orchestrator.steps.generate_images import (
-        _background_ref_for_frame, _collect_ref_paths, _coverage_parent_png,
+        _background_ref_for_frame,
+        _collect_ref_paths,
+        _coverage_parent_png,
     )
     from app.services.montage_board import (
-        _item_ids_from_attrs, _merge_ref_ids, _person_ids_from_attrs, _vo_parent_and_members,
+        _item_ids_from_attrs,
+        _merge_ref_ids,
+        _person_ids_from_attrs,
+        _vo_parent_and_members,
     )
     from app.services.montage_board_regen import _lock_montage_image_refs, resolve_image_prompt
     from app.services.montage_frame_refs import append_manual_ref_note, hidden_ref_ids, manual_ref_paths

@@ -1846,9 +1846,8 @@ async def montage_board_shot_image_upload(
     """Залить свою картинку на шот: ``shots/<Sx-Ky>.png``."""
     import os as _os
 
-    from app.services.plan_cinema.shots_render import shot_path
-
     from app.services.plan_cinema import shots_render
+    from app.services.plan_cinema.shots_render import shot_path
     from app.web.routers.projects import _shot_card_prompt
 
     p = _project_or_404(await session.get(Project, project_id))
@@ -2054,7 +2053,7 @@ async def montage_board_select_ref(
     from sqlalchemy import select as _select
 
     from app.models import Frame
-    from app.services.montage_frame_refs import hidden_ref_ids, set_ref_hidden
+    from app.services.montage_frame_refs import set_ref_hidden
 
     p = _project_or_404(await session.get(Project, project_id))
     frame = await _board_frame_or_404(session, p, frame_number)

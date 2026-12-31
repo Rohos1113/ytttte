@@ -114,7 +114,7 @@ async def capture_context(session, project, scope: str, unit_key: str, variant: 
 
 
 async def select_variant(session, project, scope: str, unit_key: str, variant_id: str, approve: bool) -> dict:
-    from app.services.node_sheet_check import _write_scope, read_scope_state, is_running
+    from app.services.node_sheet_check import _write_scope, is_running, read_scope_state
 
     if is_running(project.id, scope):
         raise ValueError("дождись завершения проверки перед выбором варианта")

@@ -1,6 +1,9 @@
 from unittest.mock import AsyncMock
+
 import pytest
+
 from app.services import gpt_api, llm_ledger
+
 
 @pytest.mark.parametrize('text,kind', [('partial回复过长，这次没有返回。','provider_response_too_long'),('refused','provider_content_filter')])
 async def test_transport_stream_result_rejected_before_success_ledger(monkeypatch,text,kind):

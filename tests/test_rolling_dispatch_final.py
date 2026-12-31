@@ -1,6 +1,8 @@
 """Event-controlled rolling queue regressions (no network/database)."""
 import asyncio
+
 import pytest
+
 from app.services.plan_cinema.nodes import _run_in_batches
 
 

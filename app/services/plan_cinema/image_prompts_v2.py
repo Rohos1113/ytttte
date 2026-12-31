@@ -33,7 +33,6 @@ _GENERATED = frozenset(
         "промт_конец",
         "промт_старт_без_стиля",
         "промт_конец_без_стиля",
-        "image_prompt",
     }
 )
 _CODE = re.compile(r"\bc\d{2,}\b", re.I)

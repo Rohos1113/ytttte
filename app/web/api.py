@@ -45,9 +45,6 @@ from app.web.routers import (
     billing as billing_router,
 )
 from app.web.routers import (
-    crypto_payments as crypto_payments_router,
-)
-from app.web.routers import (
     bug_reports as bug_reports_router,
 )
 from app.web.routers import (
@@ -55,6 +52,9 @@ from app.web.routers import (
 )
 from app.web.routers import (
     create_queue as create_queue_router,
+)
+from app.web.routers import (
+    crypto_payments as crypto_payments_router,
 )
 from app.web.routers import (
     db_browser as db_browser_router,

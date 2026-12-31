@@ -143,7 +143,8 @@ async def test_concurrent_collects_do_not_discard_second_notification(tmp_path, 
 
 
 async def test_provider_error_never_calls_general_route(monkeypatch):
-    from app.services import gpt_client, montage_check_images as mci
+    from app.services import gpt_client
+    from app.services import montage_check_images as mci
 
     monkeypatch.setattr(mci, "check_model_spec", lambda: ("52pay", "qwen"))
     contexts = []
@@ -163,7 +164,8 @@ async def test_provider_error_never_calls_general_route(monkeypatch):
 
 
 async def test_missing_check_credentials_never_constructs_client(monkeypatch):
-    from app.services import gpt_client, montage_check_images as mci
+    from app.services import gpt_client
+    from app.services import montage_check_images as mci
 
     monkeypatch.setattr(mci, "check_model_spec", lambda: None)
     client = AsyncMock()
@@ -174,7 +176,8 @@ async def test_missing_check_credentials_never_constructs_client(monkeypatch):
 
 
 async def test_contract_repair_uses_same_selected_route(monkeypatch):
-    from app.services import gpt_client, montage_check_images as mci
+    from app.services import gpt_client
+    from app.services import montage_check_images as mci
 
     monkeypatch.setattr(mci, "check_model_spec", lambda: ("52pay", "qwen"))
     contexts = []

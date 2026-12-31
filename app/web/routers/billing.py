@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -360,7 +360,7 @@ def _ledger_bound(raw: str, *, is_end: bool) -> tuple[Any, bool] | None:
     следующего дня (граница исключающая), чтобы день входил целиком.
     """
     from datetime import date as date_cls
-    from datetime import datetime, time, timedelta, timezone
+    from datetime import datetime, time, timedelta
 
     text = (raw or "").strip()
     if not text:
@@ -372,14 +372,14 @@ def _ledger_bound(raw: str, *, is_end: bool) -> tuple[Any, bool] | None:
         day = None
     if day is not None:
         base = datetime.combine(day + timedelta(days=1) if is_end else day, time.min, tzinfo=msk)
-        return base.astimezone(timezone.utc).replace(tzinfo=None), True
+        return base.astimezone(UTC).replace(tzinfo=None), True
     iso = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
     try:
         dt = datetime.fromisoformat(iso)
     except ValueError:
         raise HTTPException(status_code=400, detail=f"неверная дата: {raw!r}") from None
     if dt.tzinfo is not None:
-        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+        dt = dt.astimezone(UTC).replace(tzinfo=None)
     return dt, False
 
 
@@ -432,7 +432,6 @@ async def billing_ledger(
     ``balance_after_micro`` — бегущий итог по всем проводкам арендатора
     (включая те, что не попали в фильтр), чтобы «остаток после» был правдой.
     """
-    from datetime import datetime as _dt
     from typing import Any  # noqa: F401
 
     from sqlalchemy import case, func, select
@@ -1138,7 +1137,7 @@ def _usage_parse_utc(raw: Any) -> datetime | None:
         except ValueError:
             return None
     if dt.tzinfo is not None:
-        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+        dt = dt.astimezone(UTC).replace(tzinfo=None)
     return dt
 
 
@@ -1240,12 +1239,11 @@ async def usage_history(
     session: AsyncSession = Depends(get_session),
 ) -> UsageHistoryResponse:
     """История расходов и использования всех моделей (изображения, видео, аудио, LLM)."""
-    from typing import Any
 
     from sqlalchemy import func, or_, select
 
     from app.models import CreditAccount, CreditEntry, CreditHold, LlmCall, MediaCall, Project
-    from app.services.credits import MICRO, format_credits, price_micro
+    from app.services.credits import format_credits, price_micro
     from app.services.generation_storage import list_generation_files
     from app.services.studio_auth import current_is_admin
     from app.services.tenant import current_tenant

@@ -8,7 +8,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.services.plan_cinema import nodes, space_frames as sf
+from app.services.plan_cinema import nodes
+from app.services.plan_cinema import space_frames as sf
 
 CHARACTERS = [
     {"id": "c01", "имя": "Иван"},

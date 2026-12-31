@@ -1,5 +1,4 @@
 import json
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -107,6 +106,7 @@ async def test_dialogue_artifact_replaces_deleted_speech_and_updates_existing(db
 @pytest.mark.asyncio
 async def test_table_upload_materializes_all_twenty_authored_scenes(db):
     import io
+
     from fastapi import UploadFile
     s, p, path = db
     doc = payload()

@@ -1206,7 +1206,7 @@ def test_items_lf_honours_model_skip_and_excludes_from_cards(monkeypatch, tmp_pa
     assert reasons["p02"] == "часть локации"
     assert reasons["p03"] == "часть персонажа"
     assert "p04" in reasons
-    assert all("Меч" != row["название"] for row in skipped)
+    assert all(row["название"] != "Меч" for row in skipped)
     assert "Предметы: записано 1" in result.reply_text
     assert project.item_descriptions[0].startswith("Меч — Меч в правой руке; стальной клинок.")
     assert "Меч в правой руке." in project.item_descriptions[0]

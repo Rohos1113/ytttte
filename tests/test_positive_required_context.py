@@ -1,4 +1,5 @@
 import copy
+
 from app.services.plan_cinema.direct_shot_prompts import build_card
 from tests.test_direct_shot_prompts import data
 from tests.test_plan_cinema_prompts_v2 import TEMPLATE

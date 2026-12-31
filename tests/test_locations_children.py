@@ -5,7 +5,6 @@ import json
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -14,9 +13,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models import Base, Entity, Frame, Project, ProjectStatus
 from app.services import outsee_retry
-from app.services.plan_cinema import location_card_actions as actions
-from app.services.plan_cinema import locations_render as locations
 from app.services.plan_cinema import backgrounds_render
+from app.services.plan_cinema import locations_render as locations
 
 
 def png(size: tuple[int, int] = (90, 160)) -> bytes:

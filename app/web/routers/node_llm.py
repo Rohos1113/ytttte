@@ -528,7 +528,10 @@ async def save_node_llm_document(
     # downloadable documents. Apply DB + artifact + metadata as one save.
     if kind == "file":
         from app.services.plan_cinema.result_materialization import (
-            ResultMaterializationError, materialize_result, prepare_result, sync_result_metadata,
+            ResultMaterializationError,
+            materialize_result,
+            prepare_result,
+            sync_result_metadata,
         )
 
         path = Path(str(doc["path"]))
@@ -696,8 +699,8 @@ async def delete_node_llm_result(
         if str(active_excel_gpt_node_key(project) or "") == node_key:
             raise HTTPException(status_code=409, detail="нода выполняется — сначала остановите её")
 
-    from app.services.excel_gpt_node import wipe_node_outputs
     from app.services.event_bus import publish_project_event
+    from app.services.excel_gpt_node import wipe_node_outputs
     from app.services.run_sync import reset_node_result_run
 
     removed = await wipe_node_outputs(session, project, node_key)

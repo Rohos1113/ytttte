@@ -1,8 +1,12 @@
-import asyncio,json
+import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+
 import pytest
+
 from app.services.plan_cinema import nodes
+
 
 @pytest.mark.asyncio
 async def test_logic_rolling_four_resume_and_source_context(monkeypatch,tmp_path):

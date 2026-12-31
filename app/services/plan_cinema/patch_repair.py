@@ -11,7 +11,6 @@ import copy
 import json
 import re
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
@@ -20,7 +19,6 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from app.models import Entity, Frame, Project
 from app.services.plan_cinema import apply as apply_plan
-
 
 SCHEMA = "plan_cinema_patch_manifest_v1"
 

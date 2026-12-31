@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from app.services.plan_cinema.direct_prompt_node import LIMIT, _METADATA_TEMPLATE
+from app.services.plan_cinema.direct_prompt_node import _METADATA_TEMPLATE, LIMIT
 from app.services.plan_cinema.direct_shot_images import compile_cards, location_reference
 from app.services.plan_cinema.direct_shot_prompts import source_fingerprint
 from app.services.plan_cinema.location_prompt_view import location_view_text
@@ -541,7 +541,6 @@ async def run_prompts(session: Any, project: Any, *, node_key: str) -> Any:
     from app.services.node_progress import accept_root, begin_roots
     from app.services.plan_cinema import apply, nodes
     from app.services.plan_cinema.locations_render import load_locations
-
     from app.services.plan_cinema.scene_scope import select_scenes, selected_scene_numbers
 
     scenes = select_scenes(await apply.load_scenes(session, project), selected_scene_numbers(project, node_key))

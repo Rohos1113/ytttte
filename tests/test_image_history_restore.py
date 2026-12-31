@@ -24,7 +24,6 @@ from app.services.image_history import (
 )
 from app.services.image_history_restore import restore_version
 
-
 CASES = [
     (
         "locations",

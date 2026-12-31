@@ -17,12 +17,11 @@
 from __future__ import annotations
 
 import copy
-import json
 import re
 from collections import defaultdict
-from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, Mapping
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from typing import Any
 
 _STRONG_ACTION_WORDS = (
     "надевает", "надевает", "снимает", "открывает", "закрывает", "раскрывает",
@@ -984,8 +983,7 @@ def _validate(shots: list[dict[str, Any]], registry: list[dict[str, Any]]) -> li
 
 async def run(session: Any, project: Any, *, node_key: str) -> dict[str, Any]:
     """Проверить и починить все сцены, записать HTML-отчёт."""
-    from app.services.plan_cinema import apply
-    from app.services.plan_cinema import shots_audit_report
+    from app.services.plan_cinema import apply, shots_audit_report
 
     frames = await apply.load_scenes(session, project)
     characters = await apply.load_characters(session, project)
@@ -1131,7 +1129,7 @@ async def run(session: Any, project: Any, *, node_key: str) -> dict[str, Any]:
     await session.commit()
     payload = {
         "проект": getattr(project, "id", None),
-        "создан": datetime.now(timezone.utc).isoformat(),
+        "создан": datetime.now(UTC).isoformat(),
         "итоги_до": before_totals,
         "итоги_после": after_totals,
         "исправлений": len(repairs),

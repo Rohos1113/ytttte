@@ -1,5 +1,6 @@
 from app.services.plan_cinema.dialogue_roster import omit_unregistered_speakers
 
+
 def test_unknown_speaker_is_omitted_without_reassigning_words():
     speech={'тип':'диалог','реплики':[{'кто':'c01','текст':'known','эмоция':'x'},{'кто':'c04','текст':'unknown','эмоция':'x'}]}
     result,dropped=omit_unregistered_speakers(speech,{'c01','c02'})

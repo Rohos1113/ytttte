@@ -732,14 +732,13 @@ def build_img_pr_db_context(
     ``all_frames``: все кадры проекта, чтобы K2/K3 видели coverage_parent,
     даже если K1 в другом батче.
     """
+    from app.services.db_v2 import frame_is_archived
     from app.services.vo_shot_expand import (
         coverage_shot_id,
         find_coverage_parent_frame,
         is_shot_child,
         parse_coverage_shot,
     )
-
-    from app.services.db_v2 import frame_is_archived
 
     frames = [fr for fr in frames if not frame_is_archived(fr)]
     source_universe = all_frames if all_frames is not None else frames

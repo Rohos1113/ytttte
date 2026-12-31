@@ -1,7 +1,7 @@
 """media-review must expose the real shot prompt, not an empty placeholder."""
-import pytest
-
 from types import SimpleNamespace
+
+import pytest
 
 from app.web.routers.project_ops import _set_shot_prompt, _shot_phase_or_400
 from app.web.routers.projects import _media_frame_label, _shot_card_prompt

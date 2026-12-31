@@ -1699,7 +1699,7 @@ async def _run(project_id: int, scope: str, unit_keys: list[str] | None, agent: 
         results: dict[str, dict[str, Any]] = {}
         active_mechanics = mechanics_for(scope, check_settings)
         thresholds = {m["id"]: m["threshold"] for m in active_mechanics if m["enabled"]}
-        from app.services.node_check_variants import add_evaluation, activate
+        from app.services.node_check_variants import activate, add_evaluation
         summaries: list[str] = []
         model_label = ""
         start_no = 1

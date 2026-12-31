@@ -3,7 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.services.plan_cinema import adaptive_semantic as semantic, nodes
+from app.services.plan_cinema import adaptive_semantic as semantic
+from app.services.plan_cinema import nodes
 
 
 def setup(monkeypatch):

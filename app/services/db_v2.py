@@ -20,7 +20,7 @@ import uuid as _uuid_mod
 from typing import Any, cast
 
 from loguru import logger
-from sqlalchemy import and_, false, func, not_, or_, select
+from sqlalchemy import false, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (

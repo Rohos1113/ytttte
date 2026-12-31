@@ -5,8 +5,13 @@ import pytest
 
 from app.services.adaptive_batching import adaptive_ordered_batches
 from app.services.node_progress import (
-    accept_root, begin_roots, finish_progress, progress_path, progress_root,
-    saved_progress, track_node_progress,
+    accept_root,
+    begin_roots,
+    finish_progress,
+    progress_path,
+    progress_root,
+    saved_progress,
+    track_node_progress,
 )
 
 
@@ -102,6 +107,7 @@ async def test_batch_coordinator_counts_only_accepted_commits(tmp_path, mode):
 @pytest.mark.asyncio
 async def test_run_projection_preserves_orm_and_failed_progress(tmp_path):
     from datetime import datetime
+
     from app.services.node_progress import project_run_progress
     p = project(tmp_path)
     now = datetime.utcnow()
@@ -156,7 +162,10 @@ async def test_nested_batches_do_not_credit_parent_before_acceptance(tmp_path):
 
 def test_media_codes_variations_and_disk_frames(tmp_path):
     from app.services.node_progress import (
-        _character_codes, _ready_frames, _ready_reference_pairs, _variation_pairs,
+        _character_codes,
+        _ready_frames,
+        _ready_reference_pairs,
+        _variation_pairs,
     )
     assert _character_codes({"C01": {}}) == {"C01"}
     assert _character_codes([{"id": "c01"}, {"code": "c02"}, "c03"]) == {"c01", "c02", "c03"}

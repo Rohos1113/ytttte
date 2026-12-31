@@ -1,5 +1,10 @@
 import pytest
-from app.services.plan_cinema.node_frame_selection import validate_selection, selection_quote_sources, _validate_visual
+
+from app.services.plan_cinema.node_frame_selection import (
+    _validate_visual,
+    selection_quote_sources,
+    validate_selection,
+)
 
 
 def card():
