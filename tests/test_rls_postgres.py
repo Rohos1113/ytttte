@@ -191,9 +191,10 @@ async def test_ledger_invariant_holds_on_postgres(pg_engine) -> None:
     tenant = str(uuid.uuid4())
     async with factory() as session:
         await session.execute(text("select set_config('app.tenant_id', :t, false)"), {"t": tenant})
-        # Пополнение обязано покрывать холд: `price_micro(5.0)` — это цена
-        # с маржой ×3, то есть 15 кредитов, а не 5.
-        await cl.topup(session, tenant, 20 * 10**6)
+        # Пополнение обязано покрывать холд: при CREDIT_USD_RATE=0.01
+        # (100 кредитов за $1) `price_micro(5.0)` с маржой ×3 — это 1500
+        # кредитов. Пополняем на $20 = 2000 кредитов, чтобы холд покрывался.
+        await cl.topup(session, tenant, 20 * 100 * 10**6)
         hold = await cl.open_hold(
             session, tenant, project_id=1, step_code="video", amount_micro=price_micro(5.0)
         )

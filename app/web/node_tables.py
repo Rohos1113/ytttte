@@ -797,10 +797,10 @@ def _logic_tables(
                 1 for unit in units if str(unit.get("тип") or "").strip() == "действие"
             )
             base: dict[str, Any] = {"номер": number_text}
-            for field, item in scene.items():
-                if field in ("номер", "единицы", "дочерние_фоны"):
+            for column, item in scene.items():
+                if column in ("номер", "единицы", "дочерние_фоны"):
                     continue
-                base[field] = _JsonCell(_json_compact(item)) if isinstance(item, (list, dict)) else item
+                base[column] = _JsonCell(_json_compact(item)) if isinstance(item, (list, dict)) else item
             if not units:
                 row = dict(base)
                 row["фон"] = f"Основной фон: {root_name or root}"
@@ -822,10 +822,10 @@ def _logic_tables(
         # Старый формат: одна строка на звено таймлайна; контекст сцены
         # повторяется в каждой строке (как и раньше).
         base = {"номер": number_text}
-        for field, item in scene.items():
-            if field in ("номер", "таймлайн"):
+        for column, item in scene.items():
+            if column in ("номер", "таймлайн"):
                 continue
-            base[field] = _JsonCell(_json_compact(item)) if isinstance(item, (list, dict)) else item
+            base[column] = _JsonCell(_json_compact(item)) if isinstance(item, (list, dict)) else item
         timeline = scene.get("таймлайн")
         if not isinstance(timeline, list) or not timeline:
             rows.append(dict(base))
