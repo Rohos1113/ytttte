@@ -609,7 +609,7 @@ export function PaymentsPanel({ onClose }: { onClose: () => void }) {
             </button>
           </div>
           <div className="mt-1.5 text-[12px] text-zinc-600">
-            {t("BTC, USDT (TRON / Ethereum). Кредиты придут после подтверждения сети и появятся в истории проводок.")}
+            {t("USDT (TRC-20 / BEP-20). Кредиты придут после подтверждения сети и появятся в истории проводок.")}
           </div>
         </div>
 

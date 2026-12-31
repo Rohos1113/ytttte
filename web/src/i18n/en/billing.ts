@@ -128,8 +128,8 @@ const en: Record<string, string> = {
     "Spent {pct}% of available, held and spent (per ledger)",
   "Подарочный режим: потрачено {spent} из {cap}, проектов {projects} из {max}":
     "Gift mode: spent {spent} of {cap}, projects {projects} of {max}",
-  "BTC, USDT (TRON / Ethereum). Кредиты придут после подтверждения сети и появятся в истории проводок.":
-    "BTC, USDT (TRON / Ethereum). Credits arrive after network confirmation and appear in the transaction history.",
+  "USDT (TRC-20 / BEP-20). Кредиты придут после подтверждения сети и появятся в истории проводок.":
+    "USDT (TRC-20 / BEP-20). Credits arrive after network confirmation and appear in the transaction history.",
   "резерв: {label}": "fallback: {label}",
   "загружаю…": "loading…",
   "по леджеру": "from ledger",
