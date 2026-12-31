@@ -102,3 +102,25 @@ dc72f1403d7dadf0ca88d96999eeeef6d7edc745:tests/test_action_layer_node_edit.py:ge
 d3fa261b732f559dbc29e2e3b1be6770416ec7d4:tests/agents/test_chat_task_summary.py:generic-api-key:277
 672e6531715b27c4b16b64945e3a8a50b33853cd:tests/test_backup_db.py:generic-api-key:172
 d336aa572a5c9a1f69ecff1e6e2cc5a1bd10f1b4:app/services/decision_v1.py:generic-api-key:702
+
+# 2026-12-31 production-689 (ветка via-prod-688): 16 ложных срабатываний
+# generic-api-key в старой истории. Проверено глазами: пустые placeholder-
+# переменные (CRYPTO_WEBHOOK_SECRET=, PAY52_*_KEY=), имена полей/моделей в
+# pay52_routes.py и тестовые node_key/local_key/строки — не секреты.
+# Коммиты самой ветки via-prod-688 чистые: gitleaks по 00e610d1..HEAD — 0.
+f0d388945a8447563d7226b5be3041afe1bd8185:app/services/pay52_routes.py:generic-api-key:144
+f0d388945a8447563d7226b5be3041afe1bd8185:app/services/pay52_routes.py:generic-api-key:155
+68574ba256d19cf19820c9b3c8ea887a64cff0f4:app/settings.py:generic-api-key:149
+ddc0be9f5f349a5811eb0020419cf4848c434644:deploy/studio/env.template:generic-api-key:91
+ea5492e63813b52c48e09455fb78b5dd02a29850:node_groups/actual_cinema_mode.json:generic-api-key:217
+ea5492e63813b52c48e09455fb78b5dd02a29850:node_groups/actual_cinema_mode.json:generic-api-key:231
+ea5492e63813b52c48e09455fb78b5dd02a29850:node_groups/actual_cinema_mode.json:generic-api-key:282
+c7e88c94fb7a613b9e9d6e2c34e65e5621f4c907:node_groups/full-pipeline.json:generic-api-key:208
+c7e88c94fb7a613b9e9d6e2c34e65e5621f4c907:node_groups/full-pipeline.json:generic-api-key:264
+ddc0be9f5f349a5811eb0020419cf4848c434644:node_groups/scenario_intake_start.json:generic-api-key:167
+ddc0be9f5f349a5811eb0020419cf4848c434644:tests/test_assembled_prompt_node.py:generic-api-key:104
+ddc0be9f5f349a5811eb0020419cf4848c434644:tests/test_assembled_prompt_node.py:generic-api-key:133
+ddc0be9f5f349a5811eb0020419cf4848c434644:tests/test_assembled_prompt_shortening.py:generic-api-key:50
+ddc0be9f5f349a5811eb0020419cf4848c434644:tests/test_assembled_prompt_shortening.py:generic-api-key:91
+ddc0be9f5f349a5811eb0020419cf4848c434644:tests/test_direct_location_registry.py:generic-api-key:56
+6a0a716cefa7f55a1eac9bc57d4c367e91a02bee:tests/test_voice_lab.py:generic-api-key:70
