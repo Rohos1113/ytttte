@@ -97,7 +97,7 @@ def _process(shots: Any, passport: Any, initial_state: Any) -> tuple[list[dict],
         return [], ["shots must be a sequence"]
     zones = {row["id"] for row in passport["zones"]}
     anchors = {row["id"]: row for row in passport["anchors"]}
-    state = copy.deepcopy(initial_state if initial_state is not None else {})
+    state: dict[str, Any] = copy.deepcopy(initial_state if initial_state is not None else {})
     errors.extend(_state_errors(state, zones, anchors, "initial"))
     if errors:
         return [], errors

@@ -81,13 +81,13 @@ async def list_frames(
             )
         return out
 
-    stmt = select(Frame).where(Frame.project_id == project_id)
+    full_stmt = select(Frame).where(Frame.project_id == project_id)
     if not include_archived:
-        stmt = stmt.where(Frame.number < ARCHIVE_NUMBER_FROM)
+        full_stmt = full_stmt.where(Frame.number < ARCHIVE_NUMBER_FROM)
     frame_rows = (
         (
             await session.execute(
-                stmt.order_by(Frame.number.asc())
+                full_stmt.order_by(Frame.number.asc())
             )
         )
         .scalars()

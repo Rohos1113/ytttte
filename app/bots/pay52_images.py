@@ -548,7 +548,7 @@ def fit_aspect(raw: bytes, aspect_ratio: str | None, *, tolerance: float = 0.02)
 
         from PIL import Image
 
-        im = Image.open(BytesIO(raw))
+        im: Image.Image = Image.open(BytesIO(raw))
         w, h = im.size
         if w <= 0 or h <= 0:
             return raw
