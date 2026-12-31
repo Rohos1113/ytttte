@@ -28,7 +28,7 @@ services:
   app:
     # Подставляет deploy.sh: дайджест из прогона, а не подвижный тег. Значение
     # по умолчанию — на случай ручного `docker compose up` на месте.
-    image: ${STUDIO_IMAGE:-ghcr.io/rohos228-spec/webvideopipeline:latest}
+    image: ${STUDIO_IMAGE:-ghcr.io/rohos1113/ytttte:latest}
     restart: unless-stopped
     env_file:
       - ./env
@@ -89,7 +89,7 @@ services:
         max-file: "5"
 
   app-v2:
-    image: ${STUDIO_V2_IMAGE:-ghcr.io/rohos228-spec/webvideopipeline:v2}
+    image: ${STUDIO_V2_IMAGE:-ghcr.io/rohos1113/ytttte:v2}
     restart: unless-stopped
     env_file:
       - ${ENV_FILE:-./env.v2}
