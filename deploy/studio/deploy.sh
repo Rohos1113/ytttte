@@ -108,6 +108,18 @@ cmd_deploy() {
   echo "деплой ($svc): бэкап базы"
   cmd_backup "$env_file"
 
+  # db_conn() читает ./env через `set -a; . ./env` и перезаписывает
+  # переданный извне STUDIO_IMAGE значением из env (там прошлый тег).
+  # Без возврата запрошенного образа pull молча тянет старый тег, а
+  # выкладка падает `denied`/деплоит не то. Возвращаем образ после чтения env.
+  if [ -n "$img" ]; then
+    if [ "$target" = "v2" ]; then
+      export STUDIO_V2_IMAGE="$img"
+    else
+      export STUDIO_IMAGE="$img"
+    fi
+  fi
+
   echo "деплой ($svc): очистка неиспользуемых docker-образов для освобождения диска"
   docker image prune -af >/dev/null 2>&1 || true
 
