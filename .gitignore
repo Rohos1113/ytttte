@@ -1,0 +1,77 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtualenvs
+.venv/
+.venv
+venv/
+env/
+
+# Env & secrets
+.env
+.env.local
+.env.bak
+.env.bak-*
+*.pem
+
+# MCP / local tools
+legacy/.ai-orchestra-mcp/node_modules/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Data (артефакты проектов — не коммитим в git)
+data/
+browser_profile/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs (только корневая папка; не web/src/components/logs)
+*.log
+/logs/
+
+# Локальная история версий промтов (не коммитим)
+prompts/**/.history/
+
+# Статическая сборка студии (next export) — артефакт, не исходник.
+web/out/
+# Одиночные кадры, которые роняют в корень отладочные скрипты.
+/out.png
+
+# Состояние входа для e2e: содержит живой сессионный токен.
+web/e2e/.auth/
+
+# Отчёты покрытия: собираются прогоном, в git не хранятся.
+coverage/
+.coverage
+
+# Отчёты Playwright: артефакты прогона.
+web/playwright-report/
+web/test-results/
+
+# Секреты и состояние выкладки на VPS.
+deploy/studio/env
+deploy/studio/prompts/
+deploy/studio/backups/
+deploy/studio/.last-image
+
+# ключи в любом dotenv-файле с любым суффиксом — не в git (у заказчика такой файл читался кодом)
+.env.env
+
+# Журнал api_tracker_hook по умолчанию (API_TRACKER_DB): не коммитить
+api-tracker/

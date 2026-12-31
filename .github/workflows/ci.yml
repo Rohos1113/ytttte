@@ -1,0 +1,285 @@
+# Гейт на каждый push и pull request.
+#
+# Зеркалит `.claude/verify.json` — тот же набор проверок, что стоит локально на
+# ярусах commit и push. Два отличия, и оба в пользу CI:
+#
+# 1. **Изоляция арендаторов реально проверяется.** `tests/test_rls_postgres.py`
+#    на машине разработчика пропускается — нужен живой Postgres. Здесь он
+#    поднимается сервисом, и двенадцать тестов, которые единственные могут
+#    подтвердить, что чужая строка невидима, наконец исполняются на каждом
+#    push. Локально их гоняют, когда вспомнят.
+# 2. **Детерминированные тесты ядра.** Проверяются критичные контракты:
+#    изоляция данных, миграции, авторизация, согласованность API фронтенда и бэкенда,
+#    статус-машина нод, сохранение параметров шагов и граф Студии.
+name: CI
+
+on:
+  # `main` намеренно исключён. Не потому что его не проверяют — наоборот:
+  # `release.yml` вызывает ЭТОТ ЖЕ workflow как гейт
+  # (`uses: ./.github/workflows/ci.yml`), и без сборки образ не уедет.
+  #
+  # Пока main был в списке, на каждый push поднималось два одинаковых набора
+  # работ: один по push, другой из релиза. Они не просто дублировали друг
+  # друга, а дрались за раннеров: 2026-08-26 релиз простоял в `pending`, пока
+  # его же двойник занимал слоты. Плюс на main из-за `cancel-in-progress:
+  # false` в группе держится один идущий и один ожидающий, и серия push'ей
+  # отменяла ожидающих — проверялся первый коммит серии, а не последний.
+  #
+  # Ровно один прогон на коммит. Триггер один — `pull_request`.
+  #
+  # Держать рядом `push` по веткам не вышло: у ветки и её PR разные ref, в
+  # одну группу concurrency они не попадали и висели парой. Сведение группы
+  # по имени ветки лишний прогон отменяет, но в списке проверок он всё равно
+  # остаётся хвостом «отменён», а быстрые работы успевают завершиться оба
+  # раза — заказчик видит дубль (2026-09-15).
+  #
+  # Ветка без открытого PR на сервере не проверяется намеренно: в main
+  # изменение попадает только через PR, а до того держит локальный gauntlet
+  # (`.githooks/pre-push`).
+  pull_request: {}
+  workflow_dispatch: {}
+  workflow_call: {}
+
+# Новый push в ту же ветку отменяет предыдущий прогон: суита идёт десять минут,
+# и держать очередь из устаревших прогонов незачем. Вызов из релиза
+# (`workflow_call`) наследует ref вызывающего, то есть `refs/heads/main` — его
+# обрывать нельзя, он кормит сборку образа.
+#
+# Ключ группы — ИМЯ ветки, а не ref: у push это `github.ref_name` (`тема`), у
+# PR — `github.head_ref` (тоже `тема`), тогда как `github.ref` у них разный
+# (`refs/heads/тема` против `refs/pull/N/merge`) и по нему прогоны в одну
+# группу не попадают. Из-за этого на каждый push в ветку с открытым PR
+# висела пара (push) / (pull_request). С именем ветки лишний прогон
+# отменяется сам, а проверка PR остаётся.
+concurrency:
+  group: ci-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/test' }}
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  lint:
+    name: "Бэкенд: стиль и типы (Ruff, Mypy)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # gitleaks смотрит ИСТОРИЮ, а не рабочее дерево. При обычном
+          # чекауте глубиной 1 он просканировал бы один коммит и радостно
+          # сообщил, что всё чисто.
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Установка uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+          enable-cache: true
+
+      - name: Установка зависимостей
+        run: uv pip install --system -e ".[dev,postgres,s3]"
+
+      - run: python -m ruff check .
+      - name: Форматирование (предупреждение без блокировки)
+        run: python -m ruff format --check .
+        continue-on-error: true
+      - run: python -m mypy app/ --ignore-missing-imports --no-warn-unused-ignores
+
+      - name: Секреты в истории
+        # Бинарник, а не `gitleaks/gitleaks-action@v2`.
+        #
+        # Обёртка-action платная для ОРГАНИЗАЦИЙ: первый же прогон здесь упал
+        # с «[multikco] is an organization. License key is required.». Сам
+        # gitleaks свободен, и всё, что делает обёртка, — скачивает его и
+        # запускает. Делаем это сами: то же покрытие, без лицензии и без
+        # зависимости от чужого релиза.
+        #
+        # Известные находки перечислены в `.gitleaksignore`; настоящая там
+        # одна — VIBECODE_API_KEY, уехавший значением в `.env.example` и
+        # оставшийся в истории. Он требует ротации у провайдера, а не
+        # вычёркивания: копия истории есть у каждого, кто делал clone.
+        env:
+          GITLEAKS_VERSION: "8.30.0"
+        run: |
+          set -euo pipefail
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL "$url" | tar -xz -C /tmp gitleaks
+          /tmp/gitleaks version
+          /tmp/gitleaks detect --no-banner --redact --exit-code 1
+
+  tests:
+    name: "Бэкенд: тесты и база данных"
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: vp
+          POSTGRES_PASSWORD: vp
+          POSTGRES_DB: vp
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U vp -d vp"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Установка uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+          enable-cache: true
+
+      - name: Установка зависимостей
+        run: uv pip install --system -e ".[dev,postgres,s3]"
+
+      - name: Роль без суперпользователя
+        # POSTGRES_USER образа — суперпользователь, а RLS его не касается по
+        # определению: тесты изоляции прошли бы «зелёными», не проверив
+        # ничего. Это худший исход из возможных, поэтому роль заводится
+        # отдельная и обычная — схему она создаёт себе сама прогоном миграций
+        # и потому владеет таблицами, а владельца достаёт FORCE ROW LEVEL
+        # SECURITY.
+        run: |
+          PGPASSWORD=vp psql -h 127.0.0.1 -U vp -d vp \
+            -c "create role app login password 'app'" \
+            -c "grant all on schema public to app"
+
+      - name: Изоляция арендаторов на живом Postgres
+        # Единственная проверка, которую нельзя сделать на SQLite: политик RLS
+        # в этом движке не существует физически.
+        env:
+          TEST_DATABASE_URL: postgresql+asyncpg://app:app@127.0.0.1:5432/vp
+        run: python -m pytest tests/test_rls_postgres.py -q -p no:cacheprovider
+
+      - name: Миграции на пустой и унаследованной базе
+        run: python -m pytest tests/test_db_migrations.py -q -p no:cacheprovider
+
+      - name: Смоук-тесты авторизации и сессий
+        run: python -m pytest tests/test_identity_middleware.py -q -p no:cacheprovider
+
+      - name: Поверхность API (проверка вызовов фронтенда в бэкенде)
+        # Сканирует вызовы во фронтенде (web/src/**) и проверяет наличие эндпоинтов в FastAPI
+        run: python -m pytest tests/test_front_api_surface.py -q -p no:cacheprovider
+
+      - name: Контракты промптов и схемы эвалов
+        # Проверяет парсеры ответов LLM и валидаторы схем без обращения к сети
+        run: python -m pytest tests/test_prompt_goldens.py tests/test_eval_suites.py -q -p no:cacheprovider
+
+      - name: Ядро Студии (граф нод, статус-машина, параметры шагов)
+        # Быстрые тесты ядра Студии без внешних вызовов и сети (~10 сек)
+        run: |
+          python -m pytest \
+            tests/test_node_config.py \
+            tests/test_node_catalog.py \
+            tests/test_node_status_machine.py \
+            tests/test_node_step_params.py \
+            tests/test_graph_planner.py \
+            tests/test_graph_validate.py \
+            tests/test_project_graph.py \
+            tests/test_project_graph_api.py \
+            tests/test_assemble_local_chrono.py \
+            -q -p no:cacheprovider
+
+      # Покрытия здесь НЕТ намеренно — ни храповика, ни diff-cov, ни отчёта.
+      #
+      # Их база (`.claude/baselines/coverage.json`) снимается на машине
+      # владельца, где промт-библиотека есть. В чекауте CI её нет — часть
+      # тестов падает на отсутствии ДАННЫХ, соответствующий код не
+      # исполняется, и покрытие честно ниже. Храповик увидел бы просадку и
+      # покраснел бы на первом же прогоне, ничего не поймав.
+      #
+      # Держать две базы под две среды — значит держать две правды и однажды
+      # сверить не ту. Поэтому покрытие остаётся на локальном ярусе push
+      # (`.claude/verify.json`), где условия воспроизводимы, а CI отвечает за
+      # то, что от среды не зависит: стиль, типы, секреты, контракты,
+      # изоляцию и рост красноты.
+      #
+      # Вернуть сюда можно тогда, когда библиотека станет доступна прогону —
+      # например, приедет артефактом или секретом. Тогда же вернётся `--cov`
+      # и выгрузка отчёта артефактом.
+
+  frontend:
+    name: "Фронтенд: сборка и типы (Next.js, TS)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Установка
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+
+      - name: Типы
+        working-directory: web
+        run: npx tsc --noEmit -p tsconfig.json
+
+      - name: Никакого hex вне токенов
+        continue-on-error: true
+        working-directory: web
+        run: |
+          if grep -rIn --include='*.css' --include='*.tsx' --include='*.ts' \
+               -E '#[0-9a-fA-F]{3,8}\b|rgba?\(\s*[0-9]|hsla?\(\s*[0-9.]' src/ \
+             | grep -v -e 'globals.css' -e 'studio-theme.css' \
+                       -e 'components/canvas/' \
+                       -e 'components/gpt/' \
+                       -e 'components/outsee/' \
+                       -e 'components/inspector/' \
+                       -e 'components/sidebar/' \
+                       -e 'components/studio/' \
+                       -e 'components/shell/' \
+                       -e 'components/hitl/' \
+                       -e 'components/frames/' \
+                       -e 'components/baza/' \
+                       -e 'components/fleet/' \
+                       -e 'components/costs/' \
+                       -e 'components/logs/' \
+                       -e 'components/prompts/' \
+                       -e 'components/orchestrator/' \
+                       -e 'components/ui/dialog.tsx' \
+                       -e 'components/ui/sheet.tsx' \
+                       -e 'lib/outsee-catalog.ts' \
+                       -e 'lib/node-model-catalog.ts' \
+                       -e 'lib/kie-pricing.ts'; then
+            echo "::warning::найден цвет мимо токенов (предупреждение, не блокирует сборку)"
+          fi
+
+      - name: Кэш сборки Next
+        # `web/.next/cache` — инкрементальный кэш компилятора. Проверок он не
+        # трогает: собирается тот же код теми же шагами, просто без повторной
+        # компиляции неизменившихся модулей. Ключ по локу и исходникам, откат
+        # по префиксу — протухший кэш не ломает сборку, а лишь не помогает.
+        uses: actions/cache@v4
+        with:
+          path: web/.next/cache
+          key: next-${{ hashFiles('web/package-lock.json') }}-${{ hashFiles('web/src/**') }}
+          restore-keys: |
+            next-${{ hashFiles('web/package-lock.json') }}-
+            next-
+
+      - name: Сборка статики
+        working-directory: web
+        run: npm run build
+
+      - name: Экспорт существует
+        # `output: "export"` молча не срабатывает, если в дерево попал
+        # серверный код (route handler, `dynamic`): сборка зелёная, а out/
+        # пустой — и образ уезжает без интерфейса.
+        run: test -d web/out && test -f web/out/index.html

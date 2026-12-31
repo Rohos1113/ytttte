@@ -1,0 +1,855 @@
+@import "tailwindcss";
+
+@font-face { font-family: "Rubik"; src: url("/fonts/Rubik-Light.ttf") format("truetype"); font-weight: 300; font-style: normal; font-display: swap; }
+@font-face { font-family: "Rubik"; src: url("/fonts/Rubik-LightItalic.ttf") format("truetype"); font-weight: 300; font-style: italic; font-display: swap; }
+@font-face { font-family: "Rubik"; src: url("/fonts/Rubik-Regular.ttf") format("truetype"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Rubik"; src: url("/fonts/Rubik-Italic.ttf") format("truetype"); font-weight: 400; font-style: italic; font-display: swap; }
+@font-face { font-family: "Rubik"; src: url("/fonts/Rubik-Medium.ttf") format("truetype"); font-weight: 500; font-style: normal; font-display: swap; }
+@font-face { font-family: "Rubik"; src: url("/fonts/Rubik-MediumItalic.ttf") format("truetype"); font-weight: 500; font-style: italic; font-display: swap; }
+@font-face { font-family: "Rubik"; src: url("/fonts/Rubik-Bold.ttf") format("truetype"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "Rubik"; src: url("/fonts/Rubik-BoldItalic.ttf") format("truetype"); font-weight: 700; font-style: italic; font-display: swap; }
+@font-face { font-family: "Rubik"; src: url("/fonts/Rubik-Black.ttf") format("truetype"); font-weight: 900; font-style: normal; font-display: swap; }
+@font-face { font-family: "Rubik"; src: url("/fonts/Rubik-BlackItalic.ttf") format("truetype"); font-weight: 900; font-style: italic; font-display: swap; }
+
+:root {
+  --font-inter: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-jetbrains-mono: "JetBrains Mono", Consolas, "SF Mono", Menlo, Monaco, monospace;
+}
+
+html body, html body.font-sans { font-family: "Rubik", var(--font-inter), system-ui, "Segoe UI", Roboto, sans-serif; }
+
+/*
+ * video-pipeline — Canon C (airy black)
+ *  - Преобладающий чёрный, воздух, hairline 1px
+ *  - Акцент: pale lime (редко)
+ *  - Круглые цветные ноды на canvas
+ *  - Шрифты: Manrope (UI), IBM Plex Mono (code)
+ */
+
+@theme {
+  --font-sans: "Rubik", var(--font-inter), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
+  --font-mono: var(--font-jetbrains-mono), "JetBrains Mono", Consolas, "SF Mono", Menlo, Monaco, monospace;
+
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-full: 9999px;
+}
+
+@layer base {
+  body {
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11", "tnum";
+    letter-spacing: -0.01em;
+    -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+}
+
+:root {
+  --background: 0 0% 100%;
+  --foreground: 240 10% 4%;
+  --card: 0 0% 100%;
+  --card-foreground: 240 10% 4%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 240 10% 4%;
+  --primary: 169.8 62.1% 44.5%;
+  --primary-foreground: 0 0% 4%;
+  --secondary: 240 5% 96%;
+  --secondary-foreground: 240 10% 10%;
+  --muted: 240 5% 96%;
+  --muted-foreground: 240 4% 46%;
+  --accent: 240 5% 96%;
+  --accent-foreground: 240 10% 10%;
+  --destructive: 0 84% 60%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 240 6% 90%;
+  --input: 240 6% 90%;
+  --ring: 188 86% 53%;
+
+  --success: 142 70% 45%;
+  --warning: 38 92% 50%;
+  --info: 199 89% 48%;
+
+  --canvas-bg: 240 5% 98%;
+  --canvas-grid: 240 6% 88%;
+}
+
+.dark {
+  /* Canon C: void black + airy hairlines + cyan/turquoise accents */
+  --background: 0 0% 2%;
+  --foreground: 0 0% 94%;
+  --card: 0 0% 5%;
+  --card-foreground: 0 0% 94%;
+  --popover: 0 0% 5%;
+  --popover-foreground: 0 0% 94%;
+  --primary: 169.8 62.1% 44.5%;
+  --primary-foreground: 0 0% 4%;
+  --secondary: 0 0% 8%;
+  --secondary-foreground: 0 0% 88%;
+  --muted: 0 0% 7%;
+  --muted-foreground: 0 0% 48%;
+  --accent: 0 0% 9%;
+  --accent-foreground: 0 0% 94%;
+  --destructive: 0 72% 55%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 0 0% 100% / 0.08;
+  --input: 0 0% 100% / 0.06;
+  --ring: 188 86% 53%;
+
+  --success: 142 55% 48%;
+  --warning: 38 92% 58%;
+  --info: 199 80% 55%;
+
+  --canvas-bg: 0 0% 1.5%;
+  --canvas-grid: 0 0% 100% / 0.03;
+}
+
+@theme inline {
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+  --color-card: hsl(var(--card));
+  --color-card-foreground: hsl(var(--card-foreground));
+  --color-popover: hsl(var(--popover));
+  --color-popover-foreground: hsl(var(--popover-foreground));
+  --color-primary: hsl(var(--primary));
+  --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-secondary: hsl(var(--secondary));
+  --color-secondary-foreground: hsl(var(--secondary-foreground));
+  --color-muted: hsl(var(--muted));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+  --color-accent: hsl(var(--accent));
+  --color-accent-foreground: hsl(var(--accent-foreground));
+  --color-destructive: hsl(var(--destructive));
+  --color-destructive-foreground: hsl(var(--destructive-foreground));
+  --color-border: hsl(var(--border));
+  --color-input: hsl(var(--input));
+  --color-ring: hsl(var(--ring));
+  --color-success: hsl(var(--success));
+  --color-warning: hsl(var(--warning));
+  --color-info: hsl(var(--info));
+  --color-canvas-bg: hsl(var(--canvas-bg));
+  --color-canvas-grid: hsl(var(--canvas-grid));
+}
+
+* {
+  border-color: hsl(var(--border));
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  font-family: var(--font-sans);
+  font-feature-settings: "rlig" 1, "calt" 1, "ss01" 1;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  letter-spacing: -0.01em;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: hsl(0 0% 100% / 0.08);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: hsl(0 0% 100% / 0.14);
+}
+
+.react-flow {
+  background: hsl(var(--canvas-bg));
+}
+.react-flow__attribution {
+  display: none !important;
+}
+.react-flow__controls {
+  background: hsl(var(--card) / 0.85);
+  border: 1px solid hsl(0 0% 100% / 0.08);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  box-shadow: 0 8px 32px rgb(0 0 0 / 0.45);
+  backdrop-filter: blur(12px);
+}
+.react-flow__controls-button {
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid hsl(0 0% 100% / 0.06);
+  color: hsl(var(--foreground));
+}
+.react-flow__controls-button:last-child {
+  border-bottom: none;
+}
+.react-flow__controls-button:hover {
+  background: hsl(var(--accent));
+}
+.react-flow__minimap {
+  background: #0c0c0e !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  border-radius: 10px !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  backdrop-filter: blur(12px);
+  overflow: hidden;
+}
+.react-flow__minimap-mask {
+  fill: rgba(0, 0, 0, 0.65) !important;
+  stroke: rgba(255, 255, 255, 0.4) !important;
+  stroke-width: 1.5 !important;
+}
+.react-flow__edge-path,
+.react-flow__edge .soft-thread-edge-path {
+  stroke: rgba(255, 255, 255, 0.5);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+.react-flow__edge.selected .react-flow__edge-path,
+.react-flow__edge:focus .react-flow__edge-path,
+.react-flow__edge.selected .soft-thread-edge-path {
+  stroke: hsl(142 70% 50% / 0.9);
+  stroke-width: 2.2;
+  filter: drop-shadow(0 0 6px hsl(142 70% 50% / 0.45));
+}
+
+:focus-visible {
+  outline: 1px solid hsl(var(--ring) / 0.7);
+  outline-offset: 2px;
+}
+
+@keyframes glow-pulse {
+  /* Работающая нода — мягкое янтарно-золотое неоновое дыхание */
+  0%, 100% { box-shadow: 0 0 16px 2px hsl(43 96% 56% / 0.35); }
+  50% { box-shadow: 0 0 28px 6px hsl(43 96% 56% / 0.15); }
+}
+.glow-running {
+  animation: glow-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes pulse-soft {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.6; }
+}
+.pulse-soft {
+  animation: pulse-soft 1.6s ease-in-out infinite;
+}
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border-radius: 9999px;
+  padding: 0.15rem 0.5rem;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: lowercase;
+  letter-spacing: 0.02em;
+  border: 1px solid hsl(0 0% 100% / 0.12);
+}
+
+.premium-tray {
+  animation: tray-slide-up 0.28s ease-out;
+}
+
+.premium-sheet {
+  background: linear-gradient(
+    165deg,
+    hsl(0 0% 4% / 0.98) 0%,
+    hsl(0 0% 3% / 0.99) 55%,
+    hsl(0 0% 5% / 0.98) 100%
+  );
+  border-color: hsl(0 0% 100% / 0.08) !important;
+}
+
+@keyframes tray-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes node-v-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(-4px); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+.node-v-menu {
+  animation: node-v-in 0.22s ease-out;
+}
+
+.react-flow__node {
+  overflow: visible !important;
+}
+
+.canon-node-orb {
+  box-shadow:
+    0 0 0 1px hsl(0 0% 100% / 0.06),
+    0 12px 40px hsl(0 0% 0% / 0.55),
+    inset 0 1px 0 hsl(0 0% 100% / 0.08);
+  transition:
+    transform 0.2s ease,
+    box-shadow 0.2s ease,
+    border-color 0.2s ease;
+}
+.canon-node-orb:hover {
+  transform: translateY(-2px);
+  box-shadow:
+    0 0 0 1px hsl(var(--primary) / 0.28),
+    0 16px 48px hsl(0 0% 0% / 0.6),
+    inset 0 1px 0 hsl(0 0% 100% / 0.1);
+}
+
+.premium-node-glow {
+  box-shadow:
+    0 0 0 1px hsl(0 0% 100% / 0.06),
+    0 8px 32px hsl(0 0% 0% / 0.45),
+    inset 0 1px 0 hsl(0 0% 100% / 0.04);
+}
+
+.neural-node-glow {
+  box-shadow:
+    0 0 0 1px hsl(88 85% 58% / 0.1),
+    0 8px 40px hsl(0 0% 0% / 0.5),
+    inset 0 1px 0 hsl(0 0% 100% / 0.06);
+}
+
+.neural-canvas-bg {
+  background:
+    radial-gradient(ellipse 70% 50% at 50% 30%, hsl(88 40% 12% / 0.12), transparent 55%),
+    radial-gradient(ellipse 50% 40% at 85% 80%, hsl(200 30% 12% / 0.1), transparent 50%),
+    hsl(var(--background));
+}
+
+.react-flow.neural-flow .react-flow__edge-path,
+.react-flow.neural-flow .soft-thread-edge-path {
+  stroke: rgba(255, 255, 255, 0.5);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  filter: none;
+}
+
+/* Пунктир-нити: короткие точки, скруглённые концы, без ломаных углов path */
+.react-flow.neural-flow .react-flow__edge.animated path,
+.react-flow .react-flow__edge.animated path {
+  stroke-dasharray: 5 6;
+  animation: soft-thread-flow 2.8s linear infinite;
+}
+
+@keyframes soft-thread-flow {
+  to {
+    stroke-dashoffset: -21;
+  }
+}
+
+.react-flow.neural-flow .react-flow__connection-path,
+.react-flow__connection-path {
+  stroke: rgba(255, 255, 255, 0.6);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-dasharray: 5 6;
+}
+
+.react-flow__edge.excel-lane-edge .react-flow__edge-path,
+.react-flow__edge.excel-lane-edge .soft-thread-edge-path {
+  stroke: rgba(255, 255, 255, 0.5);
+  stroke-width: 2;
+}
+
+.btn-airy {
+  border: 1px solid hsl(0 0% 100% / 0.1);
+  background: hsl(0 0% 100% / 0.02);
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.btn-airy:hover {
+  border-color: hsl(0 0% 100% / 0.18);
+  background: hsl(0 0% 100% / 0.05);
+}
+
+select.studio-select {
+  color: hsl(var(--foreground));
+  background-color: hsl(var(--card));
+}
+select.studio-select option {
+  color: hsl(240 10% 6%);
+  background-color: hsl(0 0% 100%);
+}
+select.studio-select option:checked,
+select.studio-select option:hover {
+  background-color: hsl(240 5% 92%);
+  color: hsl(240 10% 6%);
+}
+
+/* Доска монтажа: refetch без пустого экрана — бегущая полоска под шапкой */
+@keyframes montage-sweep {
+  0% {
+    transform: translateX(-100%);
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(300%);
+    opacity: 0.35;
+  }
+}
+
+.animate-montage-sweep {
+  animation: montage-sweep 1.1s ease-in-out infinite;
+}
+
+@keyframes node-model-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.node-model-card {
+  animation: node-model-card-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+
+
+input[type="number"]:focus,
+input[type="number"]:focus-visible,
+input[type="text"]:focus,
+input[type="text"]:focus-visible {
+  border-color: #22d3ee !important;
+  box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.55), 0 0 20px rgba(6, 182, 212, 0.25) !important;
+  outline: none !important;
+}
+
+
+
+/* Expanded inline node menu (and its prompt detail overlay) above other nodes */
+.react-flow__node:has([data-inline-studio]) {
+  z-index: 2000 !important;
+}
+
+
+/* ---- Inline node menu: unified dark design for all legacy controls ---- */
+.vp-menu, .vp-menu * { font-family: Rubik, ui-sans-serif, system-ui, sans-serif; }
+.vp-menu .font-mono, .vp-menu .font-mono * { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.vp-menu input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]),
+.vp-menu select,
+.vp-menu textarea {
+  background: rgba(0, 0, 0, 0.35) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 8px !important;
+  color: rgba(255, 255, 255, 0.92) !important;
+  box-shadow: none !important;
+}
+.vp-menu input:focus, .vp-menu select:focus, .vp-menu textarea:focus {
+  border-color: rgba(255, 255, 255, 0.32) !important;
+  outline: none !important;
+}
+.vp-menu button { border-radius: 8px; }
+.vp-menu section:not([data-keep-bg]), .vp-menu fieldset:not([data-keep-bg]),
+.vp-menu [class*="bg-amber-"]:not([data-keep-bg]), .vp-menu [class*="bg-cyan-"]:not([data-keep-bg]), .vp-menu [class*="bg-teal-"]:not([data-keep-bg]),
+.vp-menu [class*="bg-sky-"]:not([data-keep-bg]), .vp-menu [class*="bg-violet-"]:not([data-keep-bg]), .vp-menu [class*="bg-emerald-"]:not([data-keep-bg]) {
+  background-color: rgba(0, 0, 0, 0.28) !important;
+  border-radius: 10px !important;
+}
+.vp-menu section, .vp-menu fieldset,
+.vp-menu [class*="border-amber-"], .vp-menu [class*="border-cyan-"], .vp-menu [class*="border-teal-"],
+.vp-menu [class*="border-sky-"], .vp-menu [class*="border-violet-"], .vp-menu [class*="border-emerald-"] {
+  border-color: rgba(255, 255, 255, 0.07) !important;
+}
+.vp-menu [class*="text-amber-"], .vp-menu [class*="text-cyan-"], .vp-menu [class*="text-teal-"],
+.vp-menu [class*="text-sky-"], .vp-menu [class*="text-violet-"] { color: rgba(255, 255, 255, 0.82) !important; }
+.vp-menu [class*="shadow-"] { box-shadow: none !important; }
+.vp-menu .rounded-xl, .vp-menu .rounded-2xl, .vp-menu .rounded-md, .vp-menu .rounded-lg { border-radius: 10px !important; }
+/* primary (colored) action buttons -> neutral light buttons */
+.vp-menu button[class*="bg-cyan-6"]:not([data-keep-bg]), .vp-menu button[class*="bg-sky-6"]:not([data-keep-bg]), .vp-menu button[class*="bg-teal-6"]:not([data-keep-bg]),
+.vp-menu button[class*="bg-emerald-6"]:not([data-keep-bg]), .vp-menu button[class*="bg-amber-6"]:not([data-keep-bg]), .vp-menu button[class*="bg-primary"]:not([data-keep-bg]) {
+  background: rgba(255, 255, 255, 0.92) !important;
+  color: #0b0b0d !important;
+  border: 1px solid transparent !important;
+}
+.vp-menu button[class*="bg-cyan-6"]:not([data-keep-bg]):hover, .vp-menu button[class*="bg-sky-6"]:not([data-keep-bg]):hover, .vp-menu button[class*="bg-teal-6"]:not([data-keep-bg]):hover,
+.vp-menu button[class*="bg-emerald-6"]:not([data-keep-bg]):hover, .vp-menu button[class*="bg-amber-6"]:not([data-keep-bg]):hover, .vp-menu button[class*="bg-primary"]:not([data-keep-bg]):hover {
+  background: #ffffff !important;
+}
+/* catalog + results containers follow the translucent card look */
+.vp-menu .bg-\[\#26262b\] { background-color: rgba(18, 18, 22, 0.55) !important; border-color: rgba(255, 255, 255, 0.07) !important; }
+.vp-menu .bg-\[\#141417\] { background-color: rgba(0, 0, 0, 0.35) !important; }
+.vp-menu .bg-white\/5 { background-color: rgba(0, 0, 0, 0.3) !important; }
+
+.vp-menu .vp-detail { background-color: #17171b !important; }
+.vp-menu .vp-detail .bg-\[\#141417\] { background-color: #202026 !important; }
+.vp-menu .vp-detail .bg-\[\#1d1d22\] { background-color: #26262c !important; }
+.vp-menu .vp-head-img { background-color: #141417; }
+
+/* expanded node menu: dim dark controls; white only for explicit active states */
+[data-inline-studio] :is(button, select, input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea, [role=tab], [role=combobox]):not([data-keep-bg]):not(.bg-white):not([data-state=active]):not([aria-selected=true]):not([aria-checked=true]):not([data-state=checked]) {
+  background-color: rgba(0, 0, 0, 0.62) !important;
+  border-color: rgba(255, 255, 255, 0.1);
+}
+[data-inline-studio] :is(button, [role=tab]):not([data-keep-bg]):not(.bg-white):not([data-state=active]):not([aria-selected=true]):not([aria-checked=true]):not([data-state=checked]):hover {
+  background-color: rgba(0, 0, 0, 0.5) !important;
+}
+
+/* edges: readable dashed lines */
+.react-flow .react-flow__edge .react-flow__edge-path,
+.react-flow .react-flow__edge .soft-thread-edge-path { stroke-dasharray: 5 6; }
+
+/* tight dark backdrop directly under text on pictures */
+.vp-hl { background: rgba(0,0,0,0.42); padding: 2px 6px; border-radius: 10px; box-shadow: 0 0 10px 7px rgba(0,0,0,0.42); -webkit-box-decoration-break: clone; box-decoration-break: clone; text-shadow: 0 1px 3px rgba(0,0,0,0.8); }
+
+/* expanded node menu: one solid black body below the header (no grey layered panels) */
+[data-inline-studio] aside *:not(.bg-white):not([data-state=active]):not([data-state=checked]):not([aria-checked=true]):not([aria-selected=true]):not([role=switch]):not([class*="bg-cyan"]):not([class*="bg-teal"]):not([class*="bg-red"]):not([class*="bg-emerald"]):not([class*="bg-sky"]):not([class*="bg-amber"]):not([class*="bg-yellow"]):not(svg):not(svg *):not(img):not(video):not([data-keep-bg]) {
+  background-color: transparent !important;
+  border-color: rgba(255, 255, 255, 0.07) !important;
+}
+[data-inline-studio] aside :is(input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select) {
+  background-color: #0a0a0a !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+}
+[data-inline-studio] aside :is(button, [role=tab]):not(.bg-white):not([data-state=active]):not([aria-selected=true]):hover {
+  background-color: rgba(255, 255, 255, 0.05) !important;
+}
+
+/* node settings tab: studio typography & grouping */
+[data-vp-settings] { font-family: Rubik, sans-serif; font-size: 14px; }
+[data-vp-settings] section { border: 1px solid rgba(255,255,255,0.07) !important; border-radius: 10px !important; padding: 14px !important; box-shadow: none !important; }
+[data-vp-settings] section > h3, [data-vp-settings] section > div > h3, [data-vp-settings] h3 { font-size: 11px !important; font-weight: 500 !important; letter-spacing: 0.12em; text-transform: uppercase; color: rgba(255,255,255,0.55) !important; }
+[data-vp-settings] .text-sm { font-size: 14px !important; }
+[data-vp-settings] .text-xs, [data-vp-settings] .text-\[10px\], [data-vp-settings] .text-\[11px\] { font-size: 12.5px !important; color: rgba(255,255,255,0.5); }
+[data-vp-settings] [class*="ring-2"] { --tw-ring-color: rgba(255,255,255,0.55) !important; }
+
+/* settings tab: flat list, no box-in-box */
+[data-vp-settings] *:not(input):not(textarea):not(select):not(button):not([data-keep-bg]) { border-width: 0 !important; box-shadow: none !important; }
+[data-vp-settings] :is(section, div[class*="rounded"]):not(button):not([data-keep-bg]) { padding-left: 0 !important; padding-right: 0 !important; }
+[data-vp-settings] section + section, [data-vp-settings] [data-vp-prompt-block] { border-top: 1px solid rgba(255,255,255,0.07) !important; padding-top: 14px !important; }
+
+/* Orchestrator emerald wave pulse animation (left sidebar rail) */
+@keyframes orch-emerald-wave {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.85;
+    border-color: rgba(52, 211, 153, 0.85);
+    box-shadow: 0 0 8px rgba(16, 185, 129, 0.5);
+  }
+  40% {
+    opacity: 0.5;
+  }
+  75% {
+    transform: scale(2.05);
+    opacity: 0;
+    border-color: rgba(5, 150, 105, 0);
+    box-shadow: 0 0 16px rgba(16, 185, 129, 0);
+  }
+  100% {
+    transform: scale(2.05);
+    opacity: 0;
+    border-color: transparent;
+    box-shadow: none;
+  }
+}
+
+.animate-orch-wave {
+  animation: orch-emerald-wave 2s cubic-bezier(0.2, 0.8, 0.25, 1) infinite;
+}
+
+.animate-orch-wave-delayed {
+  animation: orch-emerald-wave 2s cubic-bezier(0.2, 0.8, 0.25, 1) infinite;
+  animation-delay: 0.65s;
+}
+
+.node-execution-progress-running {
+  border-color: rgb(251 191 36 / 0.6);
+  background: rgb(23 20 14 / 0.95);
+  color: rgb(252 211 77);
+  box-shadow: 0 0 18px rgb(245 158 11 / 0.35);
+}
+.node-execution-progress-done {
+  border-color: rgb(16 185 129 / 0.5);
+  background: rgb(13 22 18 / 0.95);
+  color: rgb(110 231 183);
+  box-shadow: 0 0 16px rgb(16 185 129 / 0.25);
+}
+.node-execution-progress-idle {
+  border-color: hsl(var(--foreground) / 0.2);
+  background: hsl(var(--card) / 0.95);
+  color: hsl(var(--muted-foreground));
+}
+.node-execution-progress-failed {
+  border-color: hsl(var(--destructive) / 0.6);
+  background: hsl(var(--card) / 0.95);
+  color: hsl(var(--destructive));
+}
+
+/* ==========================================================================
+   Адаптив: телефоны 360–430px и планшеты
+   Слой общий, поверх Tailwind-классов; десктоп не меняется.
+   ========================================================================== */
+
+/* 1. Страница не шире вьюпорта. `clip` (где поддержан) не ломает position: sticky. */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+html,
+body {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+@supports (overflow: clip) {
+  html,
+  body {
+    overflow-x: clip;
+  }
+}
+
+/* 2. Длинные строки (id, URL, base64, промты) переносятся, а не растягивают layout. */
+body {
+  overflow-wrap: break-word;
+}
+
+/* 3. Модалки и окна: на телефоне — во весь экран, с учётом safe-area.
+      Оверлеи с role="dialog" и фиксированным inset-0 растягиваем на весь экран. */
+@media (max-width: 767.98px) {
+  body {
+    overflow-wrap: anywhere;
+  }
+
+  /* 3.1. Radix-окна, свёрстанные не через ui/dialog (crypto-модалка, промты кадров,
+          админские окна): убираем внешние отступы, чтобы контент получил всю ширину. */
+  [role="dialog"].fixed.inset-0 {
+    padding: 0 !important;
+    align-items: stretch !important;
+  }
+  [role="dialog"].fixed.inset-0 > * {
+    max-width: 100vw !important;
+    max-height: 100dvh !important;
+  }
+  /* 3.2. Текст внутри любых диалогов переносится по словам и не создаёт горизонтальный скролл. */
+  [role="dialog"] {
+    overflow-wrap: anywhere;
+  }
+  [role="dialog"] :where(p, li, dd, dt, td, th, span, div) {
+    min-width: 0;
+  }
+  /* 3.3. Кнопки в модалках/панелях — не меньше 36px по высоте (палец, а не курсор). */
+  [role="dialog"] button,
+  [data-rail-panel] button,
+  [data-user-panel] button {
+    min-height: 36px;
+  }
+  [data-rail-panel] button,
+  [data-user-panel] button {
+    min-width: 36px;
+  }
+  /* Кнопки в поповере настроек и переключателе языка — тоже под палец. */
+  .app-shell nav .absolute.left-full button,
+  .app-shell nav [data-lang-switch] button {
+    min-height: 36px;
+    min-width: 32px;
+  }
+  [role="dialog"] input,
+  [role="dialog"] select,
+  [role="dialog"] textarea,
+  [data-rail-panel] input,
+  [data-rail-panel] select,
+  [data-user-panel] input {
+    min-height: 40px;
+  }
+  /* 3.35. iOS не зумит страницу при фокусе в поле: на телефоне поля не мельче 16px. */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+  /* 3.4. Таблицы внутри диалогов и панелей скроллятся по горизонтали, а не ломают окно. */
+  [role="dialog"] table,
+  [data-rail-panel] table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* 4. Оболочка студии: левая рельса превращается в нижнюю навигацию. */
+  .app-shell {
+    height: 100dvh;
+    max-width: 100vw;
+    padding-bottom: calc(58px + env(safe-area-inset-bottom, 0px));
+  }
+  .app-shell nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    top: auto;
+    z-index: 40;
+    width: 100%;
+    height: calc(58px + env(safe-area-inset-bottom, 0px));
+    padding: 4px max(6px, env(safe-area-inset-left, 0px)) calc(4px + env(safe-area-inset-bottom, 0px))
+      max(6px, env(safe-area-inset-right, 0px));
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 2px;
+    border-right: 0;
+    border-top: 1px solid rgb(255 255 255 / 0.08);
+    background: #0e0e10;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .app-shell nav::-webkit-scrollbar {
+    display: none;
+  }
+  .app-shell nav > * {
+    flex: 0 0 auto;
+  }
+  /* Распорки, раздвигавшие рельсу по вертикали, в горизонтальной ленте не нужны. */
+  .app-shell nav > div.min-h-2 {
+    display: none;
+  }
+  .app-shell nav > a {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 42px;
+    height: 44px;
+  }
+  .app-shell nav > a img {
+    width: 34px;
+    margin-bottom: 0;
+  }
+  /* Пункты рельсы: иконка над подписью, удобная зона нажатия. */
+  .app-shell nav > button,
+  .app-shell nav > .relative > button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .app-shell nav > button.w-\[62px\],
+  .app-shell nav > button.w-\[56px\] {
+    width: auto;
+    min-width: 56px;
+    padding: 3px 6px;
+  }
+  .app-shell nav > button.h-10,
+  .app-shell nav > .relative > button.h-10 {
+    width: 44px;
+    height: 44px;
+  }
+  .app-shell nav > [data-lang-switch] {
+    margin: 0 2px;
+  }
+  /* Настройки из всплывающей колонки превращаются в лист над нижней лентой. */
+  .app-shell nav .absolute.left-full {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    top: auto;
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+    width: auto;
+    margin-left: 0;
+    z-index: 45;
+    max-height: calc(100dvh - 96px - env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+    border-radius: 14px;
+  }
+  /* Панели рельсы (Хранилище, Оплата, Выплаты) — лист над нижней лентой во всю ширину. */
+  [data-rail-panel] {
+    position: fixed !important;
+    left: 8px !important;
+    right: 8px !important;
+    top: auto !important;
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;
+    width: auto !important;
+    max-width: none !important;
+    max-height: calc(100dvh - 88px - env(safe-area-inset-bottom, 0px)) !important;
+    z-index: 45 !important;
+    overflow: hidden;
+  }
+  [data-user-panel] {
+    position: fixed !important;
+    left: 8px !important;
+    right: 8px !important;
+    top: auto !important;
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;
+    width: auto !important;
+    max-width: none !important;
+    max-height: calc(100dvh - 88px - env(safe-area-inset-bottom, 0px)) !important;
+    z-index: 45 !important;
+  }
+
+  /* 4.5. Админка: выдвижная панель на телефоне — во всю ширину. */
+  [data-admin-drawer] {
+    width: 100vw !important;
+    max-width: 100vw !important;
+  }
+
+  /* 4.6. Канвас: мини-карта на телефоне меньше, чтобы не закрывать ноды. */
+  .react-flow__minimap {
+    width: 112px !important;
+    height: 76px !important;
+  }
+
+  /* 5. Канвас: служебные оверлеи не должны занимать весь экран. */
+  .app-shell main .absolute.left-4.top-4 {
+    left: 8px;
+    top: 8px;
+  }
+  /* Горизонтальные ленты фильтров/чипов скроллятся, а не переносятся в кашу. */
+  .vp-hscroll {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .vp-hscroll::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* 6. Планшеты: плотные двухколоночные раскладки не должны зажимать контент. */
+@media (min-width: 768px) and (max-width: 1023.98px) {
+  .app-shell {
+    max-width: 100vw;
+  }
+  .app-shell main {
+    min-width: 0;
+  }
+}
+
+/* 7. Мелкие телефоны (360–390px): уменьшаем чрезмерные фиксированные отступы. */
+@media (max-width: 430px) {
+  .app-shell main .absolute.left-4.top-4 {
+    left: 6px;
+    top: 6px;
+  }
+  [data-rail-panel],
+  [data-user-panel] {
+    left: 6px !important;
+    right: 6px !important;
+  }
+}
+

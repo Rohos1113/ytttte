@@ -1,0 +1,267 @@
+# Сборка образа в GHCR и выкладка на VPS.
+#
+# **Порядок обязателен: сперва гейт, потом образ.** Workflow вызывает `ci.yml`
+# и продолжает только если тот зелёный. Собрать образ параллельно проверкам
+# быстрее ровно до первого раза, когда сломанный образ окажется в реестре с
+# тегом `latest`: `docker compose pull` на VPS не спрашивает, проходил ли код
+# тесты.
+#
+# **Деплой отдельным job с environment.** GitHub спросит подтверждение, если у
+# environment `production` настроен reviewer — и это единственное место, где
+# человек может остановить выкладку. Настраивается в Settings → Environments,
+# кодом не задаётся намеренно: право на паузу не должно править тот же, кто
+# правит код.
+name: Release
+
+on:
+  push:
+    branches: ["main", "test"]
+    # Тег вида v1.4.0 даёт неподвижный образ, к которому можно откатиться.
+    tags: ["v*"]
+    # Правки документации не двигают образ. Дорого не время сборки, а
+    # перезапуск студии посреди работы оператора.
+    paths-ignore:
+      - "docs/**"
+      - "ai-pack/**"
+      - "**/*.md"
+      - ".claude/**"
+      # Сами workflow в образ не попадают; их правка не повод собирать и
+      # перезапускать студию. Гейт на них всё равно идёт: policy.yml.
+      - ".github/workflows/**"
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Выкатывать на VPS после сборки"
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  gate:
+    name: Гейт
+    uses: ./.github/workflows/ci.yml
+    # Вызванный workflow получает свои разрешения, а не наследует их: без
+    # этой строки gitleaks внутри останется без GITHUB_TOKEN и упадёт на
+    # первом же прогоне.
+    permissions:
+      contents: read
+      security-events: write
+
+  build:
+    name: Образ → GHCR
+    needs: gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      # Нужен для подписи образа через OIDC (cosign keyless).
+      id-token: write
+
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      tags: ${{ steps.meta.outputs.tags }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Вход в реестр
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          # Токен job-а, отдельный секрет заводить не нужно: пакет живёт в том
+          # же аккаунте, что и репозиторий.
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Теги и метки
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,format=long
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=v2,enable=${{ github.ref == 'refs/heads/test' }}
+          labels: |
+            org.opencontainers.image.title=Видеостудия
+            org.opencontainers.image.description=Конвейер коротких вертикальных роликов
+
+      - name: Сборка и публикация
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # Кэш слоёв в самом реестре: раннер каждый раз чистый, без него
+          # `npm ci` и установка колёс идут заново на каждую сборку.
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: true
+          sbom: true
+
+      - name: Установка cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Подпись образа
+        # Keyless: ключей хранить не надо, подпись привязана к workflow и репо.
+        # Подписывается ДАЙДЖЕСТ, а не тег: тег подвижен, и подпись под ним
+        # означала бы «подписано то, что сейчас называется latest».
+        #
+        # Проверить на VPS:
+        #   cosign verify ghcr.io/<owner>/<repo>@sha256:… \
+        #     --certificate-identity-regexp '^https://github.com/<owner>/<repo>/' \
+        #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+        run: |
+          IMAGE_LOWER=$(echo "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}" | tr '[:upper:]' '[:lower:]')
+          cosign sign --yes \
+            "${IMAGE_LOWER}@${{ steps.push.outputs.digest }}"
+
+      - name: Что уехало
+        run: |
+          echo "### Образ собран" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "${{ steps.meta.outputs.tags }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "digest: ${{ steps.push.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: Выкладка на VPS
+    needs: build
+    # Выкладка включается ЯВНО переменной `DEPLOY_ENABLED=true`
+    # (Settings → Secrets and variables → Actions → Variables).
+    #
+    # По умолчанию выключена намеренно: пока VPS не заведён, шаг падал бы на
+    # каждом релизе — «красный деплой» стал бы нормой, и настоящую поломку в
+    # нём перестали бы замечать. Образ при этом собирается и кладётся в GHCR
+    # как обычно.
+    if: |
+      vars.DEPLOY_ENABLED == 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.deploy)
+    runs-on: ubuntu-latest
+    # `packages: read` — чтобы токеном ЭТОГО прогона можно было скачать образ
+    # на VPS (см. шаг «Pull и рестарт»).
+    permissions:
+      contents: read
+      packages: read
+    environment:
+      name: production
+      url: ${{ vars.STUDIO_URL }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ключ SSH
+        # Ключ отдельный, только под деплой, и лучше с ограничением команды в
+        # authorized_keys (`command="…deploy.sh"`). Секреты и переменные:
+        #   secrets.VPS_SSH_KEY   — приватный ключ деплой-пользователя
+        #   secrets.VPS_HOST      — адрес VPS
+        #   secrets.VPS_USER      — пользователь на VPS
+        #   secrets.VPS_KNOWN_HOSTS — вывод `ssh-keyscan <host>`
+        #   vars.VPS_PATH         — каталог с docker-compose.yml (по умолчанию /opt/studio)
+        run: |
+          install -m 700 -d ~/.ssh
+          echo "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          # known_hosts из секрета, а не `StrictHostKeyChecking=no`: отключить
+          # проверку значит согласиться на подмену сервера при первом же
+          # перехвате, а деплой ходит с правом запускать контейнеры.
+          echo "${{ secrets.VPS_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Pull и рестарт
+        env:
+          VPS_PATH: ${{ vars.VPS_PATH || '/opt/studio' }}
+          IMAGE_RAW: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          IMAGE=$(echo "$IMAGE_RAW" | tr '[:upper:]' '[:lower:]')
+          # Образ передаётся ДАЙДЖЕСТОМ, а не тегом `latest`. Тег к моменту
+          # выкладки может уже указывать на следующую сборку — и уедет не то,
+          # что прошло гейт в этом прогоне.
+          #
+          # Команда собирается локально и уходит одной строкой: вкладывать
+          # кавычки в кавычки внутри ssh — верный способ получить `cd` в
+          # домашний каталог вместо каталога студии, причём молча.
+          # Логин в реестр — токеном ЭТОГО прогона, а не PAT'ом, лежащим на
+          # сервере. Долгоживущий токен там уже протухал: сборка зелёная,
+          # образ в реестре, а выкладка падает `denied` — и узнаём об этом
+          # только когда встала выкладка (2026-09-15). Токен прогона живёт,
+          # пока идёт прогон, ограничен этим репозиторием и гаснет сам.
+          # Пароль уходит через stdin: в списке процессов на сервере его быть
+          # не должно.
+          printf '%s' "$GH_TOKEN" | ssh -o BatchMode=yes "${VPS_USER}@${VPS_HOST}" \
+            -- 'docker login ghcr.io -u '"$GH_ACTOR"' --password-stdin'
+
+          # Синхронизация библиотеки мастер-промтов из репозитория на VPS с очисткой удалённых файлов
+          ssh -o BatchMode=yes "${VPS_USER}@${VPS_HOST}" -- "rm -rf $VPS_PATH/prompts"
+          tar -czf - prompts/ | ssh -o BatchMode=yes "${VPS_USER}@${VPS_HOST}" \
+            -- "tar -xzf - -C $VPS_PATH && chmod -R a+rX $VPS_PATH/prompts"
+
+          # Очистка неиспользуемых docker-образов на VPS перед загрузкой нового
+          ssh -o BatchMode=yes "${VPS_USER}@${VPS_HOST}" -- "docker image prune -af || true"
+
+          if [ "${{ github.ref_name }}" = "test" ]; then
+            remote_cmd=$(printf 'cd %q && STUDIO_V2_IMAGE=%q ./deploy.sh v2' \
+              "$VPS_PATH" "${IMAGE}@${DIGEST}")
+          else
+            remote_cmd=$(printf 'cd %q && STUDIO_IMAGE=%q ./deploy.sh' \
+              "$VPS_PATH" "${IMAGE}@${DIGEST}")
+          fi
+          ssh -o BatchMode=yes "${VPS_USER}@${VPS_HOST}" -- "$remote_cmd"
+
+          # Учётные данные на сервере не оставляем: скачивание уже произошло,
+          # дальше они только лежат в ~/.docker/config.json и протухают.
+          ssh -o BatchMode=yes "${VPS_USER}@${VPS_HOST}" -- 'docker logout ghcr.io' || true
+
+      - name: Проверка после выкладки
+        # Деплой без проверки — это «команда прошла», а не «студия работает».
+        # Контейнер может подняться и упасть на миграциях, и узнают об этом
+        # от оператора.
+        env:
+          URL: ${{ github.ref_name == 'test' && 'https://v2.studio.zukiemi.space' || vars.STUDIO_URL }}
+        run: |
+          if [ -z "$URL" ]; then
+            echo "::warning::vars.STUDIO_URL не задан — проверить снаружи нечем"
+            exit 0
+          fi
+
+          # Имя не резолвится — это НЕ провал выкладки. Ровно так выглядит
+          # состояние «сервер поднят, A-запись ещё не заведена»: контейнер
+          # здоров (`deploy.sh` дождался healthcheck), а снаружи его пока
+          # некуда позвать. Красить релиз в этом случае значит приучить не
+          # смотреть на красный деплой — и пропустить настоящий.
+          host=$(printf '%s' "$URL" | sed -E 's#^[a-z]+://##; s#/.*##; s#:.*##')
+          if ! getent hosts "$host" >/dev/null 2>&1; then
+            echo "::warning::$host не резолвится — внешнюю проверку пропускаю. Заведите A-запись."
+            exit 0
+          fi
+
+          for i in $(seq 1 20); do
+            if curl -fsS --max-time 5 "$URL/api/health" | grep -q '"ok"'; then
+              echo "студия отвечает"
+              exit 0
+            fi
+            echo "попытка $i: ещё не отвечает"
+            sleep 6
+          done
+          echo "::error::после выкладки /api/health не ответил за две минуты"
+          exit 1

@@ -1,0 +1,275 @@
+{
+  "version": 1,
+  "group_id": "scenario_intake_start",
+  "title": "Приём сценария: старт 0–8 + картинки + проверка логики",
+  "description": "Стартовая группа для приёма сценария в произвольной форме: 0 · Сценарий → 1 · Логика: приём и каркас → 2 · Диалоги → 3 · Персонажи → 4 · Предметы → 5 · Локации → 6 · Пространство → 7 · Шоты → 8 · Проверка. Камера (9) в группу не входит — решение пользователя 21.12.2026. Отдельная ветка, не заменяет старую цепочку pk_scenes → … → pk_logic. project_meta source_mode=plan. Дополнительно в группу входят три ноды генерации изображений из P7 «очередной тест 2»: Персонажи (hero, читает cast.json / Entity(character) от 3 · Персонажи), Предметы (items, item_descriptions / Entity(prop) от 4 · Предметы), Локации (locations, spatial-layout-v1.json / locations.json от 5 · Локации). Камера (9) по-прежнему не входит.",
+  "category": "planning",
+  "pipeline_mode": "v1",
+  "default_after_type": "topic",
+  "nodes": [
+    {
+      "local_key": "n_topic_0_scenario",
+      "node_type": "topic",
+      "label": "0 · Сценарий",
+      "description": "Вход без LLM: сценарий в произвольной форме. Вставь текст в поле «Тема» (инспектор проекта справа) и сохрани — нода прочитает его как есть. Можно вставить рассказ, сценарий, синопсис, пересказ; длина не ограничена.",
+      "preferred_id": "n_topic_0_scenario",
+      "dx": 0.0,
+      "dy": 0.0
+    },
+    {
+      "local_key": "n_excel_gpt_pk_intake",
+      "node_type": "excel_gpt",
+      "label": "1 · Логика: приём и каркас",
+      "description": "Принимает сценарий из project.topic. Делит на сцены и биты, раскладывает на логичные кадры (единицы), назначает коды c01…/p01…/loc_*, раскладывает данные на «готово / частично / задача», пишет scene_logic.json и Frame-сцены с attrs[логика_сцены]. Промт logic_intake_v1. Вход только project.topic; general_plan не используется.",
+      "preferred_id": "n_excel_gpt_pk_intake",
+      "dx": 380.0,
+      "dy": 0.0,
+      "prompt_variant": "logic_intake_v1",
+      "slot_overflow": true,
+      "operator_config": {
+        "gateStatus": "pass"
+      }
+    },
+    {
+      "local_key": "n_excel_gpt_pk_dialogues_lf",
+      "node_type": "excel_gpt",
+      "label": "2 · Диалоги",
+      "description": "Читает scene_logic.json от ноды 1. Готовые реплики (режим «готово») копирует дословно без LLM, очищая тире/кавычки/ремарки; для задач (режим «задача») и пустых эмоций зовёт LLM (dialogues_lf), но запрещает менять готовый текст. Пишет attrs[речь] и dialogues.json. Если речи в сцене нет — LLM не зовётся.",
+      "preferred_id": "n_excel_gpt_pk_dialogues_lf",
+      "dx": 760.0,
+      "dy": 0.0,
+      "prompt_variant": "dialogues_lf",
+      "slot_overflow": true,
+      "operator_config": {
+        "gateStatus": "pass"
+      }
+    },
+    {
+      "local_key": "n_excel_gpt_pk_cast_lf",
+      "node_type": "excel_gpt",
+      "label": "3 · Персонажи",
+      "description": "Читает scene_logic.json от ноды 1 (нужно.персонажи). Готовые факты переносит дословно, недостающие характер/голос/внешность достраивает LLM и помечает как «выведено»; коллективные записи из двух имён пропускает. Пишет Entity(character) cNN, cast.json; старые коды уводит в архив.",
+      "preferred_id": "n_excel_gpt_pk_cast_lf",
+      "dx": 1140.0,
+      "dy": 0.0,
+      "slot_overflow": true,
+      "operator_config": {
+        "gateStatus": "pass"
+      },
+      "prompt_variant": "cast_lf"
+    },
+    {
+      "local_key": "n_excel_gpt_pk_items_lf",
+      "node_type": "excel_gpt",
+      "label": "4 · Предметы",
+      "description": "Читает scene_logic.json (нужно.предметы). Готовые факты сохраняет дословно, недостающее описание достраивает LLM с пометкой «выведено»; коды без названия/дубли пропускает. Пишет Entity(prop) pNN, project.item_descriptions и items.json.",
+      "preferred_id": "n_excel_gpt_pk_items_lf",
+      "dx": 1520.0,
+      "dy": 0.0,
+      "slot_overflow": true,
+      "operator_config": {
+        "gateStatus": "pass"
+      },
+      "prompt_variant": "items_lf"
+    },
+    {
+      "local_key": "n_excel_gpt_pk_locations_lf",
+      "node_type": "excel_gpt",
+      "label": "5 · Локации",
+      "description": "Строит паспорта мест по сценам и реестру персонажей: spatial-layout-v1.json в обёртке {source_key, adapter_key, plan} + locations.json. Переиспользует проверенный handler P7 под новым ключом; нужен реестр персонажей от ноды 3.",
+      "preferred_id": "n_excel_gpt_pk_locations_lf",
+      "dx": 1900.0,
+      "dy": 0.0,
+      "slot_overflow": true,
+      "operator_config": {
+        "gateStatus": "pass"
+      },
+      "prompt_variant": "locations_passport_ru"
+    },
+    {
+      "local_key": "n_excel_gpt_pk_space_lf",
+      "node_type": "excel_gpt",
+      "label": "6 · Пространство",
+      "description": "По логике (attrs[логика_сцены]), паспортам локаций и реестру предметов строит пространственные кадры «до/после» в attrs[пространственные_кадры] + space_frames.json. Переиспользует handler P7 под новым ключом.",
+      "preferred_id": "n_excel_gpt_pk_space_lf",
+      "dx": 2280.0,
+      "dy": 0.0,
+      "slot_overflow": true,
+      "operator_config": {
+        "gateStatus": "pass"
+      },
+      "prompt_variant": "space_frames_plan_ru"
+    },
+    {
+      "local_key": "n_excel_gpt_pk_shots_lf",
+      "node_type": "excel_gpt",
+      "label": "7 · Шоты",
+      "description": "По сценам, речи, логике (единицы) и пространственным кадрам строит шоты в attrs[кадры] + shots.json. Переиспользует units-mode handler P7 под новым ключом.",
+      "preferred_id": "n_excel_gpt_pk_shots_lf",
+      "dx": 2660.0,
+      "dy": 0.0,
+      "slot_overflow": true,
+      "operator_config": {
+        "gateStatus": "pass"
+      },
+      "prompt_variant": "scenes_to_frames_plan_units_ru"
+    },
+    {
+      "local_key": "n_excel_gpt_pk_audit_lf",
+      "node_type": "excel_gpt",
+      "label": "8 · Проверка",
+      "description": "Финальная проверка шотов после ноды 7: мягкий ремонт, проверки и отчёт (shots_audit_report.json + HTML). Код, без LLM; камера (9) не требуется. Переиспользует handler P7 под новым ключом.",
+      "preferred_id": "n_excel_gpt_pk_audit_lf",
+      "dx": 3040.0,
+      "dy": 0.0,
+      "slot_overflow": true,
+      "operator_config": {
+        "gateStatus": "pass"
+      }
+    },
+    {
+      "local_key": "n_excel_gpt_pk_logic_audit",
+      "node_type": "excel_gpt",
+      "label": "9 · Проверка логики",
+      "description": "Проверка логики: персонажи (без клонов/копий, дочерние через родителя), предметы (только реальные вещи; заявлено=описано), локации (один корень на сцену, фон_код=корень), смешивание и аниме-сериал. Код, без LLM; отчёт reports/logic-audit-report.md/.html.",
+      "preferred_id": "n_excel_gpt_pk_logic_audit",
+      "dx": 3420.0,
+      "dy": 0.0,
+      "slot_overflow": true,
+      "operator_config": {
+        "gateStatus": "pass"
+      }
+    },
+    {
+      "local_key": "n_hero_2",
+      "node_type": "hero",
+      "label": "Персонажи",
+      "description": "Генерация референсов героев",
+      "preferred_id": "n_hero_2",
+      "dx": 1140.0,
+      "dy": 300.0,
+      "model_id": "gpt-image-2",
+      "node_config": {
+        "modelId": "gpt-image-2"
+      },
+      "media_options": {
+        "modelChannel": "stable",
+        "imageResolution": "4K",
+        "imageQuality": "high",
+        "aspectRatio": "9:16"
+      },
+      "prompt_variant": "Персонажи_вариация_аватара_позиция",
+      "prompt_slots": {
+        "style": "warhamer"
+      }
+    },
+    {
+      "local_key": "n_items_1795037706106",
+      "node_type": "items",
+      "label": "Предметы",
+      "description": "Reference-картинки повторяющихся предметов.",
+      "preferred_id": "n_items_1795037706106",
+      "dx": 1520.0,
+      "dy": 300.0,
+      "model_id": "gpt-image-2",
+      "node_config": {
+        "modelId": "gpt-image-2"
+      },
+      "media_options": {
+        "modelChannel": "stable",
+        "imageResolution": "2K",
+        "imageQuality": "medium",
+        "aspectRatio": "16:9"
+      }
+    },
+    {
+      "local_key": "n_locations",
+      "node_type": "locations",
+      "label": "Локации",
+      "description": "PNG локаций по карточкам «Локации» — один лист 2x2 на локацию",
+      "preferred_id": "n_locations",
+      "dx": 1900.0,
+      "dy": 300.0,
+      "model_id": "gpt-image-2",
+      "node_config": {
+        "modelId": "gpt-image-2"
+      },
+      "media_options": {
+        "modelChannel": "stable",
+        "imageResolution": "2K",
+        "imageQuality": "high",
+        "aspectRatio": "9:16"
+      }
+    }
+  ],
+  "internal_edges": [
+    [
+      "n_topic_0_scenario",
+      "n_excel_gpt_pk_intake",
+      "after"
+    ],
+    [
+      "n_excel_gpt_pk_intake",
+      "n_excel_gpt_pk_dialogues_lf",
+      "after"
+    ],
+    [
+      "n_excel_gpt_pk_dialogues_lf",
+      "n_excel_gpt_pk_cast_lf",
+      "after"
+    ],
+    [
+      "n_excel_gpt_pk_cast_lf",
+      "n_excel_gpt_pk_items_lf",
+      "after"
+    ],
+    [
+      "n_excel_gpt_pk_items_lf",
+      "n_excel_gpt_pk_locations_lf",
+      "after"
+    ],
+    [
+      "n_excel_gpt_pk_locations_lf",
+      "n_excel_gpt_pk_space_lf",
+      "after"
+    ],
+    [
+      "n_excel_gpt_pk_space_lf",
+      "n_excel_gpt_pk_shots_lf",
+      "after"
+    ],
+    [
+      "n_excel_gpt_pk_shots_lf",
+      "n_excel_gpt_pk_audit_lf",
+      "after"
+    ],
+    [
+      "n_excel_gpt_pk_audit_lf",
+      "n_excel_gpt_pk_logic_audit",
+      "after"
+    ],
+    [
+      "n_excel_gpt_pk_cast_lf",
+      "n_hero_2",
+      "after"
+    ],
+    [
+      "n_excel_gpt_pk_items_lf",
+      "n_items_1795037706106",
+      "after"
+    ],
+    [
+      "n_excel_gpt_pk_locations_lf",
+      "n_locations",
+      "after"
+    ]
+  ],
+  "entry_keys": [
+    "n_topic_0_scenario"
+  ],
+  "exit_key": "n_excel_gpt_pk_logic_audit",
+  "project_meta": {
+    "source_mode": "plan"
+  },
+  "exit_edge_kind": "after"
+}

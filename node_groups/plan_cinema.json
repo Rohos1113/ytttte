@@ -1,0 +1,407 @@
+{
+  "version": 1,
+  "group_id": "plan_cinema",
+  "title": "Кино по плану",
+  "description": "Ролик из project.general_plan без закадра: сцены по плану (код + GPT, проверку R-PLAN-COVER) → персонажи (R-CAST-DUP) → каркас сцен (Frame.attrs, voiceover_text=\"\") → диалоги (attrs[\"речь\"], R-DLG-FORM/SPEAKER) → локации (паспорта пространства, locations_passport_ru) → шоты (кадры, R-DLG-SHOT) → проверка шотов (аудит и HTML-отчёт) → фоны (читают кадры: Entity(background) f0N на повторяющиеся локации, у сцены attrs[\"фон\"], R-BG-REF) → QC (семантика + диалоги + фон) → стиль (код, лимит 4877) → отчёт. project_meta source_mode=plan, VO-проверки отключены (vo_mode=False). Вместе с script_frames_qc не ставится. Модель всех нод группы: gpt-6.1-sol-52pay, мышление medium.",
+  "category": "planning",
+  "pipeline_mode": "both",
+  "default_after_type": "plan",
+  "nodes": [
+    {
+      "local_key": "pk_scenes",
+      "node_type": "excel_gpt",
+      "label": "Сцены по плану",
+      "description": "План, размеченный кодом на P1..Pn (plan_scenes.num_plan_points) → сцены: номер, id_плана, место, событие, примечание. Промт plan_to_scenes. Код проверяет покрытие проверкой R-PLAN-COVER (один повтор), артефакт plan_scenes.json.",
+      "preferred_id": "n_excel_gpt_pk_scenes",
+      "dx": 300.0,
+      "dy": 0.0,
+      "prompt_variant": "plan_to_scenes",
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "artifact",
+        "transport": "code"
+      },
+      "model_id": "gpt-6.1-sol-52pay",
+      "reasoning_effort": "medium"
+    },
+    {
+      "local_key": "pk_cast",
+      "node_type": "excel_gpt",
+      "label": "Персонажи",
+      "description": "План + сцены → единый реестр людей c01..: имя с ролью, внешность, одежда, характер, правила вариаций, voice_prompt. Пишется в Entity(character). Промт plan_cast. Код проверяет дубли проверкой R-CAST-DUP.",
+      "preferred_id": "n_excel_gpt_pk_cast",
+      "dx": 600.0,
+      "dy": 0.0,
+      "prompt_variant": "plan_cast",
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "project_file",
+        "transport": "api"
+      },
+      "model_id": "gpt-6.1-sol-52pay",
+      "reasoning_effort": "medium"
+    },
+    {
+      "local_key": "pk_items",
+      "node_type": "excel_gpt",
+      "label": "Предметы",
+      "description": "План + сцены → реестр предметов p01..: название, описание (форма, материал, цвет, приметы), кадры появления. Пишется в project.item_descriptions и Entity(prop). Промт plan_items.",
+      "preferred_id": "n_excel_gpt_pk_items",
+      "dx": 900.0,
+      "dy": 0.0,
+      "prompt_variant": "plan_items",
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "project_file",
+        "transport": "api"
+      },
+      "model_id": "gpt-6.1-sol-52pay",
+      "reasoning_effort": "medium"
+    },
+    {
+      "local_key": "pk_skeleton",
+      "node_type": "excel_gpt",
+      "label": "Каркас",
+      "description": "Сцены из шага 1 + реестр → ячейки Frame сцены: attrs источник=\"pk\", id_плана, место, персонажи, предметы, событие, сцена (50–80 слов); voiceover_text=\"\". Промт scene_skeleton_plan.",
+      "preferred_id": "n_excel_gpt_pk_skeleton",
+      "dx": 1200.0,
+      "dy": 0.0,
+      "prompt_variant": "scene_skeleton_plan",
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "project_file",
+        "transport": "api"
+      },
+      "model_id": "gpt-6.1-sol-52pay",
+      "reasoning_effort": "medium"
+    },
+    {
+      "local_key": "pk_dialogues",
+      "node_type": "excel_gpt",
+      "label": "Диалоги",
+      "description": "Сцена + реестр → речь сцены attrs[\"речь\"]: тип нет/монолог/диалог, реплики {кто, текст, эмоция}; реплики только из персонажей сцены и реестра. Промт plan_dialogues. Проверки R-DLG-FORM, R-DLG-SPEAKER.",
+      "preferred_id": "n_excel_gpt_pk_dialogues",
+      "dx": 1500.0,
+      "dy": 0.0,
+      "prompt_variant": "plan_dialogues",
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "project_file",
+        "transport": "api"
+      },
+      "model_id": "gpt-6.1-sol-52pay",
+      "reasoning_effort": "medium"
+    },
+    {
+      "local_key": "pk_locations",
+      "node_type": "excel_gpt",
+      "label": "Локации",
+      "description": "Сцены и диалоги → паспорта локаций до раскадровки: постоянная планировка, ориентиры, входы и выходы, положение объектов. Промт locations_passport_ru. Шоты используют паспорт для непрерывности пространства; нода не рисует PNG.",
+      "preferred_id": "n_excel_gpt_pk_locations",
+      "dx": 1800.0,
+      "dy": 0.0,
+      "prompt_variant": "locations_passport_ru",
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "project_file",
+        "transport": "api"
+      },
+      "model_id": "gpt-6.1-sol-52pay",
+      "reasoning_effort": "medium"
+    },
+    {
+      "local_key": "pk_logic",
+      "node_type": "excel_gpt",
+      "label": "Логика",
+      "description": "Сцена + речь + паспорт места → занятия до сцены, входы с источником, цепочка микродействий с причинами, предметы и состояние после. Промт scene_logic_ru. Поле attrs[логика_сцены]; «Шоты» читают его как обязательный вход.",
+      "preferred_id": "n_excel_gpt_pk_logic",
+      "dx": 1950.0,
+      "dy": 0.0,
+      "prompt_variant": "scene_logic_ru",
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "project_file",
+        "transport": "api"
+      },
+      "model_id": "gpt-6.1-sol-52pay",
+      "reasoning_effort": "medium"
+    },
+    {
+      "local_key": "pk_space",
+      "node_type": "excel_gpt",
+      "label": "Пространство",
+      "description": "Локация, персонажи, предметы и логика → подробные пространственные кадры по каждому звену логики: до/после, где кто находится, поза, корпус, взгляд, руки и предметы. Использует только своё звено логики, без предыдущей сцены. Шоты и Камеру не меняет.",
+      "preferred_id": "n_excel_gpt_pk_space",
+      "dx": 2025.0,
+      "dy": 0.0,
+      "prompt_variant": "space_frames_plan_ru",
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "project_file",
+        "transport": "api"
+      },
+      "model_id": "gpt-6.1-sol-52pay",
+      "reasoning_effort": "medium"
+    },
+    {
+      "local_key": "pk_shots",
+      "node_type": "excel_gpt",
+      "label": "Шоты",
+      "description": "Сцена, речь, логика и паспорт локации → шоты с действием и обязательной съемкой внутри каждого кадра: независимые начало/конец, план, ракурс, точка, высота, направление, фокус, видимые, движение и стык. Число шотов определяется содержанием, без квоты. Камера не придумывается второй нодой.",
+      "preferred_id": "n_excel_gpt_pk_shots",
+      "dx": 2100.0,
+      "dy": 0.0,
+      "prompt_variant": "scenes_to_frames_plan_ru",
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "project_file",
+        "transport": "api"
+      },
+      "model_id": "gpt-6.1-sol-52pay",
+      "reasoning_effort": "medium"
+    },
+    {
+      "local_key": "pk_audit",
+      "node_type": "excel_gpt",
+      "label": "Проверка Шотов",
+      "description": "После Шотов: финальная проверка данных, мягкое исправление/дополнение предметов, надетых вещей, переходов состояния и камеры, сборка HTML-отчёта. Без GPT, промта не берёт.",
+      "preferred_id": "n_excel_gpt_pk_audit",
+      "dx": 2175.0,
+      "dy": 0.0,
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "artifact",
+        "transport": "code"
+      }
+    },
+    {
+      "local_key": "pk_camera",
+      "node_type": "excel_gpt",
+      "label": "Камера",
+      "description": "Проверка и совместимый экспорт съемки из текущих Шотов без вызова модели. Единственный источник — кадры[].съемка; старые отдельные постановки не используются. При отсутствии съемки требуется новый прогон Шотов.",
+      "preferred_id": "n_excel_gpt_pk_camera",
+      "dx": 2250.0,
+      "dy": -180.0,
+      "prompt_variant": "camera_plan_ru",
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "artifact",
+        "transport": "code"
+      },
+      "model_id": "gpt-6.1-sol-52pay",
+      "reasoning_effort": "medium"
+    },
+    {
+      "local_key": "pk_backgrounds",
+      "node_type": "excel_gpt",
+      "label": "Фоны",
+      "description": "Кадры всех сцен (attrs[\"кадры\"]) → Entity(type=background, code=f0N) только для повторяющихся локаций: место, описание, свет, время, промт; у сцены attrs[\"фон\"] и у кадров фон_код. Правила объединения — в промте plan_backgrounds: кадры одной сцены с одной локацией = один фон, продолжение берёт прежний код, одиночное место карточки не заводит. Проверку R-BG-REF.",
+      "preferred_id": "n_excel_gpt_pk_backgrounds",
+      "dx": 2400.0,
+      "dy": 0.0,
+      "prompt_variant": "plan_backgrounds",
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "artifact",
+        "transport": "code"
+      },
+      "model_id": "gpt-6.1-sol-52pay",
+      "reasoning_effort": "medium"
+    },
+    {
+      "local_key": "pk_check",
+      "node_type": "excel_gpt",
+      "label": "Проверка",
+      "description": "После «Фонов»: проверяет и правит позиционирование и геометрию кадров через apply-ops — состав персонажей в кадре (вписывает/выписывает), где стоят, что делают, какая сторона экрана по ракурсу относительно точки обзора фона, непрерывность с предыдущим кадром. Понимает, что деталь/крупный план может не вместить фигуру. Меняет только кто/где/позы/фон/промт_картинки. Промт shots_check_plan_ru.",
+      "preferred_id": "n_excel_gpt_pk_check",
+      "dx": 3600.0,
+      "dy": 0.0,
+      "prompt_variant": "shots_check_plan_ru",
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "project_file",
+        "transport": "api"
+      },
+      "model_id": "claude-opus-5-5",
+      "reasoning_effort": "high"
+    },
+    {
+      "local_key": "pk_qc",
+      "node_type": "excel_gpt",
+      "label": "QC",
+      "description": "Сцена + речь + кадры + реестры + механические нарушения (vo_mode=False) → {\"qc\":{\"verdict\",\"violations\",\"fixes\",\"issues\"}}. Коды R-SEM-*, R-DLG-*, R-BG-REF; VO-правила не применяются. Промт shots_qc_plan_ru.",
+      "preferred_id": "n_excel_gpt_pk_qc",
+      "dx": 2400.0,
+      "dy": 0.0,
+      "prompt_variant": "shots_qc_plan_ru",
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "project_file",
+        "transport": "api"
+      },
+      "model_id": "gpt-6.1-sol-52pay",
+      "reasoning_effort": "medium"
+    },
+    {
+      "local_key": "pk_style",
+      "node_type": "excel_gpt",
+      "label": "Стиль",
+      "description": "Без GPT: выбранный styles/style_*.md дописывается после сцены к промту главного кадра (K1) и в image_prompt. Лимит 4877: режется сцена по предложению, стиль не режется никогда. Спецификация — templates/node_groups/plan_cinema/style_plan.md.",
+      "preferred_id": "n_excel_gpt_pk_style",
+      "dx": 2700.0,
+      "dy": 0.0,
+      "prompt_variant": "style_noir_watercolour_16_09",
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "artifact",
+        "transport": "code"
+      },
+      "model_id": "gpt-6.1-sol-52pay",
+      "reasoning_effort": "medium"
+    },
+    {
+      "local_key": "pk_report",
+      "node_type": "excel_gpt",
+      "label": "Отчёт",
+      "description": "После цепочки: HTML-отчёт сцен, кадров, речи и фонов. Без GPT, промта не берёт.",
+      "preferred_id": "n_excel_gpt_pk_report",
+      "dx": 3000.0,
+      "dy": 0.0,
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "artifact",
+        "transport": "code"
+      },
+      "model_id": "gpt-6.1-sol-52pay",
+      "reasoning_effort": "medium"
+    },
+    {
+      "local_key": "pk_fix",
+      "node_type": "excel_gpt",
+      "label": "Правки кадров",
+      "description": "После «Отчёта»: проверяет и правит промт_картинки всех кадров сцены через apply-ops — мизансцена (кто где и кто перед кем), инварианты исходного фона, камера и взгляд, запрет повторять исходный кадр фона, логика последовательности, планировка и движение. Меняет только промт_картинки; число, порядок и план кадров не трогает. Промт shots_fix_plan_ru.",
+      "preferred_id": "n_excel_gpt_pk_fix",
+      "dx": 3300.0,
+      "dy": 0.0,
+      "prompt_variant": "shots_fix_plan_ru",
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "project_file",
+        "transport": "api"
+      },
+      "model_id": "gpt-6.1-sol-52pay",
+      "reasoning_effort": "medium"
+    },
+    {
+      "local_key": "pk_prompts",
+      "node_type": "excel_gpt",
+      "label": "Промты картинок",
+      "description": "Сборка промптов из готовых Шотов без LLM и стиля. Выбранный вид локации и стороны света, камера, объект и положение на экране, позы и эмоции, видимое окружение из Шотов. Один промпт для одной картинки, отдельные промпты для начала и конца при точности «старт/конец». До 4900 символов на промпт.",
+      "preferred_id": "n_excel_gpt_pk_prompts",
+      "dx": 3600.0,
+      "dy": 0.0,
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "artifact",
+        "transport": "code"
+      }
+    }
+  ],
+  "internal_edges": [
+    [
+      "pk_scenes",
+      "pk_cast",
+      "after"
+    ],
+    [
+      "pk_cast",
+      "pk_items",
+      "after"
+    ],
+    [
+      "pk_items",
+      "pk_skeleton",
+      "after"
+    ],
+    [
+      "pk_skeleton",
+      "pk_dialogues",
+      "after"
+    ],
+    [
+      "pk_dialogues",
+      "pk_locations",
+      "after"
+    ],
+    [
+      "pk_locations",
+      "pk_logic",
+      "after"
+    ],
+    [
+      "pk_logic",
+      "pk_space",
+      "after"
+    ],
+    [
+      "pk_space",
+      "pk_shots",
+      "after"
+    ],
+    [
+      "pk_shots",
+      "pk_audit",
+      "after"
+    ],
+    [
+      "pk_audit",
+      "pk_camera",
+      "after"
+    ],
+    [
+      "pk_camera",
+      "pk_backgrounds",
+      "after"
+    ],
+    [
+      "pk_backgrounds",
+      "pk_check",
+      "after"
+    ],
+    [
+      "pk_check",
+      "pk_qc",
+      "after"
+    ],
+    [
+      "pk_qc",
+      "pk_style",
+      "after"
+    ],
+    [
+      "pk_style",
+      "pk_report",
+      "after"
+    ],
+    [
+      "pk_report",
+      "pk_fix",
+      "after"
+    ],
+    [
+      "pk_fix",
+      "pk_prompts",
+      "after"
+    ]
+  ],
+  "entry_keys": [
+    "pk_scenes"
+  ],
+  "exit_key": "pk_prompts",
+  "project_meta": {
+    "source_mode": "plan"
+  },
+  "replaces_types": [],
+  "exit_edge_kind": "after",
+  "updated_at": "2026-11-23T05:20:00+03:00"
+}
