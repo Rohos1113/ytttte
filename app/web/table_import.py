@@ -168,7 +168,7 @@ def build_xlsx(tables: list[dict[str, Any]]) -> bytes:
     for table in tables:
         columns = [column for column in table.get("columns") or [] if isinstance(column, dict)]
         sheet = workbook.create_sheet(sheet_title(str(table.get("id")), used))
-        sheet.append([humanize_column_label(column.get("label"), column.get("key")) for column in columns])
+        sheet.append([column.get("label") or column.get("key") for column in columns])
         for row in table.get("rows") or []:
             sheet.append(
                 [
@@ -206,8 +206,6 @@ def _rows_from_matrix(matrix: list[list[Any]]) -> list[dict[str, Any]]:
         rows.append(
             {header: values[index] if index < len(values) else None for index, header in enumerate(headers)}
         )
-    if not rows:
-        raise TableImportError("в файле нет строк с данными")
     return rows
 
 
@@ -248,8 +246,6 @@ def _parse_json(data: bytes) -> ParsedUpload:
     rows = candidates[0]
     if not all(isinstance(row, dict) for row in rows):
         raise TableImportError("в JSON нет массива объектов со строками")
-    if not rows:
-        raise TableImportError("в файле нет строк с данными")
     return ParsedUpload(rows=[dict(row) for row in rows])
 
 
@@ -522,7 +518,7 @@ def apply_cell(
     current_value = _read_value(target, str(ref.get("col") or ""))
     if current_value is _MISSING:
         current_value = None
-    if isinstance(current_value, list) and all(
+    if column.get("type") != "json" and isinstance(current_value, list) and all(
         not isinstance(item, (dict, list)) for item in current_value
     ):
         raise TableImportError("колонка — склеенный список, правка недоступна")
@@ -569,7 +565,8 @@ def apply_upload(
             header_to_column[header] = text
             continue
         match = next(
-            (key for key, human in human_by_key.items() if human == text),
+            (key for key, human in human_by_key.items()
+             if human == text or str(column_by_key[key].get("label") or "") == text),
             None,
         )
         if match is not None:
@@ -687,7 +684,7 @@ def apply_upload(
         elif current_value is None and all(_is_empty_cell(cell) for cell in candidate["cells"]):
             # null в документе и пустая ячейка — не правка.
             continue
-        if isinstance(current_value, list) and all(
+        if column.get("type") != "json" and isinstance(current_value, list) and all(
             not isinstance(item, (dict, list)) for item in current_value
         ):
             warnings.append(f"колонка {column_key} — склеенный список, не редактируется")

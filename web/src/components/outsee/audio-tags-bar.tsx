@@ -3,12 +3,14 @@
 import { useState } from "react";
 import { ChevronDown, ChevronUp, Sparkles } from "lucide-react";
 import { AUDIO_TAG_CATEGORIES } from "@/lib/audio-tags";
+import { useT } from "@/i18n/provider";
 
 type Props = {
   onInsertTag: (tag: string) => void;
 };
 
 export function AudioTagsBar({ onInsertTag }: Props) {
+  const t = useT("outsee");
   const [activeCategoryId, setActiveCategoryId] = useState("mood");
   const [isExpanded, setIsExpanded] = useState(true);
 
@@ -23,7 +25,7 @@ export function AudioTagsBar({ onInsertTag }: Props) {
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-[#22d3ee]/80 mr-1">
             <Sparkles className="h-3 w-3" />
-            Эмоции и аудио-теги:
+            {t("Эмоции и аудио-теги:")}
           </span>
           {AUDIO_TAG_CATEGORIES.map((cat) => (
             <button
@@ -48,7 +50,7 @@ export function AudioTagsBar({ onInsertTag }: Props) {
           type="button"
           onClick={() => setIsExpanded(!isExpanded)}
           className="flex h-6 w-6 items-center justify-center rounded-md text-white/40 transition hover:bg-white/10 hover:text-white"
-          title={isExpanded ? "Свернуть теги" : "Развернуть теги"}
+          title={isExpanded ? t("Свернуть теги") : t("Развернуть теги")}
         >
           {isExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
         </button>
@@ -62,7 +64,7 @@ export function AudioTagsBar({ onInsertTag }: Props) {
               key={tag}
               type="button"
               onClick={() => onInsertTag(tag)}
-              title={`Вставить ${tag} в позицию курсора`}
+              title={t("Вставить {tag} в позицию курсора", { tag })}
               className="inline-flex items-center rounded-md border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[11px] text-white/80 transition hover:border-[#22d3ee]/60 hover:bg-[#22d3ee]/15 hover:text-[#22d3ee] active:scale-95"
             >
               {tag}

@@ -87,7 +87,35 @@ def with_overrides(meta: Any, step_code: str, prompt_name: str, values: dict[str
 def describe(prompt_path: Path | None, meta: Any, step_code: str, prompt_name: str) -> list[dict[str, Any]]:
     ov = get_overrides(meta, step_code, prompt_name)
     res = []
-    for v in load_vars(prompt_path):
+    variables = load_vars(prompt_path)
+    # This bundled template was shipped without its sidecar. Keep explicit
+    # project overrides and make the four advertised controls usable in the UI.
+    if step_code == "hero" and prompt_name in (
+        "avatar_sheet_vertical_story",
+        # P7-шаблон «Персонажи_вариация_аватара_позиция» пришёл без sidecar:
+        # без этих defaults {{STYLE:...}} уходили в GPT литералами, и выбранный
+        # стиль проекта мог не дойти до промта картинки.
+        "Персонажи_вариация_аватара_позиция",
+    ):
+        if prompt_name == "avatar_sheet_vertical_story":
+            defaults = {
+                "background": "Uniform matte ash-gray background (#808080), identical in every view; no gradients, stains, texture, haze or shadows on the background.",
+                "lighting": "Consistent soft directional studio light, readable face and armor, restrained contrast; no light beams, fog, dust or projected patterns.",
+                "style": "Apply the selected character rendering style only to the figure and its materials; preserve this sheet layout, background and lighting.",
+            }
+        else:
+            defaults = {
+                # В шаблоне уже есть «plain solid pure white background» — не дублируем.
+                "background": "",
+                "lighting": "Consistent soft directional studio light, readable face and materials, restrained contrast; no light beams, fog, dust or projected patterns.",
+                "style": "Apply the selected character rendering style only to the figure and its materials; preserve this sheet layout, background and lighting.",
+            }
+        known = {v["key"] for v in variables}
+        variables += [
+            {"key": key, "label": key, "default": value, "type": "textarea", "options": None}
+            for key, value in defaults.items() if key not in known
+        ]
+    for v in variables:
         o = ov.get(v["key"])
         res.append({**v, "value": o if o is not None else v["default"], "overridden": o is not None})
     return res

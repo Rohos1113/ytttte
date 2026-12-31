@@ -26,6 +26,12 @@ from loguru import logger
 
 from app.bots.outsee import GenerationResult, OutseeDownloadError, OutseeImageError
 from app.generation_options import prepend_gen_id
+from app.services.net_guard import (
+    PublicFetchError,
+    UnsafeUrl,
+    fetch_public_bytes,
+    validate_public_http_url,
+)
 from app.settings import settings
 
 _DATA_URL_RE = re.compile(
@@ -36,6 +42,8 @@ _DATA_URL_RE = re.compile(
 _DEFAULT_BASE = "https://outsee.io"
 _POLL_INTERVAL_S = 2.5
 _DEFAULT_TIMEOUT_S = 600.0
+# S-07: максимум, который VIA готов скачать с пользовательского URL для rehost.
+_MAX_REHOST_SOURCE_BYTES = 64 * 1024 * 1024
 
 # Живой каталог /api/v1/models (image). Nano Banana Pro запрещена навсегда.
 OUTSEE_WIRED_IMAGE_MODELS: tuple[str, ...] = (
@@ -957,9 +965,11 @@ async def ensure_public_image_url(
     """Outsee image_url принимает только http(s); data: молча игнорит.
 
     data: → публичный URL только через Yandex Object Storage.
-    http(s) → как есть (кроме localhost), либо force_rehost=True → скачать и
-    залить в Yandex. Публичные хосты (litterbox/catbox/uguu) отключены.
-    ``yandex`` в skip_hosts игнорируется: новый PUT = новый URL.
+    http(s) → как есть (только публичный URL: DNS-резолв проверяется, private/
+    loopback/link-local/метаданные запрещены), либо force_rehost=True → скачать
+    с проверкой каждого редиректа и залить в Yandex. Публичные хосты
+    (litterbox/catbox/uguu) отключены. ``yandex`` в skip_hosts игнорируется:
+    новый PUT = новый URL.
     """
     if not url or not str(url).strip():
         return None
@@ -967,34 +977,48 @@ async def ensure_public_image_url(
     skip = {str(x).lower() for x in (skip_hosts or ())}
     skip.discard("yandex")  # новый PUT = новый URL, yandex не банить
     if u.startswith(("http://", "https://")) and not force_rehost:
-        # Outsee не скачает localhost / 127.0.0.1 — молча получится чужое видео
-        low = u.lower()
-        if "://127." in low or "://localhost" in low or "://[::1]" in low:
+        # S-07: не отдаём Outsee и не считаем «публичным» URL, который ведёт
+        # во внутреннюю сеть (проверяем DNS-резолв, а не только строку).
+        try:
+            await validate_public_http_url(u)
+        except UnsafeUrl as exc:
             raise OutseeApiError(
-                "стартовый кадр: localhost URL недоступен Outsee — нужен data: или публичный https",
-                context={"url": u[:120]},
-            )
+                f"стартовый кадр: небезопасный URL ({exc}) — нужен публичный http(s) или data:",
+                context={"url": u[:160]},
+            ) from exc
         return u
     raw: bytes
     mime: str
     if u.startswith(("http://", "https://")) and force_rehost:
-        async with httpx.AsyncClient(
-            timeout=90.0,
-            follow_redirects=True,
-            headers={"User-Agent": _FRAME_UPLOAD_UA},
-        ) as client:
-            r = await client.get(u)
-            if r.status_code >= 400 or len(r.content or b"") < 64:
-                raise OutseeApiError(
-                    f"force_rehost: не скачал исходник HTTP {r.status_code}",
-                    context={"url": u[:160]},
-                )
-            raw = r.content
-            ctype = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
-            mime = ctype if ctype.startswith("image/") else "image/jpeg"
-            known = _host_name_from_url(u)
-            if known and known != "yandex":
-                skip.add(known)
+        # S-07: rehost пользовательского URL — только через безопасную загрузку:
+        # проверка публичности по DNS и на каждом редиректе, лимит размера.
+        try:
+            fetched, final_url, ctype = await fetch_public_bytes(
+                u,
+                max_bytes=_MAX_REHOST_SOURCE_BYTES,
+                timeout=90.0,
+                headers={"User-Agent": _FRAME_UPLOAD_UA},
+            )
+        except UnsafeUrl as exc:
+            raise OutseeApiError(
+                f"force_rehost: небезопасный URL ({exc})",
+                context={"url": u[:160]},
+            ) from exc
+        except PublicFetchError as exc:
+            raise OutseeApiError(
+                f"force_rehost: не скачал исходник: {exc}",
+                context={"url": u[:160]},
+            ) from exc
+        if len(fetched) < 64:
+            raise OutseeApiError(
+                "force_rehost: источник слишком мал (меньше 64 байт)",
+                context={"url": u[:160], "bytes": len(fetched)},
+            )
+        raw = fetched
+        mime = ctype if (ctype or "").startswith("image/") else "image/jpeg"
+        known = _host_name_from_url(final_url or u)
+        if known and known != "yandex":
+            skip.add(known)
     else:
         decoded = _decode_data_url(u)
         if not decoded:

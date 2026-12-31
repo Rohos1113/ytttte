@@ -33,6 +33,7 @@ import {
   type OrchScreenState,
 } from "@/lib/orchestratorSession";
 import { TASK_STATUSES, type TaskStatus } from "@/lib/orchestratorTypes";
+import { useT } from "@/i18n/provider";
 
 export type ConnPhase = "idle" | "live" | "reconnecting" | "restored";
 
@@ -61,6 +62,7 @@ export interface OrchestratorChatOptions {
 }
 
 export function useOrchestratorChat(options?: OrchestratorChatOptions) {
+  const t = useT("orchestrator");
   const sessionOverride = options?.session ?? "";
   const projectOverride = options?.projectId;
   const boot = useMemo(() => {
@@ -135,8 +137,8 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
         } catch (error) {
           if (stopped || ac.signal.aborted || isAbortError(error)) return;
           if (error instanceof OrchApiError && error.status === 401) {
-            setAuthError(AUTH_LOST);
-            setSendError(AUTH_LOST);
+            setAuthError(t(AUTH_LOST));
+            setSendError(t(AUTH_LOST));
             setBlocked(true);
             setConn("idle");
             return;
@@ -157,7 +159,7 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
       stopped = true;
       ac.abort();
     };
-  }, [blocked, cfg, ready]);
+  }, [blocked, cfg, ready, t]);
 
   const snapshotSeen = useRef(0);
   useEffect(() => {
@@ -177,23 +179,23 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
       .catch((error: unknown) => {
         if (isAbortError(error)) return;
         if (error instanceof OrchApiError && error.status === 401) {
-          setAuthError(AUTH_LOST);
-          setSendError(AUTH_LOST);
+          setAuthError(t(AUTH_LOST));
+          setSendError(t(AUTH_LOST));
           setBlocked(true);
         }
       });
     return () => ac.abort();
-  }, [blocked, cfg, ready]);
+  }, [blocked, cfg, ready, t]);
 
   const noteAuth = useCallback((error: unknown): boolean => {
     if (error instanceof OrchApiError && error.status === 401) {
-      setAuthError(AUTH_LOST);
-      setSendError(AUTH_LOST);
+      setAuthError(t(AUTH_LOST));
+      setSendError(t(AUTH_LOST));
       setBlocked(true);
       return true;
     }
     return false;
-  }, []);
+  }, [t]);
 
   const submitToken = useCallback(
     async (value: string) => {
@@ -205,7 +207,7 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
         if (error instanceof OrchApiError && error.status === 401) {
           setAuthError(error.message);
         } else if (!noteAuth(error)) {
-          setAuthError(error instanceof Error ? error.message : "токен не проверен");
+          setAuthError(error instanceof Error ? error.message : t("токен не проверен"));
         }
         return;
       }
@@ -223,7 +225,7 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
       setBlocked(false);
       setToken(next);
     },
-    [cfg, noteAuth],
+    [cfg, noteAuth, t],
   );
 
   const sendMessage = useCallback(
@@ -252,14 +254,14 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
         return true;
       } catch (error) {
         if (!noteAuth(error)) {
-          setSendError(error instanceof Error ? error.message : "не отправилось");
+          setSendError(error instanceof Error ? error.message : t("не отправилось"));
         }
         return false;
       } finally {
         setPending(false);
       }
     },
-    [blocked, cfg, noteAuth, projectOverride, state.messages.length],
+    [blocked, cfg, noteAuth, projectOverride, state.messages.length, t],
   );
 
   const sendReportEdit = useCallback(
@@ -278,12 +280,12 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
         return true;
       } catch (error) {
         if (!noteAuth(error)) {
-          setSendError(error instanceof Error ? error.message : "правка отчёта не ушла");
+          setSendError(error instanceof Error ? error.message : t("правка отчёта не ушла"));
         }
         return false;
       }
     },
-    [blocked, cfg, noteAuth, state.messages.length],
+    [blocked, cfg, noteAuth, state.messages.length, t],
   );
 
   const sendRestore = useCallback(
@@ -302,12 +304,12 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
         return true;
       } catch (error) {
         if (!noteAuth(error)) {
-          setSendError(error instanceof Error ? error.message : "восстановление не ушло");
+          setSendError(error instanceof Error ? error.message : t("восстановление не ушло"));
         }
         return false;
       }
     },
-    [blocked, cfg, noteAuth, state.messages.length],
+    [blocked, cfg, noteAuth, state.messages.length, t],
   );
 
   const sendConflictRetry = useCallback(
@@ -326,12 +328,12 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
         return true;
       } catch (error) {
         if (!noteAuth(error)) {
-          setSendError(error instanceof Error ? error.message : "повтор правки не ушёл");
+          setSendError(error instanceof Error ? error.message : t("повтор правки не ушёл"));
         }
         return false;
       }
     },
-    [blocked, cfg, noteAuth, state.messages.length],
+    [blocked, cfg, noteAuth, state.messages.length, t],
   );
 
   const decide = useCallback(
@@ -339,14 +341,14 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
       if (decisionLock.current) return;
       const card = state.approvals.find((item) => item.id === approvalId);
       if (!card?.changeId || !/^orch-appr-[0-9]+-[0-9]+$/.test(card.changeId)) {
-        setDecisionError({ id: approvalId, message: "нет change_id формата orch-appr" });
+        setDecisionError({ id: approvalId, message: t("нет change_id формата orch-appr") });
         return;
       }
       const changeId = card.changeId;
       if (isDecisionLocked(lockedChangeIds.current, changeId)) {
         setDecisionError({
           id: approvalId,
-          message: "решение по этому change_id уже зафиксировано на сервере — ждём обновлённую карточку",
+          message: t("решение по этому change_id уже зафиксировано на сервере — ждём обновлённую карточку"),
           locked: true,
         });
         return;
@@ -361,7 +363,7 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
           ...(decision === "retry_step" ? { retry_grant: true } : {}),
         });
         if (!approvalPostAccepted(result, changeId)) {
-          setDecisionError({ id: approvalId, message: "сервер не подтвердил это решение" });
+          setDecisionError({ id: approvalId, message: t("сервер не подтвердил это решение") });
           return;
         }
         dispatch({
@@ -381,7 +383,7 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
           lockedChangeIds.current.add(changeId);
           setDecisionError({
             id: approvalId,
-            message: error.message || "решение уже зафиксировано на сервере — карточка заблокирована",
+            message: error.message || t("решение уже зафиксировано на сервере — карточка заблокирована"),
             locked: true,
           });
           try {
@@ -397,7 +399,7 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
           return;
         }
         if (!noteAuth(error)) {
-          const raw = error instanceof Error ? error.message : "не записалось решение";
+          const raw = error instanceof Error ? error.message : t("не записалось решение");
           // postOrchDecision отдаёт "403 — not_in_whitelist": сверяем статус и подстроку,
           // а не всю фразу — иначе whitelist-denied не срабатывает никогда.
           const denied =
@@ -413,7 +415,7 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
         setDecisionPendingId(null);
       }
     },
-    [cfg, noteAuth, state.approvals],
+    [cfg, noteAuth, state.approvals, t],
   );
 
   /** Свежие карточки для decidePaid: его deps не включают state.approvals. */
@@ -428,14 +430,14 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
       if (decisionLock.current) return;
       const card = state.approvals.find((item) => item.id === approvalId);
       if (!card?.changeId || !/^orch-appr-[0-9]+-[0-9]+$/.test(card.changeId)) {
-        setDecisionError({ id: approvalId, message: "нет change_id формата orch-appr" });
+        setDecisionError({ id: approvalId, message: t("нет change_id формата orch-appr") });
         return;
       }
       const changeId = card.changeId;
       if (isDecisionLocked(lockedChangeIds.current, changeId)) {
         setDecisionError({
           id: approvalId,
-          message: "решение по этому change_id уже зафиксировано на сервере — ждём обновлённую карточку",
+          message: t("решение по этому change_id уже зафиксировано на сервере — ждём обновлённую карточку"),
           locked: true,
         });
         return;
@@ -450,7 +452,7 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
         } catch (error) {
           if (error instanceof OrchApiError && error.status === 409) throw error;
           if (!noteAuth(error)) {
-            const raw = error instanceof Error ? error.message : "не записалось решение";
+            const raw = error instanceof Error ? error.message : t("не записалось решение");
             const denied =
               error instanceof OrchApiError && error.status === 403 && raw.includes(NOT_IN_WHITELIST);
             if (denied) {
@@ -481,7 +483,7 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
           lockedChangeIds.current.add(changeId);
           setDecisionError({
             id: approvalId,
-            message: error.message || "решение уже зафиксировано на сервере — карточка заблокирована",
+            message: error.message || t("решение уже зафиксировано на сервере — карточка заблокирована"),
             locked: true,
           });
           try {
@@ -499,7 +501,7 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
         if (!noteAuth(error)) {
           setDecisionError({
             id: approvalId,
-            message: error instanceof Error ? error.message : "проект не привязался",
+            message: error instanceof Error ? error.message : t("проект не привязался"),
           });
         }
       } finally {
@@ -507,14 +509,14 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
         setDecisionPendingId(null);
       }
     },
-    [cfg, noteAuth],
+    [cfg, noteAuth, t],
   );
 
   const bindProject = useCallback(
     async (approvalId: string, projectId: number) => {
       if (decisionLock.current) return;
       if (!Number.isInteger(projectId) || projectId < 1) {
-        setDecisionError({ id: approvalId, message: "нужен целый project_id" });
+        setDecisionError({ id: approvalId, message: t("нужен целый project_id") });
         return;
       }
       decisionLock.current = true;
@@ -528,7 +530,7 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
         if (!noteAuth(error)) {
           setDecisionError({
             id: approvalId,
-            message: error instanceof Error ? error.message : "проект не привязался",
+            message: error instanceof Error ? error.message : t("проект не привязался"),
           });
         }
       } finally {
@@ -536,7 +538,7 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
         setDecisionPendingId(null);
       }
     },
-    [cfg, noteAuth],
+    [cfg, noteAuth, t],
   );
 
   const dismissBlock = useCallback((approvalId: string) => {
@@ -551,7 +553,7 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
     const timer = window.setTimeout(() => {
       dispatch({
         type: "kill-notice",
-        detail: "Нет подтверждения остановки",
+        detail: t("Нет подтверждения остановки"),
         paidBoundary: false,
         phase: "error",
         taskId: killTaskId,
@@ -559,7 +561,7 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
       });
     }, KILL_CONFIRM_MS);
     return () => window.clearTimeout(timer);
-  }, [killPhase, killSessionId, killTaskId]);
+  }, [killPhase, killSessionId, killTaskId, t]);
 
   const [resumePending, setResumePending] = useState(false);
   const [resumeLocked, setResumeLocked] = useState(false);
@@ -584,7 +586,7 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
     const taskNum = partialWrite.taskId == null ? NaN : Number(partialWrite.taskId);
     if (!Number.isInteger(taskNum)) {
       setPartialIds(null);
-      setPartialError("В partial_write нет числового task_id");
+      setPartialError(t("В partial_write нет числового task_id"));
       return;
     }
     const ac = new AbortController();
@@ -599,11 +601,11 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
         if (isAbortError(error)) return;
         setPartialIds(null);
         if (!noteAuth(error)) {
-          setPartialError(error instanceof Error ? error.message : "partial-changes не прочитан");
+          setPartialError(error instanceof Error ? error.message : t("partial-changes не прочитан"));
         }
       });
     return () => ac.abort();
-  }, [cfg, noteAuth, partialWrite]);
+  }, [cfg, noteAuth, partialWrite, t]);
 
   const resume = useCallback(async () => {
     if (resumeLock.current) return;
@@ -621,16 +623,16 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
       setSendError("");
     } catch (error) {
       if (error instanceof OrchApiError && error.status === 404) {
-        setResumeError("Продолжить нельзя: нет задачи или чекпоинта (not found)");
+        setResumeError(t("Продолжить нельзя: нет задачи или чекпоинта (not found)"));
       } else if (error instanceof OrchApiError && error.status === 409) {
-        setResumeError("Продолжить нельзя: недопустимый переход (invalid transition)");
+        setResumeError(t("Продолжить нельзя: недопустимый переход (invalid transition)"));
       } else if (!noteAuth(error)) {
-        setResumeError(error instanceof Error ? error.message : "resume не прошёл");
+        setResumeError(error instanceof Error ? error.message : t("resume не прошёл"));
       }
     } finally {
       setResumePending(false);
     }
-  }, [cfg, latestTask?.id, noteAuth]);
+  }, [cfg, latestTask?.id, noteAuth, t]);
 
   const kill = useCallback(async () => {
     const taskId = state.tasks.at(-1)?.id ?? null;
@@ -661,11 +663,11 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
         return;
       }
       const missing = body.stop_key_set !== true && body.stop_key_set !== false;
-      fail(body.detail || (missing ? "В ответе нет stop_key_set" : "Стоп-ключ не установлен"));
+      fail(body.detail || (missing ? t("В ответе нет stop_key_set") : t("Стоп-ключ не установлен")));
     } catch (error) {
-      const message = error instanceof Error ? error.message : "kill switch не прошёл";
+      const message = error instanceof Error ? error.message : t("kill switch не прошёл");
       if (isAbortError(error)) {
-        fail("Нет подтверждения остановки");
+        fail(t("Нет подтверждения остановки"));
         return;
       }
       noteAuth(error);
@@ -673,7 +675,7 @@ export function useOrchestratorChat(options?: OrchestratorChatOptions) {
     } finally {
       window.clearTimeout(timer);
     }
-  }, [boot.session, cfg, noteAuth, state.tasks]);
+  }, [boot.session, cfg, noteAuth, state.tasks, t]);
 
   return {
     boot,

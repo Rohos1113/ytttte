@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { AppShell } from "@/components/shell/app-shell";
+import { VideoStyleMenu } from "@/components/shell/video-style-menu";
 import { SiteEntryGate } from "@/components/shell/site-entry-gate";
 import { ProjectSidebar } from "@/components/sidebar/project-sidebar";
 import { StreamsPanel } from "@/components/inspector/streams-panel";
@@ -122,6 +123,11 @@ function HomePageInner() {
             studioOpen={studioOpen}
             onStudioOpenChange={setStudioOpen}
           />
+          {selectedProjectId != null && (
+            <div className="absolute left-4 top-4 z-30">
+              <VideoStyleMenu key={selectedProjectId} projectId={selectedProjectId} />
+            </div>
+          )}
           <StreamsFloat projectId={selectedProjectId} />
         </main>
       </div>
@@ -147,7 +153,7 @@ function StreamsFloat({ projectId }: { projectId: number | null }) {
   });
   if (projectId == null) return null;
   return (
-    <div className="pointer-events-none absolute right-4 top-4 z-30 w-[300px]">
+    <div className="pointer-events-none absolute right-4 top-4 z-30 w-[300px] max-xl:top-24">
       <div className="pointer-events-auto flex max-h-[calc(100vh-2rem)] flex-col gap-3 overflow-y-auto rounded-2xl border border-sky-500/25 bg-zinc-900/80 p-3.5 shadow-lg backdrop-blur-md">
         <div id="vp-right-controls" />
         <StreamsPanel project={project.data ?? null} hideTextModels bare />

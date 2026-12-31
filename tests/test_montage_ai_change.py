@@ -8,11 +8,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.models import Base, Frame, Project
 from app.services.montage_ai_change import (
     build_ai_change_user_message,
+    build_free_rewrite_user_message,
     character_ids_from_prompt,
     load_img_pr_master,
     load_img_pr_rules,
@@ -29,6 +31,50 @@ from app.services.montage_board_apply import (
     order_montage_pending_ops,
 )
 from app.services.montage_board_meta import normalize_queue_ops
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["ai_change", "free_describe"])
+async def test_rewrite_plain_text_contract_and_configured_timeout(tmp_path, monkeypatch, mode):
+    from contextlib import nullcontext
+
+    from app.services import gpt_api, llm_batch_recovery
+    from app.services.gpt_client import ApiGptClient
+    from app.settings import settings
+
+    master = tmp_path / "img_prompts_test.md"
+    master.write_text("MASTER RULES", encoding="utf-8")
+    card = tmp_path / "db_frames.json"
+    card.write_text('{"frames":[{"uuid":"frame-1"}]}', encoding="utf-8")
+    captured = {}
+
+    async def fake_transport(**kwargs):
+        captured.update(kwargs)
+        captured["adapter"] = llm_batch_recovery.batch_adapter(kwargs)
+        return gpt_api.GptChatResult(text="Camera higher, both hands raised", model="test")
+
+    async def no_budget(*args):
+        return None, None
+
+    monkeypatch.setattr(settings, "gpt_timeout_s", 321)
+    monkeypatch.setattr("app.services.gpt_client.require_gpt_api", lambda: None)
+    monkeypatch.setattr("app.services.montage_ai_change.get_gpt_client", ApiGptClient)
+    monkeypatch.setattr("app.services.llm_override.bind_generation_llm", lambda *a, **k: nullcontext(object()))
+    monkeypatch.setattr("app.services.llm_override.use_override", lambda *a, **k: nullcontext())
+    monkeypatch.setattr("app.services.montage_prompt_change_refs.prompt_change_model", lambda bound: bound)
+    monkeypatch.setattr(gpt_api, "_check_budget_before_call", no_budget)
+    monkeypatch.setattr(gpt_api, "_chat_unscoped", fake_transport)
+    result = await rewrite_prompt_via_gpt(
+        voiceover_text="vo", kind="image", img_pr_path=master,
+        db_card_path=card, instruction="raise both hands", rewrite_mode=mode,
+    )
+    assert result == "Camera higher, both hands raised"
+    assert captured["timeout"] == 321
+    assert captured["adapter"] is None
+    if mode == "ai_change":
+        assert captured["prompt"] == "MASTER RULES"
+    else:
+        assert "FREE_DESCRIPTION" in captured["prompt"]
 
 
 def test_build_user_message_labels_fields() -> None:
@@ -132,6 +178,27 @@ def test_normalize_keeps_ai_change_instruction() -> None:
     ]
 
 
+def test_normalize_keeps_ai_change_reasoning() -> None:
+    queued = normalize_queue_ops(
+        [
+            {
+                "type": "video_ai_change",
+                "frame_number": 5,
+                "shot": 2,
+                "reasoning": True,
+            }
+        ]
+    )
+    assert queued == [
+        {
+            "type": "video_ai_change",
+            "frame_number": 5,
+            "shot": 2,
+            "reasoning": True,
+        }
+    ]
+
+
 def test_strip_takes_prompt_from_apply_ops_json() -> None:
     raw = '{"ops":[{"frame_uuid":"ab","fields":{"промт_картинки":"watercolor scene"}}]}'
     assert strip_ai_change_reply(raw) == "watercolor scene"
@@ -198,6 +265,7 @@ def test_character_ids_from_prompt() -> None:
 
 def test_order_ops_includes_ai_change_types() -> None:
     assert "image_ai_change" in _IMAGE_OP_TYPES
+    assert "image_free_describe" in _IMAGE_OP_TYPES
     assert "video_ai_change" in _VIDEO_OP_TYPES
     ordered = order_montage_pending_ops(
         [
@@ -207,6 +275,105 @@ def test_order_ops_includes_ai_change_types() -> None:
     )
     assert ordered[0]["type"] == "image_ai_change"
     assert ordered[1]["type"] == "video_ai_change"
+
+
+def test_free_rewrite_user_message_keeps_current_prompt() -> None:
+    msg = build_free_rewrite_user_message(
+        image_prompt="man at door, STYLE: watercolor",
+        description="сделай дождь за окном",
+        voiceover_text="Он открывает дверь.",
+        action="рука на ручке",
+    )
+    assert "IMAGE_PROMPT" in msg
+    assert "man at door" in msg
+    assert "FREE_DESCRIPTION" in msg
+    assert "сделай дождь за окном" in msg
+    assert "VOICEOVER:" in msg
+    assert "ACTION:" in msg
+    assert "db_frames.json" in msg
+    assert "Старого промта нет" not in msg
+
+
+def test_normalize_keeps_free_describe_instruction() -> None:
+    queued = normalize_queue_ops(
+        [
+            {
+                "type": "image_free_describe",
+                "frame_number": 3,
+                "shot": 1,
+                "instruction": "дождь за окном",
+            }
+        ]
+    )
+    assert queued == [
+        {
+            "type": "image_free_describe",
+            "frame_number": 3,
+            "shot": 1,
+            "instruction": "дождь за окном",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_rewrite_free_uses_current_prompt_and_master(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+    monkeypatch.setattr(
+        "app.services.montage_prompt_change_refs.prompt_change_model", lambda bound: bound,
+    )
+
+    class FakeGpt:
+        async def ask_with_files(self, text, files, **kwargs):
+            captured["text"] = text
+            captured["files"] = list(files)
+            captured["system"] = kwargs.get("system")
+            captured["auto_pack"] = kwargs.get("auto_pack")
+            return "REWRITTEN PROMPT"
+
+    monkeypatch.setattr(
+        "app.services.montage_ai_change.get_gpt_client",
+        lambda: FakeGpt(),
+    )
+    master = tmp_path / "img_prompts_agent.md"
+    master.write_text("STYLE LOCK watercolor", encoding="utf-8")
+    card = tmp_path / "db_frames.json"
+    card.write_text('{"frames":[]}', encoding="utf-8")
+    out = await rewrite_prompt_via_gpt(
+        voiceover_text="door opens",
+        kind="image",
+        project_id=31,
+        img_pr_path=master,
+        img_pr_variant="img_prompts_agent",
+        image_prompt="old prompt: man at door",
+        db_card_path=card,
+        instruction="сделай дождь за окном",
+        action="рука на ручке",
+        rewrite_mode="free_describe",
+    )
+    assert out == "REWRITTEN PROMPT"
+    assert "IMAGE_PROMPT" in str(captured["text"])
+    assert "old prompt: man at door" in str(captured["text"])
+    assert "FREE_DESCRIPTION" in str(captured["text"])
+    assert "сделай дождь за окном" in str(captured["text"])
+    assert "Переписывай ТЕКУЩИЙ промт" in str(captured["system"])
+    assert "Старого промта кадра нет" not in str(captured["system"])
+    assert "музык" not in str(captured["system"]).lower()
+    assert captured["files"] == [master, card]
+    assert captured["auto_pack"] is False
+
+
+@pytest.mark.asyncio
+async def test_rewrite_free_rejects_empty_description() -> None:
+    with pytest.raises(RuntimeError, match="пустое описание"):
+        await rewrite_prompt_via_gpt(
+            voiceover_text="vo",
+            kind="image",
+            image_prompt="current",
+            rewrite_mode="free_describe",
+        )
 
 
 @pytest.mark.asyncio
@@ -284,6 +451,12 @@ async def test_rewrite_returns_llm_text_without_pipeline_style(
 async def test_rewrite_prompt_via_gpt_binds_vibecode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from app.services.llm_override import NodeLlmOverride
+
+    monkeypatch.setattr(
+        "app.services.llm_override.generation_text_override",
+        lambda *a, **k: NodeLlmOverride("gpt-6.1-sol-vibecode", "stable", "text", "vibecode", "GPT"),
+    )
     captured: dict[str, object] = {}
 
     class FakeGpt:
@@ -308,9 +481,88 @@ async def test_rewrite_prompt_via_gpt_binds_vibecode(
 
 
 @pytest.mark.asyncio
+async def test_rewrite_reasoning_uses_high_effort(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeGpt:
+        async def ask_with_files(self, text, files, **kwargs):
+            from app.services.llm_override import current_override
+
+            ov = current_override()
+            captured["reasoning_effort"] = (
+                None if ov is None else ov.reasoning_effort
+            )
+            return "scene. STYLE: lock."
+
+    monkeypatch.setattr(
+        "app.services.montage_ai_change.get_gpt_client",
+        lambda: FakeGpt(),
+    )
+    out = await rewrite_prompt_via_gpt(
+        voiceover_text="vo",
+        kind="image",
+        reasoning=True,
+    )
+    assert out == "scene. STYLE: lock."
+    assert captured["reasoning_effort"] == "high"
+
+
+@pytest.mark.asyncio
+async def test_rewrite_suppresses_batch_and_uses_configured_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.llm_batch_recovery import (
+        BatchAdapter,
+        batch_adapter,
+        use_batch_adapter,
+    )
+
+    adapter = BatchAdapter(
+        units=[],
+        render=lambda part, original: dict(original),
+        validate=lambda part, result: None,
+        merge=lambda results: results,
+    )
+    seen: list[object] = []
+    timeouts: list[object] = []
+
+    class FakeGpt:
+        async def ask_with_files(self, text, files, **kwargs):
+            seen.append(batch_adapter({}))
+            timeouts.append(kwargs.get("timeout"))
+            return "ok prompt"
+
+    monkeypatch.setattr(
+        "app.services.montage_ai_change.get_gpt_client",
+        lambda: FakeGpt(),
+    )
+    with use_batch_adapter(adapter):
+        out = await rewrite_prompt_via_gpt(
+            voiceover_text="vo",
+            kind="image",
+            suppress_batch=True,
+        )
+    assert out == "ok prompt"
+    assert seen == [None]
+    from app.settings import settings
+
+    assert timeouts == [float(settings.gpt_timeout_s)]
+
+
+@pytest.mark.asyncio
 async def test_rewrite_uses_image_prompts_node_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from app.services.llm_override import NodeLlmOverride
+
+    def chosen_model(project, **kwargs):
+        assert kwargs["node_type"] == "image_prompts"
+        mid = project.meta["canvas_graph"]["nodes"][0]["data"]["modelId"]
+        return NodeLlmOverride(mid, "stable", "text", "vibecode", mid)
+
+    monkeypatch.setattr("app.services.llm_override.generation_text_override", chosen_model)
     captured: dict[str, object] = {}
 
     class FakeGpt:
@@ -544,3 +796,109 @@ async def test_run_op_image_ai_change_passes_instruction(
     assert result["ok"] is True
     assert rewrite.await_args.kwargs["instruction"] == "руки крупнее, холодный свет"
     assert rewrite.await_args.kwargs["action"] == "рука выводит строки"
+
+
+@pytest.mark.asyncio
+async def test_run_op_image_free_describe_passes_current_prompt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    session: AsyncSession,
+) -> None:
+    data_root = tmp_path / "data"
+    data_root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("app.settings.settings.data_dir", str(data_root))
+    project = Project(id=203, slug="free-note", topic="t", hero_mode="auto")
+    project.data_dir.mkdir(parents=True, exist_ok=True)
+    (project.data_dir / "scenes").mkdir(parents=True, exist_ok=True)
+    png = project.data_dir / "scenes" / "frame_001.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 300_000)
+    session.add_all(
+        [
+            project,
+            Frame(
+                project_id=203,
+                number=1,
+                voiceover_text="дождь за окном",
+                image_prompt="CURRENT PROMPT c05",
+                attrs={"действие": "рука выводит строки"},
+            ),
+        ]
+    )
+    await session.commit()
+
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def fake_scope(*_a, **_k):
+        yield session
+
+    rewrite = AsyncMock(return_value="REWRITTEN PROMPT c05")
+    monkeypatch.setattr("app.services.montage_board_apply.session_scope", fake_scope)
+    monkeypatch.setattr(
+        "app.services.montage_board_apply.rewrite_prompt_via_gpt",
+        rewrite,
+    )
+
+    prepare_calls: list[dict] = []
+
+    monkeypatch.setattr(
+        "app.services.montage_prompt_change_refs.resolve_legacy_change_inputs",
+        AsyncMock(return_value=("CURRENT PROMPT c05", [])),
+    )
+
+    async def fake_prepare(session_, project_, frame_number, **kwargs):
+        prepare_calls.append({"frame_number": frame_number, **kwargs})
+        prep = MagicMock()
+        prep.file_path = png
+        prep.prompt_text = kwargs.get("new_prompt") or "CURRENT PROMPT c05"
+        prep.refs = []
+        return prep
+
+    monkeypatch.setattr(
+        "app.services.montage_board_apply.prepare_image_regen",
+        fake_prepare,
+    )
+    monkeypatch.setattr(
+        "app.services.montage_board_apply.execute_image_regen",
+        AsyncMock(return_value=png),
+    )
+    monkeypatch.setattr(
+        "app.services.montage_board_apply._finalize_image_with_retry",
+        AsyncMock(return_value={"ok": True}),
+    )
+
+    class _Slot:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *a):
+            return False
+
+    monkeypatch.setattr(
+        "app.services.montage_board_apply.acquire_image_slot",
+        lambda: _Slot(),
+    )
+
+    result = await _run_op_with_short_sessions(
+        203,
+        {
+            "type": "image_free_describe",
+            "frame_number": 1,
+            "shot": 1,
+            "instruction": "дождь за окном",
+        },
+        board={},
+    )
+    assert result["ok"] is True
+    assert rewrite.await_args.kwargs["image_prompt"] == "CURRENT PROMPT c05"
+    assert rewrite.await_args.kwargs["rewrite_mode"] == "free_describe"
+    assert rewrite.await_args.kwargs["instruction"] == "дождь за окном"
+    assert rewrite.await_args.kwargs["action"] == "рука выводит строки"
+    assert prepare_calls
+    assert all(call["mode"] == "same_prompt" for call in prepare_calls)
+    assert all("ref_person_ids" not in call for call in prepare_calls)
+    assert rewrite.await_args.kwargs["reference_paths"] == []
+    assert rewrite.await_args.kwargs["reference_manifest"] == "[]"
+    fr = (await session.execute(select(Frame).where(Frame.project_id == 203))).scalar_one()
+    await session.refresh(fr)
+    assert fr.image_prompt == "REWRITTEN PROMPT c05"

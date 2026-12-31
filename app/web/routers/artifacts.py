@@ -143,8 +143,26 @@ async def list_artifacts(
         q = q.where(Artifact.frame_id == frame_id)
     if kind is not None:
         q = q.where(Artifact.kind == kind)
-    rows = (await session.execute(q.order_by(Artifact.id.desc()).limit(500))).scalars().all()
-    return list(rows)
+    rows = list(
+        (await session.execute(q.order_by(Artifact.id.desc()).limit(500))).scalars().all()
+    )
+    if project_id is not None and kind in (None, "hero_reference"):
+        from app.services.db_v2 import archived_character_codes
+
+        archived = await archived_character_codes(session, project_id)
+        if archived:
+            rows = [
+                a
+                for a in rows
+                if not (
+                    a.kind == ArtifactKind.hero_reference
+                    and str(
+                        (a.meta or {}).get("excel_id")
+                        or (Path(a.path).stem if a.path else "")
+                    ).strip().lower() in archived
+                )
+            ]
+    return rows
 
 
 @router.get("/project-cover/{project_id}")

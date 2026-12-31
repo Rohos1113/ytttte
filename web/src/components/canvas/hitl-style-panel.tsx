@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { MarkdownRenderer } from "@/components/gpt/markdown-renderer";
+import { useFormat, useT } from "@/i18n/provider";
 import { STYLE_AGENT_QUERY_KEY } from "./style-extract-panel";
 
 const AXES: { key: keyof StylePassport; label: string }[] = [
@@ -45,7 +46,7 @@ const CONF_CLASS: Record<string, string> = {
   low: "border-zinc-500/50 bg-zinc-600/20 text-zinc-300",
 };
 
-function fmtValue(v: unknown): string {
+function fmtValue(v: unknown, tr: ReturnType<typeof useT>): string {
   if (v == null) return "—";
   if (Array.isArray(v)) return v.map(String).join(", ");
   if (typeof v === "object") {
@@ -53,7 +54,7 @@ function fmtValue(v: unknown): string {
       .map(([k, n]) => `${k} ${typeof n === "number" ? Math.round(n * 100) + "%" : String(n)}`)
       .join(", ");
   }
-  if (typeof v === "boolean") return v ? "да" : "нет";
+  if (typeof v === "boolean") return v ? tr("да") : tr("нет");
   return String(v);
 }
 
@@ -74,6 +75,8 @@ function textToMapping(key: string, text: string): unknown {
 
 /** Панель ноды «Проверка стиля»: паспорт по осям, правка mapping, утверждение → материализация. */
 export function HitlStylePanel({ projectId }: { projectId: number }) {
+  const t = useT("canvas");
+  const fmt = useFormat();
   const qc = useQueryClient();
   const [open, setOpen] = useState(true);
   const [tab, setTab] = useState<"fields" | "mapping" | "report">("fields");
@@ -112,7 +115,7 @@ export function HitlStylePanel({ projectId }: { projectId: number }) {
   const save = useMutation({
     mutationFn: () => api.putStylePassport(projectId, edited as StylePassport),
     onSuccess: () => {
-      toast.success("Черновик сохранён");
+      toast.success(t("Черновик сохранён"));
       invalidate();
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
@@ -121,7 +124,7 @@ export function HitlStylePanel({ projectId }: { projectId: number }) {
     mutationFn: () => api.approveStylePassport(projectId, edited, true),
     onSuccess: (r) => {
       const blocks = r.report.blocks?.length ?? 0;
-      toast.success(`Стиль «${r.report.style_id}» утверждён · блоков ${blocks}${r.report.frame_style ? ` · ${r.report.frame_style}` : ""}`);
+      toast.success(t("Стиль «{style}» утверждён · блоков {blocks}", { style: r.report.style_id, blocks }) + (r.report.frame_style ? ` · ${r.report.frame_style}` : ""));
       invalidate();
       setShowReport(true);
       setTab("report");
@@ -160,16 +163,16 @@ export function HitlStylePanel({ projectId }: { projectId: number }) {
         </span>
         <span className="min-w-0 flex-1">
           <span className="block text-[12px] font-semibold tracking-tight text-foreground">
-            Паспорт стиля {p?.label ? `· ${p.label}` : ""}
+            {t("Паспорт стиля")} {p?.label ? `· ${p.label}` : ""}
           </span>
           <span className="mt-0.5 block text-[9px] text-muted-foreground">
             {!hasDraft
-              ? "черновика нет — запустите «Разбор стиля»"
+              ? t("черновика нет — запустите «Разбор стиля»")
               : approvedAt
-                ? `утверждён ${new Date(approvedAt).toLocaleString("ru-RU")}`
+                ? t("утверждён {date}", { date: fmt.dateTime(approvedAt) })
                 : `high ${stats.high} · medium ${stats.medium} · low ${stats.low}`}
             {" · "}
-            {open ? "свернуть" : "показать"}
+            {open ? t("свернуть") : t("показать")}
           </span>
         </span>
       </button>
@@ -177,21 +180,21 @@ export function HitlStylePanel({ projectId }: { projectId: number }) {
       {open && hasDraft && p ? (
         <div className="mt-2.5 space-y-2">
           <div className="flex flex-wrap gap-1">
-            {(["fields", "mapping", "report"] as const).map((t) => (
+            {(["fields", "mapping", "report"] as const).map((tabKey) => (
               <button
-                key={t}
+                key={tabKey}
                 type="button"
-                onClick={() => setTab(t)}
+                onClick={() => setTab(tabKey)}
                 className={cn(
                   "rounded-md border px-1.5 py-0.5 text-[9px] font-medium",
-                  tab === t ? "border-fuchsia-400/70 bg-fuchsia-500/25 text-fuchsia-50" : "border-white/10 text-muted-foreground",
+                  tab === tabKey ? "border-fuchsia-400/70 bg-fuchsia-500/25 text-fuchsia-50" : "border-white/10 text-muted-foreground",
                 )}
               >
-                {t === "fields" ? "Поля" : t === "mapping" ? "Промпты" : "Отчёт"}
+                {tabKey === "fields" ? t("Поля") : tabKey === "mapping" ? t("Промпты") : t("Отчёт")}
               </button>
             ))}
             <span className="ml-auto text-[9px] text-muted-foreground">
-              {p.sources?.count ?? 0} роликов · LLM {p.llm?.calls_used ?? 0}/{p.llm?.calls_limit ?? 0}
+              {t("{n} роликов · LLM {used}/{limit}", { n: p.sources?.count ?? 0, used: p.llm?.calls_used ?? 0, limit: p.llm?.calls_limit ?? 0 })}
             </span>
           </div>
 
@@ -208,12 +211,12 @@ export function HitlStylePanel({ projectId }: { projectId: number }) {
                       axis === a.key ? "border-fuchsia-400/70 bg-fuchsia-500/25 text-fuchsia-50" : "border-white/10 text-muted-foreground",
                     )}
                   >
-                    {a.label}
+                    {t(a.label)}
                   </button>
                 ))}
               </div>
               <ul className="max-h-56 space-y-1 overflow-auto pr-1 text-[9.5px]">
-                {fields.length === 0 ? <li className="text-muted-foreground">нет данных по оси</li> : null}
+                {fields.length === 0 ? <li className="text-muted-foreground">{t("нет данных по оси")}</li> : null}
                 {fields.map(([key, f]) => (
                   <li key={key} className="rounded-md border border-white/10 bg-black/25 px-1.5 py-1">
                     <div className="flex items-center gap-1.5">
@@ -224,7 +227,7 @@ export function HitlStylePanel({ projectId }: { projectId: number }) {
                       <select
                         className="ml-auto h-5 rounded border border-white/10 bg-black/40 text-[8.5px]"
                         value={f.confidence}
-                        title="Оператор может поднять/понизить уверенность: low не материализуется"
+                        title={t("Оператор может поднять/понизить уверенность: low не материализуется")}
                         onChange={(e) =>
                           setEdited((prev) => {
                             if (!prev) return prev;
@@ -240,7 +243,7 @@ export function HitlStylePanel({ projectId }: { projectId: number }) {
                         <option value="low">low</option>
                       </select>
                     </div>
-                    <div className="mt-0.5 break-words text-zinc-200">{fmtValue(f.value)}</div>
+                    <div className="mt-0.5 break-words text-zinc-200">{fmtValue(f.value, t)}</div>
                     {f.note ? <div className="mt-0.5 text-[8.5px] text-amber-200/80">{f.note}</div> : null}
                   </li>
                 ))}
@@ -267,7 +270,7 @@ export function HitlStylePanel({ projectId }: { projectId: number }) {
               </label>
               {MAPPING_KEYS.map((m) => (
                 <label key={m.key} className="flex flex-col gap-0.5">
-                  <span className="text-muted-foreground">{m.label}</span>
+                  <span className="text-muted-foreground">{t(m.label)}</span>
                   {m.multiline ? (
                     <textarea
                       rows={3}
@@ -306,15 +309,15 @@ export function HitlStylePanel({ projectId }: { projectId: number }) {
             <div className="max-h-[32rem] space-y-1.5 overflow-auto pr-1 text-[9.5px]">
               {approvedAt ? (
                 <div className="rounded-md border border-emerald-400/30 bg-emerald-500/10 p-1.5 text-emerald-100">
-                  <div className="font-semibold">Записано в Studio</div>
-                  {applyInfo.blocks?.length ? <div>блоки: {applyInfo.blocks.join(", ")}</div> : null}
+                  <div className="font-semibold">{t("Записано в Studio")}</div>
+                  {applyInfo.blocks?.length ? <div>{t("блоки: {list}", { list: applyInfo.blocks.join(", ") })}</div> : null}
                   {applyInfo.frame_style ? <div>style lock: {applyInfo.frame_style}</div> : null}
                   {(applyInfo.next_steps ?? []).map((s, i) => (
                     <div key={i}>→ {s}</div>
                   ))}
                   {(applyInfo.skipped ?? []).map((s, i) => (
                     <div key={`s${i}`} className="text-amber-200">
-                      пропущено: {s}
+                      {t("пропущено: {s}", { s })}
                     </div>
                   ))}
                 </div>
@@ -330,31 +333,31 @@ export function HitlStylePanel({ projectId }: { projectId: number }) {
                       reportView === v ? "border-fuchsia-400/70 bg-fuchsia-500/25 text-fuchsia-50" : "border-white/10 text-muted-foreground",
                     )}
                   >
-                    {v === "full" ? "Полный разбор" : "Разброс"}
+                    {v === "full" ? t("Полный разбор") : t("Разброс")}
                   </button>
                 ))}
                 <button
                   type="button"
                   className="ml-auto inline-flex items-center gap-1 text-[9px] text-fuchsia-200 underline-offset-2 hover:underline"
                   onClick={() => setReportOpen(true)}
-                  title="Открыть отчёт во весь экран (таблицы планов читаются целиком)"
+                  title={t("Открыть отчёт во весь экран (таблицы планов читаются целиком)")}
                 >
                   <Maximize2 className="h-3 w-3" />
-                  развернуть
+                  {t("развернуть")}
                 </button>
                 <a
                   className="inline-flex items-center gap-1 text-[9px] text-fuchsia-200 underline-offset-2 hover:underline"
                   href={api.styleReportMdUrl(projectId)}
                   target="_blank"
                   rel="noreferrer"
-                  title="style_report.md: планы с таймкодами, связка закадра, сценарий, приёмы, blueprint"
+                  title={t("style_report.md: планы с таймкодами, связка закадра, сценарий, приёмы, blueprint")}
                 >
                   <Download className="h-3 w-3" />
                   .md
                 </a>
                 {p.blueprint?.chain?.length ? (
                   <span className="text-[8.5px] text-muted-foreground" title={(p.blueprint.new_nodes_needed ?? []).join("; ")}>
-                    blueprint: {p.blueprint.chain.length} нод · новых {p.blueprint.chain.filter((n) => n.new).length}
+                    blueprint: {t("{n} нод · новых {m}", { n: p.blueprint.chain.length, m: p.blueprint.chain.filter((n) => n.new).length })}
                   </span>
                 ) : null}
               </div>
@@ -365,7 +368,7 @@ export function HitlStylePanel({ projectId }: { projectId: number }) {
                     <MarkdownRenderer content={reportQ.data.report} />
                   </div>
                 ) : reportQ.isSuccess ? (
-                  <div className="text-muted-foreground">Отчёт пуст — перезапустите «Разбор стиля».</div>
+                  <div className="text-muted-foreground">{t("Отчёт пуст — перезапустите «Разбор стиля».")}</div>
                 ) : null
               ) : reportQ.data?.variance_report ? (
                 <pre className="whitespace-pre-wrap rounded-md border border-white/10 bg-black/30 p-1.5 font-mono text-[8.5px] text-zinc-300">
@@ -380,7 +383,7 @@ export function HitlStylePanel({ projectId }: { projectId: number }) {
               <DialogHeader className="border-b border-white/10 px-5 py-3">
                 <DialogTitle className="flex items-center gap-2 text-sm">
                   <FileText className="h-4 w-4 text-fuchsia-300" />
-                  Разбор стиля {p.label ? `· ${p.label}` : ""}
+                  {t("Разбор стиля")} {p.label ? `· ${p.label}` : ""}
                   <a
                     className="ml-auto inline-flex items-center gap-1 text-[11px] font-normal text-fuchsia-200 underline-offset-2 hover:underline"
                     href={api.styleReportMdUrl(projectId)}
@@ -392,7 +395,7 @@ export function HitlStylePanel({ projectId }: { projectId: number }) {
                   </a>
                 </DialogTitle>
                 <DialogDescription className="text-[11px]">
-                  Планы с таймкодами, связка закадра и картинки, сценарий, приёмы, особенности, blueprint цепочки нод и шаблоны промптов.
+                  {t("Планы с таймкодами, связка закадра и картинки, сценарий, приёмы, особенности, blueprint цепочки нод и шаблоны промптов.")}
                 </DialogDescription>
               </DialogHeader>
               <div className="nodrag nopan max-h-[80vh] overflow-auto px-5 py-3" onWheel={(e) => e.stopPropagation()}>
@@ -410,7 +413,7 @@ export function HitlStylePanel({ projectId }: { projectId: number }) {
           <div className="flex flex-wrap gap-1">
             <Button type="button" size="sm" variant="outline" className="h-7 text-[10px]" disabled={save.isPending} onClick={() => save.mutate()}>
               {save.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}
-              Сохранить черновик
+              {t("Сохранить черновик")}
             </Button>
             <Button
               type="button"
@@ -418,10 +421,10 @@ export function HitlStylePanel({ projectId }: { projectId: number }) {
               className="h-7 bg-emerald-600 text-[10px] hover:bg-emerald-500"
               disabled={approve.isPending || snap.data?.job?.status === "running"}
               onClick={() => approve.mutate()}
-              title="Записать блоки промптов, пресет стиля и style lock; патч параметров проекта"
+              title={t("Записать блоки промптов, пресет стиля и style lock; патч параметров проекта")}
             >
               {approve.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckSquare className="h-3 w-3" />}
-              {approvedAt ? "Переутвердить" : "Утвердить → в Studio"}
+              {approvedAt ? t("Переутвердить") : t("Утвердить → в Studio")}
             </Button>
             <Button
               type="button"
@@ -434,7 +437,7 @@ export function HitlStylePanel({ projectId }: { projectId: number }) {
               }}
             >
               <FileText className="h-3 w-3" />
-              Отчёт
+              {t("Отчёт")}
             </Button>
           </div>
         </div>

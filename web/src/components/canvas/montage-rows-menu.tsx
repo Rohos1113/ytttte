@@ -18,6 +18,7 @@ import { createPortal } from "react-dom";
 import { Eye, EyeOff } from "lucide-react";
 
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 /** Одна строка в меню: ключ в `meta.montage_rows_visible`, подпись, состояние. */
 export interface MontageRowsMenuItem {
@@ -47,6 +48,7 @@ export function MontageRowsMenu({
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
+  const t = useT("canvas");
   const [pos, setPos] = useState<{ left: number; top: number }>({
     left: Math.max(VIEWPORT_MARGIN, x),
     top: Math.max(VIEWPORT_MARGIN, y),
@@ -96,16 +98,16 @@ export function MontageRowsMenu({
     <div
       ref={ref}
       role="menu"
-      aria-label="Шаги на доске"
+      aria-label={t("Шаги на доске")}
       style={{ left: pos.left, top: pos.top, width: MENU_WIDTH, maxHeight: MENU_MAX_HEIGHT }}
       className="fixed z-[10076] flex flex-col overflow-hidden rounded-lg border border-white/15 bg-[#101013] shadow-2xl"
       onContextMenu={(event) => event.preventDefault()}
     >
       <header className="flex shrink-0 items-center gap-2 border-b border-white/10 px-2.5 py-2">
         <p className="min-w-0 flex-1 text-[11px] font-semibold uppercase tracking-wide text-white/55">
-          Шаги на доске
+          {t("Шаги на доске")}
         </p>
-        <span className="shrink-0 text-[10px] text-white/30">клик — показать/скрыть</span>
+        <span className="shrink-0 text-[10px] text-white/30">{t("клик — показать/скрыть")}</span>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto py-1">
         {items.map((item) => (
@@ -115,7 +117,7 @@ export function MontageRowsMenu({
             role="menuitemcheckbox"
             aria-checked={item.visible}
             aria-pressed={item.visible}
-            title={item.visible ? "скрыть строку" : "показать строку"}
+            title={item.visible ? t("скрыть строку") : t("показать строку")}
             onClick={() => onToggle(item.key, !item.visible)}
             className={cn(
               "flex w-full items-center gap-2 px-2.5 py-1.5 text-left transition",
@@ -142,7 +144,7 @@ export function MontageRowsMenu({
             </span>
             {item.visible ? null : (
               <span className="shrink-0 rounded border border-white/10 px-1 text-[10px] text-white/35">
-                скрыта
+                {t("скрыта")}
               </span>
             )}
           </button>

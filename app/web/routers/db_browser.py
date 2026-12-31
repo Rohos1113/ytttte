@@ -1517,6 +1517,7 @@ _UI_SIMPLE_KINDS = (
 
 def _all_node_types() -> set[str]:
     from app.orchestrator.node_registry import (
+        CANVAS_NODE_TYPES,
         CONFIG_NODE_TYPES,
         HITL_NODE_TYPES,
         STYLE_AGENT_NODE_TYPES,
@@ -1530,6 +1531,7 @@ def _all_node_types() -> set[str]:
         | set(CONFIG_NODE_TYPES)
         | set(UI_MENU_NODE_TYPES)
         | set(STYLE_AGENT_NODE_TYPES)
+        | set(CANVAS_NODE_TYPES)
         | {"excel_gpt", "excel_feed"}
     )
 

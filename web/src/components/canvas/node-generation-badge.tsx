@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { NodeRunStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 const STATUS_VISUAL: Record<
   NodeRunStatus,
@@ -75,6 +76,7 @@ export function NodeGenerationBadge({
   hitlList?: unknown[];
   onOpenHitl?: (e: React.MouseEvent) => void;
 }) {
+  const t = useT("canvas");
   const visual = STATUS_VISUAL[status];
   const Icon = visual.icon;
 
@@ -92,7 +94,7 @@ export function NodeGenerationBadge({
           visual.className,
           status === "running" && "animate-pulse",
         )}
-        title={`Статус генерации: ${visual.label}`}
+        title={t("Статус генерации: {status}", { status: t(visual.label) })}
         aria-hidden
       >
         <Icon className={cn("h-4 w-4", status === "running" && "animate-spin")} />

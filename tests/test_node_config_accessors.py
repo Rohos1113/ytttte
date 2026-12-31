@@ -61,10 +61,16 @@ def test_prompt_slots_from_legacy_bucket() -> None:
     assert prompt_slots_for_node(meta, "n1") == {"main": "sd_action"}
 
 
-def test_prompt_slots_container_wins() -> None:
+def test_prompt_slots_canon_wins_over_container() -> None:
     meta = _canvas([{"id": "n1", "data": {"config": {"promptSlots": {"main": "sd_camera"}}}}])
     meta["prompt_slot_variants"] = {"n1": {"main": "sd_action"}}
-    assert prompt_slots_for_node(meta, "n1") == {"main": "sd_camera"}
+    assert prompt_slots_for_node(meta, "n1") == {"main": "sd_action"}
+
+
+def test_prompt_slots_container_fills_missing_canon_slot() -> None:
+    meta = _canvas([{"id": "n1", "data": {"config": {"promptSlots": {"main": "sd_camera", "style": "warhamer"}}}}])
+    meta["prompt_slot_variants"] = {"n1": {"main": "sd_action"}}
+    assert prompt_slots_for_node(meta, "n1") == {"main": "sd_action", "style": "warhamer"}
 
 
 def test_all_prompt_slots_merges_both_sides() -> None:

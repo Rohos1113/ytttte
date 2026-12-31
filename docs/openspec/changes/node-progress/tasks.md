@@ -1,0 +1,8 @@
+- [x] Add durable accepted-unit tracker and run DTO projection.
+- [x] Instrument plan-cinema lifecycle, shared batch coordinator, scene chunks and adaptive split checkpoints.
+- [x] Project media readiness for hero/items/locations/backgrounds/images/videos.
+- [x] Add recursive split/resume, rejected root and execution-mode regression cases.
+- [x] Run eight pure regression cases against staged code.
+- [ ] Run standard pytest suite (current child Windows temp directory ACL prevents pytest fixtures).
+- [ ] Run lint/type checks (active venv lacks ruff).
+- [ ] Integrate frontend and verify existing Studio after deployment/restart.

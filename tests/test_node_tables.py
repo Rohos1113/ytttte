@@ -431,16 +431,10 @@ def test_api_multisource_prefixes_table_ids_without_artifact(studio: Any) -> Non
     )
     assert response.status_code == 200
     data = response.json()
-    # custom.json — не артефакт «Шотов»: сырьё остаётся отдельным источником,
-    # у таблиц разных источников свой префикс в id.
-    assert [source["id"] for source in data["sources"]] == [
-        "file:custom.json",
-        "file:gpt_reply.txt",
-    ]
-    assert {table["id"].split(".", 1)[0] for table in data["tables"]} == {
-        "custom",
-        "gpt_reply",
-    }
+    # A neighbouring custom document must not join the current model reply.
+    assert [source["id"] for source in data["sources"]] == ["file:gpt_reply.txt"]
+    assert [table["id"] for table in data["tables"]] == ["rows"]
+    assert data["tables"][0]["rows"] == [{"id": "raw"}]
 
 
 def test_api_doc_param_limits_to_one_source(studio: Any) -> None:
@@ -452,11 +446,15 @@ def test_api_doc_param_limits_to_one_source(studio: Any) -> None:
         f"/api/projects/{studio.project_id}/node-llm/n_excel_gpt_pk_shots/table",
         params={"doc": "file:gpt_reply.txt"},
     )
-    assert response.status_code == 200
-    data = response.json()
-    assert [source["id"] for source in data["sources"]] == ["file:gpt_reply.txt"]
-    assert [table["id"] for table in data["tables"]] == ["ops"]
-    assert data["tables"][0]["rows"] == [{"frame_uuid": "raw"}]
+    assert response.status_code == 404
+    current = studio.client.get(
+        f"/api/projects/{studio.project_id}/node-llm/n_excel_gpt_pk_shots/table",
+        params={"doc": "file:shots.json"},
+    )
+    assert current.status_code == 200
+    data = current.json()
+    assert [source["id"] for source in data["sources"]] == ["file:shots.json"]
+    assert data["tables"][0]["rows"] == [{"frame_uuid": "u1"}, {"frame_uuid": "u2"}]
 
 
 def test_api_full_param_returns_full_long_text(studio: Any) -> None:

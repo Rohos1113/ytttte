@@ -4,6 +4,7 @@ import * as React from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 /**
  * Sheet — выезжающая панель снизу/справа на базе Radix Dialog.
@@ -38,6 +39,7 @@ const SheetContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   SheetContentProps
 >(({ side = "right", className, children, hideClose, ...props }, ref) => {
+  const t = useT();
   const sideClass = {
     right: "right-0 top-0 h-full w-[90vw] max-w-3xl border-l",
     left: "left-0 top-0 h-full w-[90vw] max-w-3xl border-r",
@@ -65,7 +67,7 @@ const SheetContent = React.forwardRef<
         {!hideClose && (
           <DialogPrimitive.Close className="absolute right-4 top-4 z-[200] flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus:outline-none focus:ring-2 focus:ring-ring">
             <X className="h-4 w-4" />
-            <span className="sr-only">Закрыть</span>
+            <span className="sr-only">{t("Закрыть")}</span>
           </DialogPrimitive.Close>
         )}
       </DialogPrimitive.Content>

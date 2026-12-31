@@ -72,12 +72,18 @@ export const nodeLlmJson = {
       { method: "PUT", body: JSON.stringify({ text }) },
       90_000,
     ),
+  /** Удалить весь результат excel-GPT ноды (файлы + meta), без перезапуска. */
+  clearResult: (projectId: number, nodeKey: string) =>
+    http<{ ok: boolean; removed: string[]; metaCleared: string[]; nodeReset: boolean }>(
+      `${BASE}/${projectId}/node-llm/${encodeURIComponent(nodeKey)}/result`,
+      { method: "DELETE" },
+      90_000,
+    ),
 };
 
 /** Медиа-ноды: генерируют картинки/видео/звук, ответа ЛЛМ у них нет. */
 const MEDIA_NODE_TYPES = new Set([
   "images",
-  "locations",
   "videos",
   "audio",
   "music",

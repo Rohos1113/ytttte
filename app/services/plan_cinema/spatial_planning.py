@@ -4,8 +4,11 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from loguru import logger
 
 from app.services.plan_cinema.spatial_contract import validate_passport, validate_spatial_shots
 
@@ -96,7 +99,22 @@ async def load_spatial_plan(
             if issues:
                 raise RuntimeError("Повреждён сохранённый пространственный план: " + str(issues))
             return saved["plan"]
-        raise RuntimeError("Источники пространственного плана изменились; нужна явная новая версия паспорта")
+        # Сцены/реестр изменились: паспорт устарел. Не отказываем — сохраняем
+        # прежнюю версию рядом как архив и строим новую по текущим источникам.
+        stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+        backup = path.with_name(f"{path.stem}.old-{stamp}.json")
+        try:
+            saved_bytes = path.read_bytes()
+            backup.write_bytes(saved_bytes)
+            logger.warning(
+                "spatial plan: источники изменились, прежняя версия в {}", backup.name
+            )
+        except OSError:
+            logger.warning("spatial plan: прежнюю версию не удалось сохранить рядом")
+        try:
+            path.unlink()
+        except OSError:
+            pass
     template = master_prompt if master_prompt is not None else (
         Path(__file__).resolve().parents[3] / "templates" / "node_groups" / "plan_cinema" / "locations_passport_ru.md"
     ).read_text(encoding="utf-8")

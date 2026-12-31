@@ -8,6 +8,7 @@ import { errorMessageFromUnknown } from "@/lib/error-message";
 import type { OperatorResolve } from "@/lib/gpt-operator";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { useT } from "@/i18n/provider";
 
 /**
  * Вкладка «Промты GPT» для ноды с включённой «Проверкой».
@@ -29,6 +30,7 @@ export function CheckNodePromptPanel({
   resolve?: OperatorResolve;
   loading?: boolean;
 }) {
+  const t = useT("studio");
   const cps = resolve?.checkPromptSource === "agent" ? "agent" : "upstream";
   const sources = resolve?.sourcePrompts || [];
   const [viewTarget, setViewTarget] = useState<
@@ -51,20 +53,18 @@ export function CheckNodePromptPanel({
     viewTarget?.kind === "prompt" ? checkPromptPreview : sourcePromptView;
   const viewTitle =
     viewTarget?.kind === "prompt"
-      ? "Промт проверки — финальный, как уйдёт в GPT"
+      ? t("Промт проверки — финальный, как уйдёт в GPT")
       : `${viewSourceKey ?? ""}${sourcePromptView.data?.variant ? ` · ${sourcePromptView.data.variant}` : ""}`;
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-rose-400/25 bg-rose-500/[0.06] p-4 text-sm">
       <h3 className="flex items-center gap-2 text-sm font-semibold text-foreground">
         <ShieldCheck className="h-4 w-4 text-rose-300" />
-        Промт проверочной ноды
+        {t("Промт проверочной ноды")}
       </h3>
       <p className="text-xs text-muted-foreground">
-        У этой ноды включён режим «Проверка» — свой мастер-промт ей{" "}
-        <span className="text-foreground">не используется</span>. Одинаковый
-        дефолтный промт в селекторе у всех проверок — не баг: реальные критерии
-        проверки перечислены ниже. Доп. указания можно писать в
-        «Сопроводительный текст» — они попадут в отчёт как указания ревьюера.
+        {t("У этой ноды включён режим «Проверка» — свой мастер-промт ей")}{" "}
+        <span className="text-foreground">{t("не используется")}</span>
+        {". "}{t("Одинаковый дефолтный промт в селекторе у всех проверок — не баг: реальные критерии проверки перечислены ниже. Доп. указания можно писать в «Сопроводительный текст» — они попадут в отчёт как указания ревьюера.")}
       </p>
       <Button
         type="button"
@@ -76,23 +76,23 @@ export function CheckNodePromptPanel({
         }
       >
         <Eye className="h-3.5 w-3.5" />
-        Просмотр промта проверки
+        {t("Просмотр промта проверки")}
       </Button>
       {loading ? (
         <p className="flex items-center gap-2 text-xs text-muted-foreground">
           <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          Загружаю критерии…
+          {t("Загружаю критерии…")}
         </p>
       ) : cps === "agent" ? (
         <div className="rounded-lg border border-white/10 bg-black/20 p-3 text-xs">
           <p className="font-medium text-muted-foreground">
-            Критерии — готовый агент (файл: Настройки → Проверка → «Просмотр»):
+            {t("Критерии — готовый агент (файл: Настройки → Проверка → «Просмотр»):")}
           </p>
           <p className="mt-1 font-mono text-foreground">
             {resolve?.checkAgentFileName
               ? `${resolve.checkAgentFileName}${
                   resolve.checkAgentChars
-                    ? ` · ${resolve.checkAgentChars} симв.`
+                    ? ` · ${t("{n} симв.", { n: resolve.checkAgentChars })}`
                     : ""
                 }`
               : `builtin: ${resolve?.checkAgentStep || "—"}`}
@@ -101,7 +101,7 @@ export function CheckNodePromptPanel({
       ) : (
         <div className="rounded-lg border border-white/10 bg-black/20 p-3 text-xs">
           <p className="font-medium text-muted-foreground">
-            Критерии — мастер-промт ноды выше по стрелке:
+            {t("Критерии — мастер-промт ноды выше по стрелке:")}
           </p>
           <ul className="mt-2 space-y-1">
             {sources.map((s) => (
@@ -118,13 +118,13 @@ export function CheckNodePromptPanel({
                   {s.variant ? (
                     <span className="font-mono"> · {s.variant}</span>
                   ) : null}
-                  {s.chars ? ` · ${s.chars} симв.` : ""}
+                  {s.chars ? ` · ${t("{n} симв.", { n: s.chars })}` : ""}
                   {s.error ? ` · ${s.error}` : ""}
                 </span>
                 {s.ok ? (
                   <button
                     type="button"
-                    title="Просмотр промта источника"
+                    title={t("Просмотр промта источника")}
                     className="shrink-0 rounded p-0.5 text-muted-foreground transition hover:bg-white/10 hover:text-foreground"
                     onClick={() =>
                       setViewTarget(
@@ -142,7 +142,7 @@ export function CheckNodePromptPanel({
             ))}
             {!sources.length ? (
               <li className="text-destructive">
-                Нет входящих стрелок — проверке нечего брать как критерии.
+                {t("Нет входящих стрелок — проверке нечего брать как критерии.")}
               </li>
             ) : null}
           </ul>
@@ -157,13 +157,13 @@ export function CheckNodePromptPanel({
               {activeView.data?.chars ? (
                 <span className="text-muted-foreground">
                   {" "}
-                  · {activeView.data.chars} симв.
+                  · {t("{n} симв.", { n: activeView.data.chars })}
                 </span>
               ) : null}
             </p>
             <button
               type="button"
-              title="Скрыть"
+              title={t("Скрыть")}
               className="shrink-0 rounded p-0.5 text-muted-foreground transition hover:bg-white/10 hover:text-foreground"
               onClick={() => setViewTarget(null)}
             >
@@ -174,7 +174,7 @@ export function CheckNodePromptPanel({
             {activeView.isLoading ? (
               <div className="flex items-center gap-2 p-4 text-xs text-muted-foreground">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                Собираю промт…
+                {t("Собираю промт…")}
               </div>
             ) : activeView.isError ? (
               <p className="p-4 text-xs text-destructive">

@@ -41,6 +41,15 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, subscribeWS } from "@/lib/api";
+import { runProjectCommand } from "@/lib/project-command-state";
+import {
+  beginNodesStop,
+  cancelProjectPolls,
+  markCurrentStepRunning,
+  markNodeRunsStopped,
+  storeProjectDetail,
+} from "@/lib/project-run-cache";
+import { useProjectCommand } from "@/hooks/use-project-command";
 import type {
   NodeRunDTO,
   WorkflowDetail,
@@ -59,10 +68,9 @@ import {
 } from "@/lib/format-labels";
 import { buildExcelLaneBindings } from "@/lib/excel-lane-bindings";
 import {
-  inferNodeStatusFromProject,
-  reconcileNodeRunStatus,
   workflowStructureKey,
 } from "@/lib/node-run-status";
+import { applyNodeRunProgress } from "@/lib/node-run-progress";
 import { errorMessageFromUnknown } from "@/lib/error-message";
 import { shouldShowStopBar } from "@/lib/project-running";
 import { nodeTypeFromKey } from "@/lib/node-key";
@@ -90,7 +98,11 @@ import {
   readPipelineViewport,
   writePipelineViewport,
 } from "@/lib/pipeline-viewport";
-import { defaultModelIdForNodeType, isTextNodeType } from "@/lib/node-model-catalog";
+import {
+  coerceModelIdForNodeType,
+  defaultModelIdForNodeType,
+  isTextNodeType,
+} from "@/lib/node-model-catalog";
 import { applyGlobalTextModel, applyNodeDataPatch } from "@/lib/node-model-patch";
 import { EdgeKindControls } from "./edge-kind-controls";
 import { SoftThreadEdge } from "./soft-thread-edge";
@@ -100,6 +112,7 @@ import { edgeKindLabel } from "@/lib/gpt-operator";
 import { useRunEvents } from "@/hooks/use-bus";
 import { Button } from "@/components/ui/button";
 import { AutoAdvanceToggle } from "@/components/inspector/project-settings";
+import { useT } from "@/i18n/provider";
 import { RightButtonMarquee } from "@/components/canvas/right-button-marquee";
 import {
   DropdownMenu,
@@ -144,6 +157,7 @@ export function FlowCanvas({
   disabledNodes?: Set<string>;
   onCanvasZoom?: (zoom: number) => void;
 }) {
+  const t = useT("canvas");
   const qc = useQueryClient();
   // 1) Дефолтный Workflow с бэкенда.
   const workflows = useQuery({
@@ -162,26 +176,39 @@ export function FlowCanvas({
   });
 
   // 2) Run для выбранного проекта (если есть).
+  // В покое GET /projects/{id} делает recompute и идёт секунды: частый опрос
+  // занимал все соединения браузера, и клики ждали его. В работе recompute
+  // ранний (статус running), поэтому там опрос частый; в покое — редкий, а
+  // изменения приходят по WS/инвалидациям после действий.
   const project = useQuery({
     queryKey: ["project", projectId],
-    queryFn: () => api.getProject(projectId!),
+    queryFn: ({ signal }) => api.getProject(projectId!, { signal }),
     enabled: projectId != null,
     refetchInterval: (q) =>
-      shouldShowStopBar(q.state.data?.status, q.state.data?.generation_active) ? 1000 : 2500,
+      shouldShowStopBar(q.state.data?.status, q.state.data?.generation_active) ? 15000 : 120000,
   });
 
   const run = useQuery({
     queryKey: ["project-run", projectId],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       if (!projectId) return null;
       try {
-        return await api.getProjectRun(projectId);
-      } catch {
+        const result = await api.getProjectRun(projectId, { signal });
+        signal.throwIfAborted();
+        return result;
+      } catch (error) {
+        if (signal.aborted) throw error;
         return null;
       }
     },
     enabled: projectId != null,
-    refetchInterval: 4000,
+    refetchInterval: (q) => {
+      const rows = nodeRunsFromPayload<NodeRunDTO>(q.state.data);
+      const active =
+        shouldShowStopBar(project.data?.status, project.data?.generation_active) ||
+        rows.some((nr) => nr.status === "running" || nr.status === "queued");
+      return active ? 10000 : 60000;
+    },
   });
 
   useEffect(() => {
@@ -245,11 +272,6 @@ export function FlowCanvas({
 
   const [nodes, setNodes, onNodesChangeInternal] = useNodesState<Node<PipelineNodeData>>([]);
   const [edges, setEdges, onEdgesChangeInternal] = useEdgesState<Edge>([]);
-  /** «Монтаж» на общей панели — только когда в графе есть нода «Сборка». */
-  const hasAssembleNode = useMemo(
-    () => nodes.some((n) => (n.data as PipelineNodeData | undefined)?.type === "assemble"),
-    [nodes],
-  );
   const [graphVersion, setGraphVersion] = useState<string>("");
   const nodesRef = useRef(nodes);
   const edgesRef = useRef(edges);
@@ -354,69 +376,18 @@ export function FlowCanvas({
     });
   }, [project.data?.meta, nodes.length, setNodes]);
 
-  // Статусы run — NodeRun + лёгкий sync Project для линейных media
-  // (не рисовать «прервано», пока Project.generating_* того же шага).
+  // Runtime comes exclusively from the run DTO, independently of project polling.
   useEffect(() => {
-    if (nodes.length === 0) return;
-    // Не сбрасываем в pending при кратковременном отсутствии run.data (refetch/invalidate)
-    // и при пустом ответе ([] / объект без status): иначе node_runs.map падает.
-    if (!formatRunOverlayLabel(run.data)) return;
-    const projectStatus = project.data?.status;
-    const meta = (project.data?.meta ?? {}) as Record<string, unknown>;
-    const activeExcelGptKey =
-      typeof meta.active_excel_gpt_node_key === "string"
-        ? meta.active_excel_gpt_node_key
-        : undefined;
-    const completedExcelGptKeys = Array.isArray(meta.excel_gpt_completed_keys)
-      ? meta.excel_gpt_completed_keys.map(String)
-      : [];
+    if (nodes.length === 0 || !formatRunOverlayLabel(run.data) || !run.data) return;
     const nodeRunByKey = new Map(
       nodeRunsFromPayload<NodeRunDTO>(run.data).map((nr) => [nr.node_key, nr]),
     );
-    setNodes((prev) =>
-      prev.map((n) => {
-        const nr = nodeRunByKey.get(n.id);
-        if (!nr) {
-          const status = inferNodeStatusFromProject(n.data.type, projectStatus);
-          return {
-            ...n,
-            data: {
-              ...n.data,
-              status,
-              progress: 0,
-              progressText: null,
-              error: null,
-            },
-          };
-        }
-        const status = reconcileNodeRunStatus(
-          n.data.type,
-          nr.status as PipelineNodeData["status"],
-          projectStatus,
-          {
-            nodeKey: n.id,
-            activeExcelGptKey,
-            completedExcelGptKeys,
-          },
-        );
-        const progress = status === "running" ? (nr.progress ?? 0) : 0;
-        const progressText = status === "running" ? (nr.progress_text ?? null) : null;
-        return {
-          ...n,
-          data: {
-            ...n.data,
-            status,
-            progress,
-            progressText,
-            error: nr.error ?? null,
-            attempts: nr.attempts ?? 0,
-            startedAt: nr.started_at ?? null,
-            finishedAt: nr.finished_at ?? null,
-          },
-        };
-      }),
-    );
-  }, [run.data, project.data?.status, project.data?.meta, setNodes, nodes.length, projectId]);
+    const runId = run.data.id;
+    setNodes((prev) => prev.map((n) => {
+      const nr = nodeRunByKey.get(n.id);
+      return nr ? { ...n, data: applyNodeRunProgress(n.data, nr, runId) } : n;
+    }));
+  }, [run.data, setNodes, nodes.length, projectId]);
 
   // Выделение на канвасе ← selectedNodeKey (кнопка V без клика по телу ноды).
   useEffect(() => {
@@ -434,53 +405,11 @@ export function FlowCanvas({
     });
   }, [selectedNodeKey, setNodes]);
 
-  // WS: только по node_key — матч по node_type зажигал все ноды одного типа.
+  // WS has no counts or attempt snapshot: refresh the authoritative DTO.
   useRunEvents(run.data?.id ?? null, (evt) => {
-    if (
-      typeof evt === "object" &&
-      evt !== null &&
-      (evt as { type?: string }).type === "node_status_changed"
-    ) {
-      const e = evt as { node_key?: string; to: string; error?: string | null };
-      if (!e.node_key) return;
-      setNodes((prev) =>
-        prev.map((n) => {
-          if (n.id !== e.node_key) return n;
-          const meta = (project.data?.meta ?? {}) as Record<string, unknown>;
-          const to = reconcileNodeRunStatus(
-            n.data.type,
-            e.to as PipelineNodeData["status"],
-            project.data?.status,
-            {
-              nodeKey: n.id,
-              activeExcelGptKey:
-                typeof meta.active_excel_gpt_node_key === "string"
-                  ? meta.active_excel_gpt_node_key
-                  : undefined,
-              completedExcelGptKeys: Array.isArray(meta.excel_gpt_completed_keys)
-                ? meta.excel_gpt_completed_keys.map(String)
-                : [],
-            },
-          );
-          return {
-            ...n,
-            data: {
-              ...n.data,
-              status: to,
-              progress: to === "running" ? n.data.progress : 0,
-              progressText: to === "running" ? n.data.progressText : null,
-              // Мгновенно показываем ошибку из WS (не ждём refetch);
-              // на успехе/сбросе — очищаем.
-              error:
-                e.error != null
-                  ? e.error
-                  : to === "done" || to === "pending" || to === "queued"
-                    ? null
-                    : n.data.error,
-            },
-          };
-        }),
-      );
+    if (typeof evt === "object" && evt !== null &&
+        (evt as { type?: string }).type === "node_status_changed") {
+      void qc.invalidateQueries({ queryKey: ["project-run", projectId] });
     }
   });
 
@@ -535,10 +464,10 @@ export function FlowCanvas({
           eds,
         ),
       );
-      toast.message("Связь добавлена — клик по метке: связь / ок / не ок. Вход файлов — в приёмной ноде.");
+      toast.message(t("Связь добавлена — клик по метке: связь / ок / не ок. Вход файлов — в приёмной ноде."));
       scheduleSaveWorkflow();
     },
-    [setEdges, scheduleSaveWorkflow],
+    [setEdges, scheduleSaveWorkflow, t],
   );
 
   const [saving, setSaving] = useState(false);
@@ -589,8 +518,8 @@ export function FlowCanvas({
         const cycle = (check.errors || []).find((e) => e.includes("цикл"));
         toast.error(
           cycle
-            ? `Граф не сохранён: жёсткий цикл без проверяющей ноды. Петля через excel_gpt помечается сама; иначе уберите кольцо.`
-            : `Граф не сохранён: ${check.errors.join("; ")}`,
+            ? t("Граф не сохранён: жёсткий цикл без проверяющей ноды. Петля через excel_gpt помечается сама; иначе уберите кольцо.")
+            : t("Граф не сохранён: {errors}", { errors: check.errors.join("; ") }),
         );
         return;
       }
@@ -652,9 +581,9 @@ export function FlowCanvas({
           edges: wfEdges,
         });
       }
-      toast.success("Граф сохранён");
+      toast.success(t("Граф сохранён"));
     } catch (e) {
-      toast.error(`Не сохранилось: ${errorMessageFromUnknown(e)}`);
+      toast.error(t("Не сохранилось: {error}", { error: errorMessageFromUnknown(e) }));
     } finally {
       setSaving(false);
       persistInFlightRef.current = false;
@@ -665,7 +594,7 @@ export function FlowCanvas({
         }, 200);
       }
     }
-  }, [workflow, projectId, project.data, qc, setEdges]);
+  }, [workflow, projectId, project.data, qc, setEdges, t]);
 
   useEffect(() => {
     const onPatch = (ev: Event) => {
@@ -687,7 +616,10 @@ export function FlowCanvas({
       const isModelChange =
         patch.modelId != null ||
         patch.modelChannel != null ||
-        patch.reasoningEffort != null;
+        patch.reasoningEffort != null ||
+        patch.aspectRatio != null ||
+        patch.imageResolution != null ||
+        patch.imageQuality != null;
       if (isModelChange) {
         // Сохраняем сразу, без 1.2с debounce: перезагрузка не должна терять выбор.
         if (saveTimerRef.current != null) {
@@ -763,7 +695,7 @@ export function FlowCanvas({
         }, 50);
       } else {
         toast.success(
-          side === "in" ? "Входящие связи сняты" : "Исходящие связи сняты",
+          side === "in" ? t("Входящие связи сняты") : t("Исходящие связи сняты"),
         );
       }
     };
@@ -778,7 +710,7 @@ export function FlowCanvas({
           window.dispatchEvent(new CustomEvent("canvas-save-workflow"));
         }, 50);
       } else {
-        toast.success("Нода удалена — сохраните граф");
+        toast.success(t("Нода удалена — сохраните граф"));
       }
     };
     const onCopyNode = (ev: Event) => {
@@ -798,7 +730,7 @@ export function FlowCanvas({
           data: {
             ...(src.data as PipelineNodeData),
             nodeKey: newId,
-            label: `${srcData.label ?? "Нода"} (копия)`,
+            label: t("{label} (копия)", { label: srcData.label ?? t("Нода") }),
             status: "pending",
             progress: 0,
             progressText: null,
@@ -813,7 +745,7 @@ export function FlowCanvas({
           window.dispatchEvent(new CustomEvent("canvas-save-workflow"));
         }, 50);
       } else {
-        toast.success("Нода скопирована — сохраните граф");
+        toast.success(t("Нода скопирована — сохраните граф"));
       }
     };
     const onSaveRequest = () => {
@@ -831,7 +763,7 @@ export function FlowCanvas({
       window.removeEventListener("canvas-copy-node", onCopyNode);
       window.removeEventListener("canvas-save-workflow", onSaveRequest);
     };
-  }, [setNodes, setEdges, persistWorkflow]);
+  }, [setNodes, setEdges, persistWorkflow, t]);
 
   const deleteNodesByIds = useCallback(
     (ids: Set<string>, opts?: { toast?: boolean }) => {
@@ -848,11 +780,11 @@ export function FlowCanvas({
       scheduleSaveWorkflow();
       if (opts?.toast !== false) {
         toast.success(
-          ids.size === 1 ? "Нода удалена" : `Удалено ${ids.size} нод`,
+          ids.size === 1 ? t("Нода удалена") : t("Удалено {n} нод", { n: ids.size }),
         );
       }
     },
-    [onSelectNode, scheduleSaveWorkflow, selectedNodeKey, setEdges, setNodes],
+    [onSelectNode, scheduleSaveWorkflow, selectedNodeKey, setEdges, setNodes, t],
   );
 
   /** Ctrl+A — выделить все ноды, дальше обычный Delete. */
@@ -869,7 +801,7 @@ export function FlowCanvas({
   const copySelectedNodes = useCallback(() => {
     const selected = selectedNodesRef.current;
     if (!selected.length) {
-      toast.error("Выделите одну или несколько нод (Ctrl+клик или рамкой)");
+      toast.error(t("Выделите одну или несколько нод (Ctrl+клик или рамкой)"));
       return;
     }
     const ids = new Set(selected.map((n) => n.id));
@@ -899,14 +831,14 @@ export function FlowCanvas({
     writeCanvasClipboard(payload);
     setHasClipboard(true);
     toast.success(
-      `Скопировано ${selected.length} нод${payload.edges.length ? ` и ${payload.edges.length} связей` : ""}`,
+      `${t("Скопировано {n} нод", { n: selected.length })}${payload.edges.length ? ` ${t("и {n} связей", { n: payload.edges.length })}` : ""}`,
     );
-  }, [projectId]);
+  }, [projectId, t]);
 
   const pasteFromClipboard = useCallback(() => {
     const clip = readCanvasClipboard();
     if (!clip?.nodes.length) {
-      toast.error("Буфер пуст — выделите ноды и нажмите Ctrl+C");
+      toast.error(t("Буфер пуст — выделите ноды и нажмите Ctrl+C"));
       return;
     }
     const stamp = Date.now();
@@ -984,7 +916,7 @@ export function FlowCanvas({
     }
     if (projectId && Object.keys(excelRemap).length > 0) {
       void api.remapExcelGptNodes(projectId, excelRemap).catch((e) => {
-        toast.error(`Не перенесены настройки Excel: ${errorMessageFromUnknown(e)}`);
+        toast.error(t("Не перенесены настройки Excel: {error}", { error: errorMessageFromUnknown(e) }));
       });
       for (const [oldId, newId] of Object.entries(excelRemap)) {
         const src = clip.nodes.find((n) => n.id === oldId);
@@ -1007,10 +939,10 @@ export function FlowCanvas({
       clip.sourceProjectId !== projectId;
     toast.success(
       fromOther
-        ? `Вставлено ${newNodes.length} нод из проекта #${clip.sourceProjectId}`
-        : `Вставлено ${newNodes.length} нод`,
+        ? t("Вставлено {n} нод из проекта #{projectId}", { n: newNodes.length, projectId: clip.sourceProjectId })
+        : t("Вставлено {n} нод", { n: newNodes.length }),
     );
-  }, [onSelectNode, projectId, scheduleSaveWorkflow, setEdges, setNodes]);
+  }, [onSelectNode, projectId, scheduleSaveWorkflow, setEdges, setNodes, t]);
 
   const deleteSelectedNodes = useCallback(() => {
     const selected = selectedNodesRef.current;
@@ -1019,11 +951,11 @@ export function FlowCanvas({
       return;
     }
     if (!selected.length) {
-      toast.error("Выделите ноды для удаления");
+      toast.error(t("Выделите ноды для удаления"));
       return;
     }
     deleteNodesByIds(new Set(selected.map((n) => n.id)));
-  }, [deleteNodesByIds, selectedNodeKey]);
+  }, [deleteNodesByIds, selectedNodeKey, t]);
 
   useEffect(() => {
     if (!projectId) return;
@@ -1102,9 +1034,9 @@ export function FlowCanvas({
         saveTimerRef.current = null;
       }
       void persistWorkflow();
-      toast.message(`Добавлена нода: ${spec.label}`);
+      toast.message(t("Добавлена нода: {label}", { label: spec.label }));
     },
-    [nodes, setNodes, persistWorkflow],
+    [nodes, setNodes, persistWorkflow, t],
   );
 
   const onNodesDelete = useCallback(
@@ -1123,11 +1055,11 @@ export function FlowCanvas({
       scheduleSaveWorkflow();
       toast.success(
         deleted.length === 1
-          ? "Нода удалена"
-          : `Удалено ${deleted.length} нод`,
+          ? t("Нода удалена")
+          : t("Удалено {n} нод", { n: deleted.length }),
       );
     },
-    [onSelectNode, scheduleSaveWorkflow, selectedNodeKey, setEdges],
+    [onSelectNode, scheduleSaveWorkflow, selectedNodeKey, setEdges, t],
   );
 
   const canvasBootLoading =
@@ -1146,11 +1078,11 @@ export function FlowCanvas({
       <div className="flex h-full items-center justify-center">
         <div className="max-w-md rounded-lg border border-destructive/30 bg-destructive/5 p-6 text-center">
           <h3 className="text-sm font-semibold text-destructive">
-            Бэкенд не отвечает
+            {t("Бэкенд не отвечает")}
           </h3>
           <p className="mt-1 text-xs text-muted-foreground">
-            Запусти его командой <code className="rounded bg-muted px-1.5 py-0.5 font-mono">python -m app.main</code>
-            {" "}— веб-UI поднимется на :8765.
+            {t("Запусти его командой")} <code className="rounded bg-muted px-1.5 py-0.5 font-mono">python -m app.main</code>
+            {" "}{t("— веб-UI поднимется на :8765.")}
           </p>
         </div>
       </div>
@@ -1327,7 +1259,6 @@ export function FlowCanvas({
       <WorkflowToolbar
         workflowId={workflow.data?.id}
         projectId={projectId}
-        hasAssembleNode={hasAssembleNode}
         onSave={persistWorkflow}
         saving={saving}
         onAddNode={addNode}
@@ -1364,7 +1295,7 @@ export function FlowCanvas({
             } as Node<PipelineNodeData>,
           ]);
           scheduleSaveWorkflow();
-          toast.success("Нода Excel добавлена слева — загрузите topics.xlsx");
+          toast.success(t("Нода Excel добавлена слева — загрузите topics.xlsx"));
         }}
         onDuplicateBelow={() => {
           if (nodes.length === 0) return;
@@ -1427,8 +1358,8 @@ export function FlowCanvas({
           scheduleSaveWorkflow();
           toast.success(
             excelEdges.length
-              ? `Граф продублирован (${excelEdges.length} связей от Excel)`
-              : "Граф продублирован вниз — сохраните при необходимости",
+              ? t("Граф продублирован ({n} связей от Excel)", { n: excelEdges.length })
+              : t("Граф продублирован вниз — сохраните при необходимости"),
           );
         }}
       />
@@ -1446,7 +1377,6 @@ export function FlowCanvas({
 function WorkflowToolbar({
   workflowId,
   projectId,
-  hasAssembleNode,
   onSave,
   saving,
   onAddNode,
@@ -1461,8 +1391,6 @@ function WorkflowToolbar({
 }: {
   workflowId?: number;
   projectId?: number | null;
-  /** В графе есть нода «Сборка» — тогда на панели живёт «Монтаж». */
-  hasAssembleNode?: boolean;
   onSave: () => Promise<void> | void;
   saving: boolean;
   onAddNode: (type: string) => void;
@@ -1475,6 +1403,7 @@ function WorkflowToolbar({
   onDuplicateBelow: () => void;
   onAddExcelFeed: () => void;
 }) {
+  const t = useT("canvas");
   const qc = useQueryClient();
   const canvasActions = useCanvasActionsOptional();
 
@@ -1483,7 +1412,7 @@ function WorkflowToolbar({
     try {
       await api.duplicateWorkflow(workflowId);
       await qc.invalidateQueries({ queryKey: ["workflows"] });
-      toast.success("Workflow скопирован на сервере");
+      toast.success(t("Workflow скопирован на сервере"));
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
     }
@@ -1492,7 +1421,7 @@ function WorkflowToolbar({
   return (
     <div className="pointer-events-none absolute left-1/2 top-4 z-10 flex max-w-[calc(100%-2rem)] -translate-x-1/2 flex-wrap gap-2">
       <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-lg border border-white/10 bg-card/90 p-1 backdrop-blur-md shadow-md">
-        {canvasActions?.projectId && hasAssembleNode ? (
+        {canvasActions?.projectId ? (
           <>
             <AssembleMontageTrigger
               active={canvasActions.montageBoardOpen}
@@ -1521,7 +1450,7 @@ function WorkflowToolbar({
           className="h-8 px-2 text-xs hover:bg-white/5"
           onClick={onPaste}
           disabled={!canPaste}
-          title="Вставить скопированные ноды (Ctrl+V) — работает и в другом проекте"
+          title={t("Вставить скопированные ноды (Ctrl+V) — работает и в другом проекте")}
         >
           <ClipboardPaste className="h-3.5 w-3.5" />
         </Button>
@@ -1531,7 +1460,7 @@ function WorkflowToolbar({
           variant="ghost"
           className="h-8 px-2 text-xs hover:bg-white/5"
           onClick={onDuplicateBelow}
-          title="Дублировать весь граф ниже (массовые потоки)"
+          title={t("Дублировать весь граф ниже (массовые потоки)")}
         >
           <Copy className="h-3.5 w-3.5 text-muted-foreground" />
         </Button>
@@ -1541,7 +1470,7 @@ function WorkflowToolbar({
           className="h-8 px-2 text-xs text-destructive/80 hover:bg-destructive/10 hover:text-destructive"
           onClick={onDelete}
           disabled={!canDelete}
-          title="Удалить выделенные ноды (Delete)"
+          title={t("Удалить выделенные ноды (Delete)")}
         >
           <Trash2 className="h-3.5 w-3.5" />
         </Button>
@@ -1551,15 +1480,15 @@ function WorkflowToolbar({
 }
 
 function EmptyState() {
+  const t = useT("canvas");
   return (
     <div className="flex max-w-md flex-col items-center gap-3 text-center">
       <div className="flex h-12 w-12 items-center justify-center rounded-full bg-primary/10">
         <Play className="h-5 w-5 text-primary" />
       </div>
-      <h2 className="text-lg font-semibold tracking-tight">Выбери проект слева</h2>
+      <h2 className="text-lg font-semibold tracking-tight">{t("Выбери проект слева")}</h2>
       <p className="text-sm text-muted-foreground">
-        Каждый проект — это граф из 20 нод: от темы и плана до сборки и публикации.
-        Кликни «+» в сайдбаре, чтобы создать новый ролик.
+        {t("Каждый проект — это граф из 20 нод: от темы и плана до сборки и публикации. Кликни «+» в сайдбаре, чтобы создать новый ролик.")}
       </p>
     </div>
   );
@@ -1578,7 +1507,9 @@ function RunOverlay({
   run: WorkflowRunDetail | null;
   onRunCreated: () => void;
 }) {
-  const [busy, setBusy] = useState(false);
+  const t = useT("canvas");
+  const command = useProjectCommand(projectId);
+  const busy = command?.kind === "stop";
   const [pausing, setPausing] = useState(false);
   const qc = useQueryClient();
 
@@ -1592,8 +1523,9 @@ function RunOverlay({
   const handlePause = async () => {
     setPausing(true);
     try {
-      await api.pauseProject(projectId);
-      toast.success("Проект на паузе");
+      const detail = await api.pauseProject(projectId);
+      storeProjectDetail(qc, detail);
+      toast.success(t("Проект на паузе"));
       onRunCreated();
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
@@ -1605,13 +1537,17 @@ function RunOverlay({
   const handleResume = async () => {
     setPausing(true);
     try {
+      cancelProjectPolls(qc, projectId);
       const r = await api.continueProject(projectId);
+      // Ответ уже содержит новый статус: показываем шаг сразу, /run — фоном.
+      storeProjectDetail(qc, r.project);
+      markCurrentStepRunning(qc, projectId, r.project?.status);
       if (r.advanced) {
-        toast.success(`Следующий шаг: ${r.status}`);
+        toast.success(t("Следующий шаг: {status}", { status: r.status }));
       } else if (r.action === "resumed") {
-        toast.success("Проект продолжен");
+        toast.success(t("Проект продолжен"));
       } else {
-        toast.message("Нет шага для автопродвижения — запустите шаг в ноде");
+        toast.message(t("Нет шага для автопродвижения — запустите шаг в ноде"));
       }
       onRunCreated();
     } catch (e) {
@@ -1622,29 +1558,32 @@ function RunOverlay({
   };
 
   const handleStopProject = async () => {
-    setBusy(true);
-    try {
-      const r = await api.stopProject(projectId);
-      toast.success(r.message || "⏹ Шаг остановлен");
-      qc.invalidateQueries({ queryKey: ["project-run", projectId] });
-      qc.invalidateQueries({ queryKey: ["project", projectId] });
-      await qc.refetchQueries({ queryKey: ["project", projectId] });
-      await qc.refetchQueries({ queryKey: ["project-run", projectId] });
-      qc.invalidateQueries({ queryKey: ["runs"] });
-      onRunCreated();
-    } catch (e) {
-      toast.error(errorMessageFromUnknown(e));
-    } finally {
-      setBusy(false);
-    }
+    await runProjectCommand(projectId, { kind: "stop" }, async () => {
+      cancelProjectPolls(qc, projectId);
+      // Ноды перестают «думать» сразу; тяжёлый пересчёт доезжает фоном.
+      const rollback = beginNodesStop(qc, projectId);
+      try {
+        const r = await api.stopProject(projectId);
+        storeProjectDetail(qc, r.project);
+        markNodeRunsStopped(qc, projectId, Boolean(r.generation_still_active));
+        toast.success(r.message || t("⏹ Шаг остановлен"));
+        void qc.invalidateQueries({ queryKey: ["project-run", projectId] });
+        void qc.invalidateQueries({ queryKey: ["project", projectId] });
+        void qc.invalidateQueries({ queryKey: ["runs"] });
+        onRunCreated();
+      } catch (e) {
+        rollback();
+        toast.error(errorMessageFromUnknown(e));
+      }
+    });
   };
 
   const controls = (
     <div className="flex flex-col gap-2.5 border-b border-white/10 pb-3">
       <div className="flex items-center gap-2 text-xs">
-          <span className="text-muted-foreground">Прогон:</span>
+          <span className="text-muted-foreground">{t("Прогон:")}</span>
           <span className="font-medium">
-            {formatRunOverlayLabel(run, project?.status) ?? "не запущен"}
+            {formatRunOverlayLabel(run, project?.status) ?? t("не запущен")}
           </span>
         </div>
       {project ? (
@@ -1665,11 +1604,11 @@ function RunOverlay({
               size="sm"
               variant="outline"
               onClick={handlePause}
-              disabled={pausing}
+              disabled={pausing || !!command}
               className="pointer-events-auto gap-1 text-xs border-white/20 bg-zinc-800/80 hover:bg-zinc-700"
             >
               {pausing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-              Пауза
+              {t("Пауза")}
             </Button>
             <Button
               size="sm"
@@ -1677,10 +1616,10 @@ function RunOverlay({
               onClick={handleStopProject}
               disabled={busy}
               className="pointer-events-auto gap-1.5 text-xs font-semibold shadow-lg shadow-red-500/25 bg-red-600 hover:bg-red-500 text-white"
-              title="Остановить выполнение текущего шага"
+              title={t("Остановить выполнение текущего шага")}
             >
               {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Square className="h-3 w-3 fill-current" />}
-              Остановить шаг
+              {busy ? t("Остановка...") : t("Остановить шаг")}
             </Button>
           </>
         ) : (
@@ -1688,12 +1627,12 @@ function RunOverlay({
             <Button
               size="sm"
               onClick={handleResume}
-              disabled={pausing}
+              disabled={pausing || !!command}
               className="pointer-events-auto transition-all duration-200 gap-2 h-9 px-4 font-semibold text-xs bg-[#2bb8a0]/20 hover:bg-[#2bb8a0]/30 text-[#bff3e8] active:scale-[0.98] border border-[#2bb8a0]/35 rounded-xl backdrop-blur-md"
-              title="Продолжить выполнение пайплайна (переход к следующему шагу)"
+              title={t("Продолжить выполнение пайплайна (переход к следующему шагу)")}
             >
               {pausing ? <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-200" /> : <Play className="h-3.5 w-3.5 fill-current" />}
-              Продолжить
+              {t("Продолжить")}
             </Button>
             {project?.status && project.status !== "new" && project.status !== "published" && (
               <Button
@@ -1702,10 +1641,10 @@ function RunOverlay({
                 onClick={handleStopProject}
                 disabled={busy}
                 className="pointer-events-auto gap-1 text-xs border-white/10 text-muted-foreground hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-400"
-                title="Остановить процесс / сбросить активность"
+                title={t("Остановить процесс / сбросить активность")}
               >
                 {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Square className="h-3 w-3 fill-current text-destructive/80" />}
-                Остановить
+                {busy ? t("Остановка...") : t("Остановить")}
               </Button>
             )}
           </div>
@@ -1763,9 +1702,10 @@ function workflowToReactFlowNodes(
         groupId: data.groupId as string | undefined,
         groupTitle: data.groupTitle as string | undefined,
         customBg: typeof data.customBg === "string" && data.customBg.trim() ? data.customBg.trim() : undefined,
-        modelId: (typeof data.modelId === "string" && data.modelId.trim())
-          ? data.modelId.trim()
-          : defaultModelIdForNodeType(n.type),
+        modelId: coerceModelIdForNodeType(
+          n.type,
+          typeof data.modelId === "string" && data.modelId.trim() ? data.modelId.trim() : undefined,
+        ),
         modelChannel: "stable",
         imageResolution:
           typeof data.imageResolution === "string" && data.imageResolution.trim()
@@ -1779,12 +1719,17 @@ function workflowToReactFlowNodes(
           typeof data.aspectRatio === "string" && data.aspectRatio.trim()
             ? data.aspectRatio.trim()
             : undefined,
+        config:
+          data.config && typeof data.config === "object" && !Array.isArray(data.config)
+            ? (data.config as Record<string, unknown>)
+            : undefined,
         reasoningEffort:
           typeof data.reasoningEffort === "string" && data.reasoningEffort.trim()
             ? data.reasoningEffort.trim()
             : undefined,
         status: (nr?.status ?? "pending") as PipelineNodeData["status"],
         progress: nr?.progress ?? 0,
+        progressTracked: nr?.meta?.unit_progress != null,
         progressText: nr?.progress_text ?? null,
         error: nr?.error ?? null,
         attempts: nr?.attempts ?? 0,

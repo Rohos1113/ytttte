@@ -898,6 +898,7 @@ def _normalize_character_card(raw: dict[str, Any]) -> dict[str, Any]:
     voice = str(
         raw.get("voice_prompt") or raw.get("голос") or raw.get("voice") or ""
     ).strip()
+    size = str(raw.get("размер") or raw.get("size") or "").strip()
     return {
         "code": code,
         "name": name,
@@ -907,6 +908,8 @@ def _normalize_character_card(raw: dict[str, Any]) -> dict[str, Any]:
             "char": char,
             "rules": rules,
             "voice_prompt": voice,
+            "size": size,
+            "размер": size,
             "внешность": look,
             "одежда": clothes,
             "характер": char,
@@ -940,6 +943,14 @@ async def upsert_characters(
     )
     by_code = {str(e.code or "").strip(): e for e in existing if e.code}
     max_key = max((float(e.sort_key or 0) for e in existing), default=0.0)
+    aliases = (
+        ("look", "внешность"),
+        ("clothes", "одежда"),
+        ("char", "характер"),
+        ("rules", "правила"),
+        ("voice_prompt", "голос", "voice"),
+        ("size", "размер"),
+    )
     n = 0
     for raw in characters:
         card = _normalize_character_card(raw)
@@ -959,7 +970,21 @@ async def upsert_characters(
             by_code[code] = en
         else:
             en.name = card["name"]
-            en.attrs = card["attrs"]
+            old_attrs = en.attrs if isinstance(en.attrs, dict) else {}
+            incoming = dict(card["attrs"])
+            # Поле, которого нет во входной карточке (например, таблица
+            # «Персонажи» пишет только роли и сцены), не затираем: иначе
+            # правка результата стирает внешность, голос и размер.
+            for names in aliases:
+                if not any(name in raw for name in names):
+                    for name in names:
+                        if name in old_attrs:
+                            incoming[name] = old_attrs[name]
+            # Пустой размер от модели не стирает уже вписанный человеком.
+            if not incoming.get("size") and old_attrs.get("size"):
+                incoming["size"] = old_attrs["size"]
+                incoming["размер"] = old_attrs.get("size")
+            en.attrs = incoming
             en.type = "character"
         n += 1
     await session.flush()
@@ -1002,6 +1027,7 @@ def _write_persons_sheet(wb: Any, entities: list[Any]) -> int:
         ROW_LOOK,
         ROW_NAME,
         ROW_RULES,
+        ROW_SIZE,
         SHEET_PERSONS,
     )
 
@@ -1017,10 +1043,11 @@ def _write_persons_sheet(wb: Any, entities: list[Any]) -> int:
         ws["A5"] = "одежда"
         ws["A6"] = "характер"
         ws["A7"] = "правила"
+        ws["A8"] = "размер"
     # Чистим старые колонки B.. (до разумного лимита)
     # openpyxl: cell(..., value=None) не пишет — только .value = None
     for col in range(2, max(ws.max_column or 2, 2) + 1):
-        for row in (ROW_ID, ROW_NAME, ROW_LOOK, ROW_CLOTHES, ROW_CHAR, ROW_RULES):
+        for row in (ROW_ID, ROW_NAME, ROW_LOOK, ROW_CLOTHES, ROW_CHAR, ROW_RULES, ROW_SIZE):
             ws.cell(row=row, column=col).value = None
     cells = 0
     for i, en in enumerate(chars):
@@ -1030,13 +1057,15 @@ def _write_persons_sheet(wb: Any, entities: list[Any]) -> int:
         clothes = str(attrs.get("clothes") or attrs.get("одежда") or "")
         char = str(attrs.get("char") or attrs.get("характер") or "")
         rules = str(attrs.get("rules") or attrs.get("правила") or "")
+        size = str(attrs.get("size") or attrs.get("размер") or "")
         ws.cell(row=ROW_ID, column=col, value=str(en.code))
         ws.cell(row=ROW_NAME, column=col, value=str(en.name or ""))
         ws.cell(row=ROW_LOOK, column=col, value=look)
         ws.cell(row=ROW_CLOTHES, column=col, value=clothes)
         ws.cell(row=ROW_CHAR, column=col, value=char)
         ws.cell(row=ROW_RULES, column=col, value=rules)
-        cells += 6
+        ws.cell(row=ROW_SIZE, column=col, value=size)
+        cells += 7
     return cells
 
 

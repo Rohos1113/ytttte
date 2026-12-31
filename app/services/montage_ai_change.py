@@ -1,6 +1,7 @@
 """ИИзменение в монтаже: LLM пишет промт по агенту img_pr.
 
-В модель: файл агента (master) + закадр. Старый промт кадра не отправляем.
+ИИзменение: в модель файл агента (master) + закадр, старый промт не отправляем.
+«Описать свободно»: тот же агент + текущий промт + свободное описание оператора.
 """
 
 from __future__ import annotations
@@ -24,6 +25,36 @@ _SYSTEM_IMAGE = """\
 Первый абзац — персонаж: Image N / cNN, где стоит, что делает.
 Референс = только identity (лицо/тело/одежда). Не копируй сетку листа
 и не клонируй людей с приложенной картинки, если промт описывает другой каст.
+
+STYLE / Final style lock / Negative — максимум 6 коротких строк.
+Не копируй словарь стиля / §5–§6 из агента.
+
+Категорически запрещено писать пояснения, рассуждения, выводы, отказы или примечания.
+Верни ОДИН полный промт. Не JSON apply-ops. Не копируй закадр.
+Ответ: только текст промта, без пояснений.
+"""
+
+_SYSTEM_IMAGE_FREE = """\
+Ты — агент из вложенного файла. Переписывай ТЕКУЩИЙ промт картинки по его правилам.
+Главная задача — создавать качественные, точные и согласованные с описанием оператора,
+текущим промтом и актуальными референсами готовые промты для генерации изображений.
+Один кадр, не батч. Текущий промт — основа; свободное описание оператора — правка,
+которую надо внести. Это не написание с нуля.
+CURRENT_REFERENCES — единственный актуальный состав референсов, привязанных к кадру.
+В этом вызове изображения не приложены: переданы только текстовые описания референсов.
+Удалённые оператором в монтаже референсы не восстанавливать из старого промта.
+Добавленные и заменённые референсы уже включены в CURRENT_REFERENCES и должны быть учтены.
+Старые Image N переадресовать по manifest: номер определяется порядком текущего списка.
+
+Сохраняй структуру, формат и всё, чего описание не касается: персонаж (Image N / cNN),
+референсы, место, композицию, камеру, свет, STYLE / Final style lock / Negative.
+Свободное описание важнее текущего промта и ACTION, если они расходятся.
+Не придумывай новых персонажей, предметы и локации без необходимости;
+если описание требует нового персонажа — оформи его по правилам агента.
+Текущие референсы перечислены в CURRENT_REFERENCES: сохрани их и номера Image N.
+Персонажный референс задаёт внешность, локация — пространство, предмет — его вид,
+предыдущий кадр — непрерывность. Не копируй сетку листа в итоговый кадр.
+Удалять или заменять референсы можно только по явному запросу оператора.
 
 STYLE / Final style lock / Negative — максимум 6 коротких строк.
 Не копируй словарь стиля / §5–§6 из агента.
@@ -73,15 +104,56 @@ def build_ai_change_user_message(
     return "".join(parts)
 
 
+def build_free_rewrite_user_message(
+    *,
+    image_prompt: str,
+    description: str,
+    voiceover_text: str,
+    action: str = "",
+) -> str:
+    current = (image_prompt or "").strip()
+    desc = (description or "").strip()
+    act = (action or "").strip()
+    vo = (voiceover_text or "").strip() or "(пусто)"
+    parts = [
+        f"IMAGE_PROMPT (текущий промт кадра):\n{current or '(пусто)'}\n",
+        f"\nFREE_DESCRIPTION (свободное описание оператора):\n{desc}\n\n"
+        "Перепиши IMAGE_PROMPT по FREE_DESCRIPTION. Это правка существующего промта: "
+        "сохрани всё, чего описание не касается. "
+        "FREE_DESCRIPTION важнее IMAGE_PROMPT и ACTION, если они расходятся. "
+        "Не копируй описание дословно — переведи в визуальный промт по правилам агента.\n",
+    ]
+    if act:
+        parts.append(
+            f"\nACTION:\n{act}\n\nЭто действие ЭТОГО кадра, не цепи всей сцены.\n"
+        )
+    parts.append(f"\nVOICEOVER:\n{vo}\n")
+    parts.append(
+        "\nКарточка кадра — во вложенном db_frames.json (База: место, действие, "
+        "персонажи, камера, свет). Если IMAGE_PROMPT пуст — напиши промт с нуля "
+        "по описанию и агенту.\n"
+        "Напиши полный промт по вложенному агенту. "
+        "Блок персонажа — первым. "
+        "STYLE / Final style lock / Negative — коротко, не словарь из агента. "
+        "Не JSON. Только промт."
+    )
+    return "".join(parts)
+
+
 def write_ai_change_db_card(
     project: object,
     frame: object,
     dest_dir: Path,
     *,
     shot: int = 1,
+    shot_id: str | None = None,
     characters: list | None = None,
 ) -> Path:
-    """Один кадр из Базы — тот же снимок, что img_pr кладёт в db_frames.json."""
+    """Один кадр из Базы — тот же снимок, что img_pr кладёт в db_frames.json.
+
+    ``shot_id`` (S1-K1 / S1-K1-END) — карточка ровно выбранного шота плана:
+    в db-карточке остаётся только она, действие/закадр берутся из неё.
+    """
     from app.services.db_frames_context import build_img_pr_db_context
 
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -94,38 +166,75 @@ def write_ai_change_db_card(
         include_characters=True,
         include_field_map=True,
     )
-    _pin_ai_change_shot_action(ctx, frame, shot=shot)
+    _pin_ai_change_shot_action(ctx, frame, shot=shot, shot_id=shot_id)
     path = dest_dir / "db_frames.json"
     path.write_text(
         json.dumps(ctx, ensure_ascii=False, separators=(",", ":")),
         encoding="utf-8",
     )
     logger.info(
-        "montage_ai_change: db card {} bytes frame={} shot={} chars={}",
+        "montage_ai_change: db card {} bytes frame={} shot={} shot_id={} chars={}",
         path.stat().st_size,
         getattr(frame, "number", "?"),
         shot,
+        shot_id or "",
         len(ctx.get("characters") or []),
     )
     return path
 
 
-def _pin_ai_change_shot_action(ctx: dict, frame: object, shot: int = 1) -> None:
+def _pin_ai_change_shot_action(
+    ctx: dict,
+    frame: object,
+    shot: int = 1,
+    *,
+    shot_id: str | None = None,
+) -> None:
     """В карточке ИИзменения — действие этого шота, без цепи сцены и чужих K."""
     from app.services.montage_board import _action_for_frame
     from app.services.vo_shot_expand import _cs, coverage_shot_id
 
-    action = _action_for_frame(frame, shot=shot)
+    selected: dict | None = None
+    card_id = str(shot_id or "").strip()
+    if card_id.upper().endswith("-END"):
+        card_id = card_id[: -len("-END")].strip()
+    action = ""
+    if card_id:
+        attrs = getattr(frame, "attrs", None)
+        raw_kadry = attrs.get("кадры") if isinstance(attrs, dict) else None
+        selected = next(
+            (
+                item
+                for item in (raw_kadry or [])
+                if isinstance(item, dict)
+                and str(item.get("id") or item.get("shot_id") or "").strip().upper()
+                == card_id.upper()
+            ),
+            None,
+        )
+        if selected is None:
+            raise ValueError(f"шот {card_id} не найден в кадре")
+        action = str(selected.get("действие") or selected.get("action") or "").strip()
+    if not action:
+        action = _action_for_frame(frame, shot=shot)
     sid = str(_cs(frame).get("shot_id") or "").strip() or coverage_shot_id(frame)
     action_key = "shot02_action" if shot == 2 else "shot01_action"
     for row in ctx.get("frames") or []:
         if not isinstance(row, dict):
             continue
+        if selected is not None:
+            # Один выбранный шот в db-карточке: модель не видит чужие K плана.
+            row["кадры"] = [dict(selected)]
+            shot_vo = str(selected.get("закадр") or "").strip()
+            if shot_vo:
+                row["voiceover_text"] = shot_vo
         if action:
             row[action_key] = action
             row["действие"] = action
         row.pop("main_action", None)
         row.pop("главное_действие", None)
+        if selected is not None:
+            continue
         kadry = row.get("кадры")
         if not isinstance(kadry, list) or not kadry:
             continue
@@ -251,7 +360,7 @@ def trim_style_encyclopedia(text: str, max_style: int = _MAX_AI_CHANGE_STYLE) ->
     return f"{scene}\n\n{cut}" if scene else cut
 
 
-def strip_ai_change_reply(raw: str) -> str:
+def strip_ai_change_reply(raw: str, *, label: str = "ИИзменение") -> str:
     """Срезать обёртки; если модель вернула apply-ops — взять промт_картинки."""
     text = (raw or "").strip()
     if not text:
@@ -293,7 +402,7 @@ def strip_ai_change_reply(raw: str) -> str:
 
     cleaned, is_refusal = clean_prompt_from_ai_chatter(text)
     if is_refusal or not cleaned:
-        raise RuntimeError(f"ИИзменение: GPT вернул отказ или рассуждения вместо промта: {text[:100]}")
+        raise RuntimeError(f"{label}: GPT вернул отказ или рассуждения вместо промта: {text[:100]}")
     return cleaned.strip()
 
 
@@ -315,37 +424,97 @@ async def rewrite_prompt_via_gpt(
     db_card_path: Path | None = None,
     instruction: str = "",
     action: str = "",
+    rewrite_mode: Literal["ai_change", "free_describe"] = "ai_change",
+    reasoning: bool = False,
+    reference_paths: list[Path] | None = None,
+    reference_manifest: str = "",
+    suppress_batch: bool = True,
 ) -> str:
-    """Агент + карточка Базы + закадр → vibecode LLM → промт как есть."""
-    del img_pr_rules, img_pr_variant, image_prompt
-    from app.services.llm_override import bind_generation_llm
+    """Агент + карточка Базы + закадр → GPT LLM → промт как есть."""
+    del img_pr_rules, img_pr_variant
+    from contextlib import nullcontext
+    from dataclasses import replace
 
-    user = build_ai_change_user_message(
-        voiceover_text=voiceover_text,
-        instruction=instruction,
-        action=action,
+    from app.services.llm_batch_recovery import suppress_batch_adapter
+    from app.services.llm_override import bind_generation_llm, use_override
+    from app.settings import settings
+
+    if rewrite_mode == "free_describe":
+        if not (instruction or "").strip():
+            raise RuntimeError("Описать свободно: пустое описание")
+        user = build_free_rewrite_user_message(
+            image_prompt=image_prompt,
+            description=instruction,
+            voiceover_text=voiceover_text,
+            action=action,
+        )
+        system = _SYSTEM_IMAGE_FREE
+    else:
+        user = build_ai_change_user_message(
+            voiceover_text=voiceover_text,
+            instruction=instruction,
+            action=action,
+        )
+        system = system_for_kind(kind)
+    op_label = (
+        "Описание изменения"
+        if rewrite_mode == "free_describe"
+        else ("Редакция рассуждением" if reasoning else "ИИзменение")
     )
-    system = system_for_kind(kind)
     files: list[Path] = []
     if img_pr_path is not None and img_pr_path.is_file():
         files.append(img_pr_path)
     if db_card_path is not None and db_card_path.is_file():
         files.append(db_card_path)
-    node_type = "animation_prompts" if kind == "video" else "image_prompts"
-    with bind_generation_llm(project, node_type=node_type):
-        gpt = get_gpt_client()
-        raw = await gpt.ask_with_files(
-            user,
-            files,
-            timeout=60,
-            project_id=project_id,
-            expect_file_download=False,
-            system=system,
-            auto_pack=False,
+    if rewrite_mode == "free_describe":
+        refs = list(reference_paths or [])
+        if len(refs) > 8:
+            raise RuntimeError("Описание изменения: GPT принимает максимум 8 референсов")
+        user += (
+            "\n\nCURRENT_REFERENCES (изображения не приложены; это текстовый список "
+            "текущих референсов, порядок Image N — порядок списка):\n"
+            + (reference_manifest or "[]")
+            + "\nСохрани все текущие референсы и соответствие Image N. "
+            "Не удаляй референс из-за того, что описание его не упоминает. "
+            "Меняй только запрошенные детали; имена файлов не рисовать. "
+            "Роли референсов различаются: персонаж — внешность, локация — геометрия, "
+            "предмет — внешний вид, предыдущий кадр — непрерывность. "
+            "Если оператор явно просит убрать объект из сцены — убери его визуально; "
+            "это не означает физическое удаление файла или отвязку референса. "
+            "Не обещай изменять состав референсов: он меняется отдельными действиями UI."
         )
-    cleaned = trim_style_encyclopedia(strip_ai_change_reply(raw))
+    node_type = "animation_prompts" if kind == "video" else "image_prompts"
+    with bind_generation_llm(project, node_type=node_type) as bound:
+        if rewrite_mode == "free_describe":
+            from app.services.montage_prompt_change_refs import prompt_change_model
+
+            if bound is None:
+                raise RuntimeError("Описание изменения: текстовый провайдер не выбран")
+            bound = prompt_change_model(bound)
+        gpt = get_gpt_client()
+        reasoning_ctx = (
+            use_override(replace(bound, reasoning_effort="high") if reasoning else bound)
+            if bound is not None
+            else nullcontext()
+        )
+        batch_ctx = suppress_batch_adapter() if suppress_batch else nullcontext()
+        with reasoning_ctx, batch_ctx:
+            raw = await gpt.ask_with_files(
+                user,
+                files,
+                timeout=float(settings.gpt_timeout_s),
+                project_id=project_id,
+                expect_file_download=False,
+                system=system,
+                auto_pack=False,
+                # A one-shot text rewrite must not infer the img_pr batch JSON contract.
+                **({"treat_txt_as_prompt": False} if rewrite_mode == "free_describe" else {}),
+            )
+    cleaned = strip_ai_change_reply(raw, label=op_label)
+    if rewrite_mode != "free_describe":
+        cleaned = trim_style_encyclopedia(cleaned)
     if not cleaned:
-        raise RuntimeError("ИИзменение: GPT вернул пустой промт")
+        raise RuntimeError(f"{op_label}: GPT вернул пустой промт")
     logger.info(
         "montage_ai_change: kind={} pid={} in_vo={} out={} master={} head={!r} refs={}",
         kind,

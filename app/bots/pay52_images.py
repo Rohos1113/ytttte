@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -28,6 +29,7 @@ import httpx
 from loguru import logger
 
 from app.bots.outsee import GenerationResult
+from app.services.media_limiter import limit_project_media
 from app.settings import settings
 
 
@@ -51,51 +53,76 @@ _SEEDREAM_API_MODELS: dict[str, str] = {
     "seedream-5-pro": "doubao-seedream-5.0-pro",
     "seedream-5-lite": "doubao-seedream-5.0-flash",
     "seedream-4-0": "doubao-seedream-4.0",
+    # Живая проверка 2026-12-16: 1024x1024, 1440x2560, /images/edits → 200.
+    "seedream-5.5": "doubao-seedream-5.5",
 }
+
+#: Gemini Nano Banana 3 на 52pay: отдельный ключ PAY52_BANANA_KEY.
+#: Живая проверка 2026-12-16: 1024x1024, 1440x2560, /images/edits → 200.
+_NANO_BANANA_API_MODELS: dict[str, str] = {
+    "gemini-nano-banana-3": "gemini-nano-banana-3",
+}
+_IMAGE_MODEL_ALIASES: dict[str, str] = {
+    "seedream-5-5": "seedream-5.5",
+    "nano-banana-3": "gemini-nano-banana-3",
+}
+#: Модели, которые принимают точный WIDTHxHEIGHT под выбранный аспект, а не
+#: только три legacy-размера. У Nano Banana шлюз может вернуть тот же аспект
+#: в другом масштабе — это нормально и проверяется при приёмке кадра.
+_FLEX_SIZE_MODELS = frozenset({"seedream-5.5", "gemini-nano-banana-3"})
 
 # Шлюз 52pay режет промты китайской модерацией («提示词包含违规内容»). Один
 # повтор со смягчёнными формулировками дешевле, чем падение всей волны героев:
 # персонаж и так рисуется по описанию внешности, а не по сцене боя.
+# Explicit whole words only: roots such as «меч», «бой» and «стрел» also
+# occur inside unrelated words (замечательный, отбойный, стрелка).
 _SOFTEN = {
-    "кровь": "тёмное пятно на ткани",
-    "кровав": "тёмное пятно на ткани",
-    "ранен": "уставший",
-    "шрам": "след от старой царапины",
+    "кровь": "неграфическая деталь повреждения",
+    "крови": "неграфических деталей повреждения",
+    "кровью": "неграфическими деталями повреждения",
+    "кровавый": "неграфичный",
+    "кровавая": "неграфичная",
+    "кровавое": "неграфичное",
+    "кровавые": "неграфичные",
     "оружие": "снаряжение",
     "меч": "снаряжение",
     "нож": "инструмент",
-    "убийств": "столкновение",
-    "труп": "фигура в тени",
+    "убийство": "столкновение",
+    "убийства": "столкновения",
     "бой": "столкновение",
-    "битв": "столкновение",
+    "битва": "столкновение",
     "война": "конфликт",
-    "стрел": "движение",
+    "blood": "non-graphic injury detail",
+    "bloody": "non-graphic",
+    "gore": "non-graphic presentation",
 }
+_SOFTEN_RE = re.compile(
+    r"(?<!\w)(?:" + "|".join(re.escape(word) for word in _SOFTEN) + r")(?!\w)",
+    re.IGNORECASE,
+)
 _SAFE_PREFIX = (
-    "Безопасная иллюстрация персонажа для книги: поясной портрет, нейтральный фон, "
-    "никакой крови, оружия и сцен насилия. "
+    "Non-graphic presentation. Preserve the original composition, framing, view count, "
+    "poses, background, lighting, character identity and outfit. "
+    "Do not add stains, substitute objects, silhouettes or scenery.\n\n"
 )
 
 
 def soften_prompt_for_moderation(text: str) -> str:
-    """Снять слова, на которых шлюз включает модерацию, и добавить рамку."""
+    """Soften whole trigger words without changing layout or adding visual stains."""
     out = (text or "").strip()
-    low = out.lower()
-    changed = False
-    for bad, safe in _SOFTEN.items():
-        idx = low.find(bad)
-        while idx >= 0:
-            out = out[:idx] + safe + out[idx + len(bad) :]
-            low = out.lower()
-            idx = low.find(bad, idx + len(safe))
-            changed = True
-    if not changed:
-        return _SAFE_PREFIX + out
+    if out.startswith(_SAFE_PREFIX):
+        out = out[len(_SAFE_PREFIX) :]
+    out = _SOFTEN_RE.sub(lambda match: _SOFTEN[match.group(0).lower()], out)
     return _SAFE_PREFIX + out
 
 
 def _slug(model_slug: str | None) -> str:
     return (model_slug or "").strip().lower().replace("_", "-")
+
+
+def _canonical_slug(model_slug: str | None) -> str:
+    slug = _slug(model_slug)
+    return _IMAGE_MODEL_ALIASES.get(slug, slug)
 
 
 #: Legacy VIP is a catalog alias; ordinary model IDs are sent unchanged.
@@ -104,18 +131,33 @@ _GPT_IMAGE_API_MODELS: dict[str, str] = {
 }
 
 
-def api_model_for(model_slug: str | None) -> str:
+_GPT_IMAGE_RESOLUTION_SUFFIXES: dict[str, str] = {"2K": "-2k", "4K": "-4k"}
+_GPT_IMAGE_TIERED_BASE = "gpt-image-2.6-sunburst"
+_GPT_IMAGE_MODEL_TIER_RE = re.compile(r"-(?:2k|4k)$", re.IGNORECASE)
+
+
+def api_model_for(model_slug: str | None, resolution: str | None = None) -> str:
     """Slug каталога → id модели шлюза.
 
-    Seedream у 52pay зовётся ``doubao-*``. GPT Image model IDs are sent
-    unchanged, except the legacy VIP alias. Resolution never selects a model.
+    Seedream у 52pay зовётся ``doubao-*``. GPT Image ID берётся из настройки
+    PAY52_GPT_IMAGE_MODEL. Для модели sunburst 2К/4К — отдельные id с
+    суффиксом ``-2k`` / ``-4k``; суффикс выбирается по разрешению ноды.
     """
-    slug = _slug(model_slug)
-    return (
-        _SEEDREAM_API_MODELS.get(slug)
-        or _GPT_IMAGE_API_MODELS.get(slug)
-        or (model_slug or "gpt-image-2").strip()
-    )
+    slug = _canonical_slug(model_slug)
+    if slug in _SEEDREAM_API_MODELS:
+        return _SEEDREAM_API_MODELS[slug]
+    if slug in _NANO_BANANA_API_MODELS:
+        return _NANO_BANANA_API_MODELS[slug]
+    if slug in _GPT_IMAGE_API_MODELS:
+        return _GPT_IMAGE_API_MODELS[slug]
+    if slug in {"", "gpt-image-2", "gpt-image-2-4k", "gpt-image-2-vip"}:
+        configured = (getattr(settings, "pay52_gpt_image_model", "") or "gpt-image-2").strip()
+        base = _GPT_IMAGE_MODEL_TIER_RE.sub("", configured)
+        suffix = _GPT_IMAGE_RESOLUTION_SUFFIXES.get(str(resolution or "").strip().upper())
+        if base.casefold() == _GPT_IMAGE_TIERED_BASE and suffix:
+            return f"{base}{suffix}"
+        return configured
+    return (model_slug or "").strip()
 
 
 def seedream_configured() -> bool:
@@ -123,14 +165,28 @@ def seedream_configured() -> bool:
     return bool((getattr(settings, "pay52_seedream_key", "") or "").strip())
 
 
+def nano_banana_configured() -> bool:
+    """Есть ли ключ 52pay под Gemini Nano Banana 3 (отдельный от Seedream)."""
+    return bool((getattr(settings, "pay52_banana_key", "") or "").strip())
+
+
 def pay52_images_configured() -> bool:
-    return bool((settings.pay52_gpt_image_key or "").strip()) or seedream_configured()
+    return (
+        bool((settings.pay52_gpt_image_key or "").strip())
+        or seedream_configured()
+        or nano_banana_configured()
+    )
 
 
 def _key_for(model_slug: str | None) -> str:
-    """Ключ под конкретную модель: Seedream — свой, остальное — GPT Image 2."""
-    if _slug(model_slug) in _SEEDREAM_API_MODELS:
+    """Ключ под конкретную модель: Seedream, Nano Banana и GPT Image — разные."""
+    slug = _canonical_slug(model_slug)
+    if slug in _SEEDREAM_API_MODELS:
         key = (getattr(settings, "pay52_seedream_key", "") or "").strip()
+        if key:
+            return key
+    if slug in _NANO_BANANA_API_MODELS:
+        key = (getattr(settings, "pay52_banana_key", "") or "").strip()
         if key:
             return key
     return (settings.pay52_gpt_image_key or "").strip()
@@ -144,8 +200,8 @@ def _headers(*, model_slug: str | None = None, multipart: bool = False) -> dict[
     key = _key_for(model_slug)
     if not key:
         raise ValueError(
-            "нет ключа 52pay для картинки: задай PAY52_SEEDREAM_KEY (Seedream) "
-            "или PAY52_GPT_IMAGE_KEY (GPT Image 2) в .env"
+            "нет ключа 52pay для картинки: задай PAY52_SEEDREAM_KEY (Seedream), "
+            "PAY52_BANANA_KEY (Gemini Nano Banana 3) или PAY52_GPT_IMAGE_KEY (GPT Image 2) в .env"
         )
     if multipart:
         return {"Authorization": f"Bearer {key}"}
@@ -177,18 +233,6 @@ def _validate_size(size: str) -> tuple[int, int]:
     return width, height
 
 
-def response_size_matches(actual: tuple[int, int], expected: tuple[int, int]) -> bool:
-    """Allow only provider pixel rounding, never resize or change aspect selection.
-
-    Request dimensions keep their own strict provider validation. Decoded output
-    pixels may differ by at most one pixel per axis; larger deviations remain a
-    response-contract failure, irrespective of their relative percentage.
-    """
-    return all(
-        got > 0 and want > 0 and abs(got - want) <= 1 for got, want in zip(actual, expected, strict=True)
-    )
-
-
 def size_for_aspect(
     aspect_ratio: str | None,
     *,
@@ -196,7 +240,7 @@ def size_for_aspect(
     default: str = "1536x1024",
     validate: bool = True,
 ) -> str:
-    """Exact ratio at a 1K/2K pixel budget; 2K 16:9 is 2560x1440."""
+    """Select an enumerated provider size for the chosen aspect and resolution."""
     del default  # Invalid selections must not silently fall back to another shape.
     aspect = native_aspect(aspect_ratio) if validate else str(aspect_ratio or "3:2").replace("_", ":")
     left, right = aspect.split(":", 1)
@@ -208,12 +252,28 @@ def size_for_aspect(
         if ratio in legacy:
             return legacy[ratio]
     level = str(resolution or "1K").strip().upper()
-    if validate and level not in {"1K", "2K"}:
+    if validate and level not in {"1K", "2K", "4K"}:
         raise ValueError(f"pay52: неподдерживаемое разрешение {level!r}; параметры не подменены")
-    pixels = (1024 if level == "1K" else 2048) ** 2
-    unit = max(1, math.isqrt(pixels // (256 * ratio.numerator * ratio.denominator)))
-    width, height = 16 * unit * ratio.numerator, 16 * unit * ratio.denominator
-    size = f"{width}x{height}"
+    sizes = {
+        Fraction(1): ("1024x1024", "2048x2048", "2880x2880"),
+        Fraction(9, 16): ("864x1536", "1152x2048", "2160x3840"),
+        Fraction(16, 9): ("1536x864", "2048x1152", "3840x2160"),
+        Fraction(3, 4): ("768x1024", "1536x2048", "2448x3264"),
+        Fraction(4, 3): ("1024x768", "2048x1536", "3264x2448"),
+        Fraction(4, 5): ("1024x1280", "1792x2240", "2560x3200"),
+        Fraction(5, 4): ("1280x1024", "2240x1792", "3200x2560"),
+        Fraction(2, 3): ("1024x1536", "1536x2304", "2304x3456"),
+        Fraction(3, 2): ("1536x1024", "2304x1536", "3456x2304"),
+        Fraction(1, 2): ("768x1536", "1280x2560", "1920x3840"),
+        Fraction(2): ("1536x768", "2560x1280", "3840x1920"),
+        Fraction(3, 7): ("672x1568", "1344x3136", "1632x3808"),
+        Fraction(7, 3): ("1568x672", "3136x1344", "3808x1632"),
+        Fraction(1, 3): ("512x1536", "1024x3072", "1280x3840"),
+        Fraction(3): ("1536x512", "3072x1024", "3840x1280"),
+    }
+    if ratio not in sizes or level not in {"1K", "2K", "4K"}:
+        raise ValueError(f"pay52: неподдерживаемое сочетание {aspect} / {level}")
+    size = sizes[ratio][{"1K": 0, "2K": 1, "4K": 2}[level]]
     if validate:
         _validate_size(size)
     return size
@@ -261,6 +321,7 @@ def _reference_provenance(refs: list[Path]) -> list[dict[str, Any]]:
     return records
 
 
+@limit_project_media
 async def generate_image(
     prompt: str,
     out_path: Path,
@@ -283,10 +344,24 @@ async def generate_image(
     Референс нужен вариантам персонажа (c09/c11 — «тот же человек в другой
     одежде»): шлюз без картинки отвечает 400 «请重新上传角色参考图».
     """
-    is_gpt = _slug(model_slug).startswith("gpt-image-")
+    slug = _canonical_slug(model_slug)
+    is_gpt = slug.startswith("gpt-image-")
+    is_flex = slug in _FLEX_SIZE_MODELS
     if not validate_response:
-        quality = normalize_quality(quality)
+        quality = None if is_flex else normalize_quality(quality)
         payload_size = size or size_for_aspect(aspect_ratio, resolution=resolution, validate=False)
+    elif is_flex:
+        quality = None
+        expected_size = (
+            size_for_aspect(aspect_ratio, resolution=resolution) if resolution is not None else None
+        )
+        if size is not None and expected_size is not None and size != expected_size:
+            raise ValueError("pay52: выбранные размер и разрешение не совпадают; параметры не подменены")
+        payload_size = size or expected_size or size_for_aspect(aspect_ratio)
+        width, height = _validate_size(payload_size)
+        ratio = _ratio(aspect_ratio)
+        if ratio is None or not math.isclose(width / height, ratio, rel_tol=1e-9):
+            raise ValueError("pay52: выбранные размер и аспект не совпадают")
     elif is_gpt:
         quality = normalize_quality(quality)
         if quality is not None and quality not in {"low", "medium", "high", "auto"}:
@@ -317,7 +392,7 @@ async def generate_image(
     logger.info(
         "pay52 images: request route={} model={} size={} resolution={} refs={} → {} project={}",
         _EDIT_PATH if refs else _GENERATE_PATH,
-        api_model_for(model_slug),
+        api_model_for(model_slug, resolution=resolution),
         payload_size,
         resolution,
         len(refs),
@@ -329,6 +404,7 @@ async def generate_image(
         prompt=submitted_prompt,
         payload_size=payload_size,
         model_slug=model_slug,
+        resolution=resolution,
         quality=quality,
         refs=refs,
         timeout=timeout,
@@ -347,13 +423,14 @@ async def generate_image(
                 prompt=submitted_prompt,
                 payload_size=payload_size,
                 model_slug=model_slug,
+                resolution=resolution,
                 quality=quality,
                 refs=refs,
                 timeout=timeout,
             )
     logger.info(
         "pay52 images: response model={} requested={} bytes={} elapsed={:.1f}s → {}",
-        api_model_for(model_slug),
+        api_model_for(model_slug, resolution=resolution),
         payload_size,
         len(raw),
         time.monotonic() - started,
@@ -374,7 +451,7 @@ async def generate_image(
         with Image.open(BytesIO(raw)) as image:
             image.load()
             expected = _validate_size(payload_size)
-            if not response_size_matches(image.size, expected):
+            if image.size != expected:
                 # A paid provider response must not disappear on validation.
                 # Keep it separate from the accepted target; never crop or
                 # stretch it, and never submit another POST automatically.
@@ -387,7 +464,7 @@ async def generate_image(
                         "actual": [image.width, image.height],
                         "requested_size": payload_size,
                         "requested_model": model_slug,
-                        "api_model": api_model_for(model_slug),
+                        "api_model": api_model_for(model_slug, resolution=resolution),
                         "resolution": resolution,
                         "quality": normalize_quality(quality),
                         "aspect_ratio": aspect_ratio,
@@ -403,15 +480,38 @@ async def generate_image(
                     f"pay52: запрошен {payload_size}, получен {image.width}x{image.height}; "
                     f"изображение не принято, без обрезки и растяжения; исходный ответ сохранён: {rejected.name}"
                 )
-            if image.size != expected:
-                logger.info(
-                    "pay52 images: accepted pixel rounding requested={} actual={}x{} tolerance=1px; pixels unchanged",
-                    payload_size,
-                    image.width,
-                    image.height,
-                )
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(raw)
+    # The adapter owns this record: only here is the final moderation rewrite
+    # known. Callers must not overwrite it with their pre-adapter prompt.
+    try:
+        from app.services.generation_storage import write_sidecar
+
+        params: dict[str, Any] = {
+            "aspect": aspect_ratio,
+            "resolution": resolution,
+            "quality": quality,
+            "size": payload_size,
+            "project_id": project_id,
+            "gen_id": gen_id,
+            "reference_images": reference_provenance,
+            "moderation_rewritten": submitted_prompt != prompt,
+        }
+        if submitted_prompt != prompt:
+            params["original_prompt"] = prompt
+        write_sidecar(
+            out_path,
+            media="image",
+            model=model_slug,
+            prompt=submitted_prompt,
+            params=params,
+            raw_url=raw_url,
+            quote=None,
+            provider="pay52",
+        )
+    except Exception:  # noqa: BLE001
+        # Keep the paid image even when metadata storage is unavailable.
+        logger.warning("pay52 images: sidecar write failed for {}", out_path.name, exc_info=True)
     logger.info(
         "pay52 images: ok {} {} refs={} → {} ({} bytes) project={}",
         model_slug,
@@ -448,7 +548,7 @@ def fit_aspect(raw: bytes, aspect_ratio: str | None, *, tolerance: float = 0.02)
 
         from PIL import Image
 
-        im: Image.Image = Image.open(BytesIO(raw))
+        im = Image.open(BytesIO(raw))
         w, h = im.size
         if w <= 0 or h <= 0:
             return raw
@@ -491,21 +591,239 @@ def normalize_quality(quality: str | None) -> str | None:
     }.get(value.casefold(), value)
 
 
+_REF_HOST_UPLOAD_URL = "https://catbox.moe/user/api.php"
+_IMGBB_PAGE_URL = "https://imgbb.com/"
+_IMGBB_UPLOAD_URL = "https://imgbb.com/json"
+_IMGBB_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+)
+_IMGBB_REF_HOSTS = {"imgbb", "imgbb.com", "ibb"}
+_REF_HOST_TIMEOUT = 90.0
+#: sha256 → public URL.  One upload per unique reference for the process life.
+_HOSTED_REF_URLS: dict[str, str] = {}
+
+
+def _ref_hosting_enabled() -> bool:
+    return bool(getattr(settings, "pay52_refs_via_hosting", True))
+
+
+async def _upload_ref_to_host(client: httpx.AsyncClient, path: Path) -> str:
+    """Upload one reference as-is and return a verified public HTTPS URL."""
+    raw = await asyncio.to_thread(path.read_bytes)
+    digest = hashlib.sha256(raw).hexdigest()
+    cached = _HOSTED_REF_URLS.get(digest)
+    if cached:
+        return cached
+    host = (getattr(settings, "pay52_ref_host", "") or "catbox").strip().lower()
+    if host in {"yandex", "s3"}:
+        from app.bots.outsee_http import _host_via_yandex
+
+        url = await _host_via_yandex(client, raw, "image/png", path.name or "ref.png")
+    else:
+        r = await client.post(
+            _REF_HOST_UPLOAD_URL,
+            data={"reqtype": "fileupload"},
+            files={"fileToUpload": (path.name or "ref.png", raw, "image/png")},
+        )
+        url = (r.text or "").strip()
+        if r.status_code >= 400 or not url.startswith(("http://", "https://")):
+            raise RuntimeError(
+                f"ref host HTTP {r.status_code}: {(url[:160] or '(empty body)')}"
+            )
+        # The local network may not reach files.catbox.moe while the provider can.
+        # The consumer here is 52pay, so do not reject the URL based on a local probe.
+    _HOSTED_REF_URLS[digest] = url
+    logger.info(
+        "pay52 images: ref hosted {} ({} bytes) → {}",
+        path.name,
+        len(raw),
+        url.split("/")[2] if len(url.split("/")) > 2 else "host",
+    )
+    return url
+
+
+async def _upload_ref_imgbb(client: httpx.AsyncClient, path: Path) -> str:
+    """Upload one original reference to ImgBB (no resize) and verify its URL."""
+    raw = await asyncio.to_thread(path.read_bytes)
+    digest = hashlib.sha256(raw).hexdigest()
+    cached = _HOSTED_REF_URLS.get(digest)
+    if cached:
+        return cached
+    last_error = "unknown"
+    url = ""
+    for attempt in range(1, 3):
+        try:
+            page = await client.get(
+                _IMGBB_PAGE_URL, headers={"User-Agent": _IMGBB_UA}
+            )
+            if page.status_code >= 400:
+                raise RuntimeError(f"page HTTP {page.status_code}")
+            m = re.search(r'auth_token\s*[:=]\s*["\']([^"\']+)', page.text)
+            if not m:
+                raise RuntimeError("auth_token не найден на странице")
+            r = await client.post(
+                _IMGBB_UPLOAD_URL,
+                data={
+                    "action": "upload",
+                    "type": "file",
+                    "auth_token": m.group(1),
+                    "nsfw": "0",
+                },
+                files={"source": (path.name or "ref.png", raw, "image/png")},
+                headers={
+                    "User-Agent": _IMGBB_UA,
+                    "Referer": _IMGBB_PAGE_URL,
+                    "X-Requested-With": "XMLHttpRequest",
+                },
+            )
+            payload = r.json()
+            success = payload.get("success") if isinstance(payload, dict) else None
+            ok = success is True or (
+                isinstance(success, dict) and str(success.get("code")) == "200"
+            )
+            if r.status_code < 400 and ok:
+                url = str(((payload.get("image") or {}).get("url") or "")).strip()
+                if url.startswith(("http://", "https://")):
+                    check = await client.get(
+                        url,
+                        headers={"User-Agent": _IMGBB_UA, "Range": "bytes=0-2047"},
+                    )
+                    if check.status_code in (200, 206) and len(check.content or b"") >= 32:
+                        break
+                    last_error = f"URL GET HTTP {check.status_code}"
+                    url = ""
+                else:
+                    last_error = "no image URL in response"
+            else:
+                last_error = f"HTTP {r.status_code}: {(r.text or '')[:200]}"
+        except Exception as exc:  # noqa: BLE001
+            last_error = f"{type(exc).__name__}: {exc}"
+        url = ""
+    if not url:
+        raise RuntimeError(f"imgbb ref upload failed: {last_error[:300]}")
+    _HOSTED_REF_URLS[digest] = url
+    logger.info(
+        "pay52 images: ref hosted {} ({} bytes) → imgbb",
+        path.name,
+        len(raw),
+    )
+    return url
+
+
+async def _host_ref_urls(refs: list[Path]) -> list[str]:
+    """Upload references, preserving order; ImgBB uploads are sequential."""
+    timeout = httpx.Timeout(_REF_HOST_TIMEOUT, connect=20.0)
+    host = (getattr(settings, "pay52_ref_host", "") or "catbox").strip().lower()
+    if host in _IMGBB_REF_HOSTS:
+        async with httpx.AsyncClient(
+            timeout=timeout,
+            follow_redirects=True,
+            trust_env=False,
+        ) as client:
+            urls: list[str] = []
+            for path in refs:
+                urls.append(await _upload_ref_imgbb(client, path))
+            return urls
+    async with httpx.AsyncClient(
+        timeout=timeout,
+        follow_redirects=True,
+        trust_env=False,
+    ) as client:
+        return list(await asyncio.gather(*(_upload_ref_to_host(client, p) for p in refs)))
+
+
 async def _post_once(
     *,
     prompt: str,
     payload_size: str,
     model_slug: str,
+    resolution: str | None = None,
     quality: str | None,
     refs: list[Path],
     timeout: float,
     validate_response: bool = True,
 ) -> tuple[bytes, str]:
     """Один запрос в шлюз. Пустые байты — отказ по модерации (повторят выше)."""
-    model = api_model_for(model_slug)
+    model = api_model_for(model_slug, resolution=resolution)
     quality = normalize_quality(quality)
     async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
-        if refs:
+        r: httpx.Response | None = None
+        if refs and _ref_hosting_enabled():
+            try:
+                hosted_urls = await _host_ref_urls(refs)
+            except Exception as exc:  # noqa: BLE001
+                # Hosting is an optimization; multipart is the proven fallback.
+                logger.warning(
+                    "pay52 images: рефы на хостинг не залиты ({}: {}) — multipart fallback",
+                    type(exc).__name__,
+                    exc,
+                )
+            else:
+                body: dict[str, Any] = {
+                    "model": model,
+                    "prompt": prompt,
+                    "size": payload_size,
+                    "n": 1,
+                    "images": hosted_urls,
+                }
+                if quality:
+                    body["quality"] = quality
+                logger.info(
+                    "pay52 images: JSON refs={} urls через хостинг → {}",
+                    len(hosted_urls),
+                    _EDIT_PATH,
+                )
+                ref_fetch_attempts = 3
+                for attempt in range(1, ref_fetch_attempts + 1):
+                    try:
+                        r = await client.post(
+                            f"{_base_url()}{_EDIT_PATH}",
+                            headers=_headers(model_slug=model_slug),
+                            json=body,
+                        )
+                    except Exception:
+                        # An uncertain transport failure may already have reached the
+                        # provider; do not send a second paid multipart request.
+                        logger.warning(
+                            "pay52 images: JSON-запрос по ссылкам не удался — multipart НЕ повторяю",
+                            exc_info=True,
+                        )
+                        raise
+                    if r.status_code < 400:
+                        break
+                    response_text = r.text or ""
+                    if attempt >= ref_fetch_attempts:
+                        break
+                    retryable = r.status_code == 400 and any(
+                        marker in response_text.lower()
+                        for marker in (
+                            "image_url returned empty content",
+                            "input image could not be processed",
+                            "could not process input image",
+                        )
+                    )
+                    if not retryable:
+                        break
+                    delay = 2 * attempt
+                    logger.warning(
+                        "pay52 images: провайдер не получил реф по URL (HTTP {}), "
+                        "повтор {}/{} через {}с: {}",
+                        r.status_code,
+                        attempt,
+                        ref_fetch_attempts - 1,
+                        delay,
+                        response_text[:200],
+                    )
+                    await asyncio.sleep(delay)
+                if 400 <= r.status_code < 500 and "违规内容" not in (r.text or ""):
+                    logger.warning(
+                        "pay52 images: URL-запрос HTTP {} — multipart fallback: {}",
+                        r.status_code,
+                        (r.text or "")[:200],
+                    )
+                    r = None
+        if r is None and refs:
             files = [("image[]", (p.name or "ref.png", p.read_bytes(), "image/png")) for p in refs]
             data: dict[str, Any] = {
                 "model": model,
@@ -521,8 +839,8 @@ async def _post_once(
                 files=files,
                 data=data,
             )
-        else:
-            body: dict[str, Any] = {
+        elif r is None:
+            body = {
                 "model": model,
                 "prompt": prompt,
                 "size": payload_size,
@@ -530,11 +848,9 @@ async def _post_once(
             }
             if quality:
                 body["quality"] = quality
-            r = await client.post(
-                f"{_base_url()}{_GENERATE_PATH}",
-                headers=_headers(model_slug=model_slug),
-                json=body,
-            )
+            url = f"{_base_url()}{_GENERATE_PATH}"
+            headers = _headers(model_slug=model_slug)
+            r = await client.post(url, headers=headers, json=body)
     if r.status_code >= 400:
         text = r.text or ""
         if "违规内容" in text:

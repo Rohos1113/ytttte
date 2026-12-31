@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useT } from "@/i18n/provider";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { chipOptions, detailLabel } from "@/lib/outsee-catalog";
@@ -180,6 +181,7 @@ function bustCover(u: string): string {
 async function persistStyleCover(
   styleId: string,
   src: { file?: File; path?: string | null },
+  emptyCoverError: string,
 ): Promise<string> {
   const fd = new FormData();
   fd.append("style_id", styleId);
@@ -192,7 +194,7 @@ async function persistStyleCover(
   }
   const data = (await r.json()) as { cover?: string };
   const cover = (data.cover || "").trim();
-  if (!cover) throw new Error("пустая обложка");
+  if (!cover) throw new Error(emptyCoverError);
   return cover;
 }
 
@@ -326,6 +328,7 @@ export function GenAssistantPanel({
   onAddReferenceFiles,
   onRemoveReference,
 }: Props) {
+  const t = useT("outsee");
   const [categoryId, setCategoryId] = useState(() => lsGet(LS.category, GEN_ASSISTANT_CATEGORIES[0].id));
   const [styleId, setStyleId] = useState(() => lsGet(LS.style, ""));
   const [request, setRequest] = useState(() => lsGet(LS.request, ""));
@@ -641,7 +644,7 @@ export function GenAssistantPanel({
 
   const applyPrompt = (idx: number) => {
     onApplyPrompt(promptText(idx));
-    toast.success("Промпт подставлен в поле запроса");
+    toast.success(t("Промпт подставлен в поле запроса"));
   };
 
   const insertRefHandle = (handle: string) => {
@@ -678,12 +681,12 @@ export function GenAssistantPanel({
       lastRequestRef.current.trim() ||
       lsGet(LS.request, "").trim();
     if (!req) {
-      notifyAgentError("Пустой запрос: напишите, что должно быть в кадре");
+      notifyAgentError(t("Пустой запрос: напишите, что должно быть в кадре"));
       return;
     }
     lastRequestRef.current = req;
     if (!style || !agentText.trim()) {
-      notifyAgentError("Выберите стиль: текст агента пуст");
+      notifyAgentError(t("Выберите стиль: текст агента пуст"));
       return;
     }
     setRequest("");
@@ -716,18 +719,18 @@ export function GenAssistantPanel({
         source?: string;
       };
       if (data.source === "local") {
-        throw new Error("Агент не собрал промпт — генерация не запущена");
+        throw new Error(t("Агент не собрал промпт — генерация не запущена"));
       }
       const prompts = (data.prompts || [])
         .map((t) => t.trim())
         .filter((t) => t && !isUnfilledAssistantPrompt(t, req));
       if (!prompts.length) {
-        throw new Error("Промпт не собран агентом — генерация не запущена");
+        throw new Error(t("Промпт не собран агентом — генерация не запущена"));
       }
       const pending = { styleId: style.id, ts: Date.now(), prefix: prompts[0].slice(0, 48) };
       lsSet(LS.pendingStyle, JSON.stringify(pending));
       setPendingArt(pending);
-      toast.success(`Генерация запущена: ${prompts.length}`, {
+      toast.success(t("Генерация запущена: {n}", { n: prompts.length }), {
         duration: 6_000,
         position: "top-center",
       });
@@ -736,7 +739,7 @@ export function GenAssistantPanel({
     } catch (e) {
       onFailGenerate(draftIds);
       notifyAgentError(
-        e instanceof Error ? e.message : "Агент не собрал промпт — генерация не запущена",
+        e instanceof Error ? e.message : t("Агент не собрал промпт — генерация не запущена"),
       );
     }
   };
@@ -768,7 +771,7 @@ export function GenAssistantPanel({
         let url = hit.preview_url || "";
         if (hit.path) {
           try {
-            url = await persistStyleCover(pendingArt.styleId, { path: hit.path });
+            url = await persistStyleCover(pendingArt.styleId, { path: hit.path }, t("пустая обложка"));
           } catch {
             /* оставляем /api/files — плитка всё равно покажет */
           }
@@ -777,7 +780,7 @@ export function GenAssistantPanel({
         applyStyleCover(pendingArt.styleId, url);
         setPendingArt(null);
         lsRemove(LS.pendingStyle);
-        toast.success("Превью стиля обновлено картинкой из генерации");
+        toast.success(t("Превью стиля обновлено картинкой из генерации"));
       } catch {
         /* история может быть недоступна */
       }
@@ -793,12 +796,12 @@ export function GenAssistantPanel({
       window.clearInterval(id);
       window.clearTimeout(giveUp);
     };
-  }, [pendingArt, artUrls]);
+  }, [pendingArt, artUrls, t]);
 
   // Референсы + пожелание → готовый текст агента (vision-LLM разбирает стиль).
   const buildAgentFromRefs = async () => {
     if (!newRefs.length && !newHint.trim()) {
-      toast.error("Приложите картинку-референс или опишите стиль в поле пожеланий");
+      toast.error(t("Приложите картинку-референс или опишите стиль в поле пожеланий"));
       return;
     }
     setBuildBusy(true);
@@ -828,14 +831,14 @@ export function GenAssistantPanel({
         bytes?: number;
         warning?: string;
       };
-      if (!data.agent) throw new Error("пустой ответ");
+      if (!data.agent) throw new Error(t("пустой ответ"));
       setNewAgent(data.agent);
       if (!newName.trim() && data.name) setNewName(data.name);
       if (!newDesc.trim() && data.desc) setNewDesc(data.desc);
       if (data.warning) toast.warning(data.warning);
-      toast.success(`Агент собран: ${data.chars ?? data.agent.length} симв. / ${data.bytes ?? 0} байт`);
+      toast.success(t("Агент собран: {chars} симв. / {bytes} байт", { chars: data.chars ?? data.agent.length, bytes: data.bytes ?? 0 }));
     } catch (e) {
-      toast.error(`Не удалось собрать агента: ${e instanceof Error ? e.message : String(e)}`);
+      toast.error(t("Не удалось собрать агента: {error}", { error: e instanceof Error ? e.message : String(e) }));
     } finally {
       setBuildBusy(false);
     }
@@ -845,7 +848,7 @@ export function GenAssistantPanel({
     const name = newName.trim();
     const agent = newAgent.trim();
     if (!name || !agent) {
-      toast.error("Нужны название и текст агента");
+      toast.error(t("Нужны название и текст агента"));
       return;
     }
     const isEdit = Boolean(editingStyleId);
@@ -855,10 +858,10 @@ export function GenAssistantPanel({
     const coverFile = newRefs[selectedCoverIdx] ?? newRefs[0];
     if (coverFile) {
       try {
-        coverUrl = await persistStyleCover(id, { file: coverFile });
+        coverUrl = await persistStyleCover(id, { file: coverFile }, t("пустая обложка"));
         applyStyleCover(id, coverUrl);
       } catch (e) {
-        console.warn("Не удалось сохранить обложку стиля:", e);
+        console.warn(t("Не удалось сохранить обложку стиля:"), e);
       }
     }
 
@@ -868,7 +871,7 @@ export function GenAssistantPanel({
       art: newArt,
       name,
       file: "custom",
-      desc: newDesc.trim() || "Свой стиль",
+      desc: newDesc.trim() || t("Свой стиль"),
       color: newColor,
       tags: ["custom"],
       promptCore: agent,
@@ -895,13 +898,13 @@ export function GenAssistantPanel({
     setSelectedCoverIdx(0);
     setNewRefs([]);
     setNewHint("");
-    toast.success(isEdit ? `Стиль «${name}» обновлён` : `Стиль «${name}» добавлен`);
+    toast.success(isEdit ? t("Стиль «{name}» обновлён", { name }) : t("Стиль «{name}» добавлен", { name }));
   };
 
   const deleteCustomStyle = async (delId: string) => {
     const target = customStyles.find((s) => s.id === delId);
     const targetName = target?.name || delId;
-    if (typeof window !== "undefined" && !window.confirm(`Удалить стиль «${targetName}»?`)) return;
+    if (typeof window !== "undefined" && !window.confirm(t("Удалить стиль «{name}»?", { name: targetName }))) return;
 
     setCustomStyles((prev) => prev.filter((s) => s.id !== delId));
     if (styleId === delId) {
@@ -910,9 +913,9 @@ export function GenAssistantPanel({
     }
     try {
       await fetch(`/api/gen-assistant/custom-styles/${delId}`, { method: "DELETE" });
-      toast.success(`Стиль «${targetName}» удалён`);
+      toast.success(t("Стиль «{name}» удалён", { name: targetName }));
     } catch {
-      toast.error("Ошибка при удалении стиля с диска");
+      toast.error(t("Ошибка при удалении стиля с диска"));
     }
   };
 
@@ -985,7 +988,7 @@ export function GenAssistantPanel({
             setStylesDrawerOpen(true);
             setAddOpen(false);
           }}
-          title="Открыть шторку со стилями и визуальными агентами"
+          title={t("Открыть шторку со стилями и визуальными агентами")}
           className={cn(
             "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[12px] font-medium transition",
             stylesDrawerOpen
@@ -1009,7 +1012,7 @@ export function GenAssistantPanel({
               setStylesDrawerOpen(true);
               openEditCustomStyle(style as CustomStyle);
             }}
-            title="Редактировать текущий стиль"
+            title={t("Редактировать текущий стиль")}
             className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-white/10 bg-white/[0.04] text-white/60 hover:border-[#22d3ee]/40 hover:text-[#22d3ee] transition"
           >
             <Pencil className="h-3 w-3" />
@@ -1029,22 +1032,22 @@ export function GenAssistantPanel({
         />
         {expanded ? (
           <div className="flex shrink-0 items-center gap-0.5">
-            {STAGE_TABS.map((t) => {
-              const active = editorTab === t.id;
+            {STAGE_TABS.map((tab) => {
+              const active = editorTab === tab.id;
               return (
                 <button
-                  key={t.id}
+                  key={tab.id}
                   type="button"
                   onClick={() => {
-                    setEditorTab(t.id);
-                    if (t.id === "prompt") onExpandedChange(true);
+                    setEditorTab(tab.id);
+                    if (tab.id === "prompt") onExpandedChange(true);
                   }}
                   className={cn(
                     "h-7 px-2 text-[13px] font-medium transition",
                     active ? "text-white" : "text-white/45 hover:text-white/80",
                   )}
                 >
-                  {t.label}
+                  {t(tab.label)}
                 </button>
               );
             })}
@@ -1073,9 +1076,9 @@ export function GenAssistantPanel({
                   })
                 }
                 className="text-[12px] font-medium text-white/45 transition hover:text-white"
-                title="Вернуть исходный текст агента"
+                title={t("Вернуть исходный текст агента")}
               >
-                Сбросить
+                {t("Сбросить")}
               </button>
             )}
             {editorTab === "prompt" && promptOverrides[String(promptSlot)] !== undefined && (
@@ -1089,9 +1092,9 @@ export function GenAssistantPanel({
                   })
                 }
                 className="text-[12px] font-medium text-white/45 transition hover:text-white"
-                title="Вернуть автосборку"
+                title={t("Вернуть автосборку")}
               >
-                Сбросить
+                {t("Сбросить")}
               </button>
             )}
           </div>
@@ -1107,8 +1110,8 @@ export function GenAssistantPanel({
             disabled={maxReferences > 0 && references.length >= maxReferences}
             title={
               maxReferences <= 0
-                ? "Эта модель не принимает референсы"
-                : "Приложить картинку. Клик по имени вставит @image в запрос"
+                ? t("Эта модель не принимает референсы")
+                : t("Приложить картинку. Клик по имени вставит @image в запрос")
             }
             className={cn(
               "inline-flex h-7 shrink-0 items-center gap-1.5 px-1.5 text-[13px] font-medium transition",
@@ -1117,7 +1120,7 @@ export function GenAssistantPanel({
             )}
           >
             <Paperclip className="h-3.5 w-3.5 text-white/70" />
-            Референсы
+            {t("Референсы")}
             {maxReferences > 0 ? (
               <span className="font-mono text-[11px] tabular-nums text-white/45">
                 {references.length}/{maxReferences}
@@ -1126,7 +1129,7 @@ export function GenAssistantPanel({
           </button>
           {references.map((ref, idx) => {
             const handle = assistantRefHandle(idx);
-            const fileName = (ref.name || "").trim() || `картинка ${idx + 1}`;
+            const fileName = (ref.name || "").trim() || t("картинка {n}", { n: idx + 1 });
             return (
               <div
                 key={ref.id}
@@ -1145,7 +1148,7 @@ export function GenAssistantPanel({
                       if (!expanded) onExpandedChange(true);
                       insertRefHandle(handle);
                     }}
-                    title={`Вставить ${handle} в запрос`}
+                    title={t("Вставить {handle} в запрос", { handle })}
                     className="block font-mono text-[12px] font-medium text-white hover:underline"
                   >
                     {handle}
@@ -1157,7 +1160,7 @@ export function GenAssistantPanel({
                 <button
                   type="button"
                   onClick={() => onRemoveReference(ref.id)}
-                  title="Убрать"
+                  title={t("Убрать")}
                   className="shrink-0 self-start pt-0.5 text-white/35 transition hover:text-white"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -1173,7 +1176,7 @@ export function GenAssistantPanel({
               const next = !expanded;
               onExpandedChange(next);
             }}
-            title={expanded ? "Свернуть" : "Развернуть"}
+            title={expanded ? t("Свернуть") : t("Развернуть")}
             className="inline-flex h-7 w-6 items-center justify-center text-white/50 transition hover:text-white"
           >
             {expanded ? <ChevronsDown className="h-3.5 w-3.5" /> : <ChevronsUp className="h-3.5 w-3.5" />}
@@ -1181,7 +1184,7 @@ export function GenAssistantPanel({
           <button
             type="button"
             onClick={onClose}
-            title="Скрыть помощника"
+            title={t("Скрыть помощника")}
             className="inline-flex h-7 w-6 items-center justify-center text-white/50 transition hover:text-white"
           >
             <X className="h-3.5 w-3.5" />
@@ -1205,7 +1208,7 @@ export function GenAssistantPanel({
               {/* Сама панель/шторка справа — на ВСЮ высоту экрана */}
               <aside
                 className="relative z-10 flex h-full w-[min(96vw,1260px)] flex-col border-l border-white/12 bg-[#101015]/98 shadow-[0_0_80px_rgba(0,0,0,0.9)] backdrop-blur-2xl transition-transform animate-in slide-in-from-right duration-250 ease-out"
-                aria-label="Каталог стилей"
+                aria-label={t("Каталог стилей")}
               >
                 {/* Шапка шторки */}
                 <div className="flex h-14 shrink-0 items-center justify-between border-b border-white/10 px-5 py-3">
@@ -1214,9 +1217,9 @@ export function GenAssistantPanel({
                       <Sparkles className="h-4 w-4" />
                     </div>
                     <div>
-                      <div className="text-[14px] font-semibold text-white">Каталог стилей</div>
+                      <div className="text-[14px] font-semibold text-white">{t("Каталог стилей")}</div>
                       <div className="text-[11px] text-white/50">
-                        {allStylesList.length} готовых визуальных стилей
+                        {allStylesList.length} {t("готовых визуальных стилей")}
                       </div>
                     </div>
                   </div>
@@ -1245,7 +1248,7 @@ export function GenAssistantPanel({
                       )}
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      {addOpen ? "К стилям" : "Свой стиль"}
+                      {addOpen ? t("К стилям") : t("Свой стиль")}
                     </button>
                     <button
                       type="button"
@@ -1255,7 +1258,7 @@ export function GenAssistantPanel({
                         setEditingStyleId(null);
                       }}
                       className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-white/50 transition hover:bg-white/10 hover:text-white"
-                      title="Закрыть шторку (Esc)"
+                      title={t("Закрыть шторку (Esc)")}
                     >
                       <X className="h-4 w-4" />
                     </button>
@@ -1267,7 +1270,7 @@ export function GenAssistantPanel({
                     <div className="mx-auto max-w-xl space-y-3">
                       <div className="flex items-center justify-between">
                         <div className="text-[14px] font-semibold text-white/90">
-                          {editingStyleId ? "Редактирование стиля" : "Новый стиль"}
+                          {editingStyleId ? t("Редактирование стиля") : t("Новый стиль")}
                         </div>
                         <button
                           type="button"
@@ -1277,12 +1280,12 @@ export function GenAssistantPanel({
                           }}
                           className="text-[11px] text-white/50 hover:text-white"
                         >
-                          Вернуться к каталогу
+                          {t("Вернуться к каталогу")}
                         </button>
                       </div>
 
                       <div className="space-y-1">
-                        <label className="text-[11px] text-white/60">Категория для стиля</label>
+                        <label className="text-[11px] text-white/60">{t("Категория для стиля")}</label>
                         <select
                           value={addCatId}
                           onChange={(e) => setAddCatId(e.target.value)}
@@ -1298,10 +1301,10 @@ export function GenAssistantPanel({
 
                       <div className="space-y-1">
                         <div className="flex items-center justify-between">
-                          <label className="text-[11px] text-white/60">Референсы стиля (картинки)</label>
+                          <label className="text-[11px] text-white/60">{t("Референсы стиля (картинки)")}</label>
                           {refPreviews.length > 0 && (
                             <span className="text-[10px] text-[#22d3ee]">
-                              Кликните на фото, чтобы назначить обложкой
+                              {t("Кликните на фото, чтобы назначить обложкой")}
                             </span>
                           )}
                         </div>
@@ -1311,7 +1314,7 @@ export function GenAssistantPanel({
                               {/* eslint-disable-next-line @next/next/no-img-element */}
                               <img src={existingCoverUrl} alt="" className="h-full w-full object-cover" />
                               <span className="absolute bottom-0 inset-x-0 bg-black/80 text-center py-0.5 text-[8.5px] font-bold text-[#22d3ee]">
-                                Обложка
+                                {t("Обложка")}
                               </span>
                             </span>
                           )}
@@ -1332,7 +1335,7 @@ export function GenAssistantPanel({
                                 <img src={url} alt="" className="h-full w-full object-cover" />
                                 {isCover && (
                                   <span className="absolute bottom-0 inset-x-0 bg-[#22d3ee] text-center py-0.5 text-[8px] font-bold text-black">
-                                    Обложка
+                                    {t("Обложка")}
                                   </span>
                                 )}
                                 <button
@@ -1342,7 +1345,7 @@ export function GenAssistantPanel({
                                     setNewRefs((prev) => prev.filter((_, k) => k !== i));
                                     if (selectedCoverIdx === i) setSelectedCoverIdx(0);
                                   }}
-                                  title="Убрать"
+                                  title={t("Убрать")}
                                   className="absolute right-0 top-0 bg-black/75 px-1 text-[11px] leading-none text-white/80 hover:text-white"
                                 >
                                   ×
@@ -1353,7 +1356,7 @@ export function GenAssistantPanel({
                           <button
                             type="button"
                             onClick={() => refInput.current?.click()}
-                            title="Добавить картинки-референсы"
+                            title={t("Добавить картинки-референсы")}
                             className="flex h-[56px] w-[56px] items-center justify-center rounded-md border border-dashed border-white/20 text-white/45 transition hover:border-[#22d3ee]/40 hover:text-white"
                           >
                             <Plus className="h-4 w-4" />
@@ -1374,12 +1377,12 @@ export function GenAssistantPanel({
                       </div>
 
                       <div className="space-y-1">
-                        <label className="text-[11px] text-white/60">Пожелания к стилю</label>
+                        <label className="text-[11px] text-white/60">{t("Пожелания к стилю")}</label>
                         <textarea
                           value={newHint}
                           onChange={(e) => setNewHint(e.target.value)}
                           rows={2}
-                          placeholder="Что взять из картинок (цвета, освещение, текстуры)..."
+                          placeholder={t("Что взять из картинок (цвета, освещение, текстуры)...")}
                           className={cn(areaCls, "text-[12px]")}
                         />
                         <button
@@ -1389,53 +1392,53 @@ export function GenAssistantPanel({
                           className="w-full rounded-md bg-gradient-to-r from-[#22d3ee] to-[#0ea5e9] px-2.5 py-2 text-[12px] font-semibold text-black transition hover:brightness-110 disabled:opacity-40"
                         >
                           {buildBusy
-                            ? "Нейросеть собирает стиль..."
+                            ? t("Нейросеть собирает стиль...")
                             : newRefs.length
-                              ? "Собрать агента стиля по картинкам"
-                              : "Собрать агента стиля по описанию"}
+                              ? t("Собрать агента стиля по картинкам")
+                              : t("Собрать агента стиля по описанию")}
                         </button>
                       </div>
 
                       <div className="space-y-1">
-                        <label className="text-[11px] text-white/60">Название стиля</label>
+                        <label className="text-[11px] text-white/60">{t("Название стиля")}</label>
                         <input
                           value={newName}
                           onChange={(e) => setNewName(e.target.value)}
-                          placeholder="Например: Неоновый кибер-нуар"
+                          placeholder={t("Например: Неоновый кибер-нуар")}
                           className={selectCls}
                         />
                       </div>
 
                       <div className="space-y-1">
-                        <label className="text-[11px] text-white/60">Краткое описание</label>
+                        <label className="text-[11px] text-white/60">{t("Краткое описание")}</label>
                         <input
                           value={newDesc}
                           onChange={(e) => setNewDesc(e.target.value)}
-                          placeholder="1–2 предложения для карточки"
+                          placeholder={t("1–2 предложения для карточки")}
                           className={selectCls}
                         />
                       </div>
 
                       <div className="space-y-1">
-                        <label className="text-[11px] text-white/60">Текст визуального агента (promptCore)</label>
+                        <label className="text-[11px] text-white/60">{t("Текст визуального агента (promptCore)")}</label>
                         <textarea
                           value={newAgent}
                           onChange={(e) => setNewAgent(e.target.value)}
                           rows={4}
-                          placeholder="Инструкции стиля для сборки промпта..."
+                          placeholder={t("Инструкции стиля для сборки промпта...")}
                           className={cn(areaCls, "font-mono text-[12px]")}
                         />
                       </div>
 
                       <div className="space-y-1">
                         <label className="text-[11px] text-white/60">
-                          Негативный промпт (Negative Prompt, чего избегать)
+                          {t("Негативный промпт (Negative Prompt, чего избегать)")}
                         </label>
                         <textarea
                           value={newNegativePrompt}
                           onChange={(e) => setNewNegativePrompt(e.target.value)}
                           rows={2}
-                          placeholder="Например: blurry, bad anatomy, text, watermark, photorealistic..."
+                          placeholder={t("Например: blurry, bad anatomy, text, watermark, photorealistic...")}
                           className={cn(areaCls, "text-[12px]")}
                         />
                       </div>
@@ -1446,7 +1449,7 @@ export function GenAssistantPanel({
                           onClick={() => void saveCustomStyle(addCatId)}
                           className="flex-1 rounded-lg bg-white px-3 py-2 text-[12px] font-semibold text-black transition hover:bg-white/90"
                         >
-                          {editingStyleId ? "Сохранить изменения" : "Сохранить стиль"}
+                          {editingStyleId ? t("Сохранить изменения") : t("Сохранить стиль")}
                         </button>
                         <button
                           type="button"
@@ -1456,7 +1459,7 @@ export function GenAssistantPanel({
                           }}
                           className="rounded-lg border border-white/12 px-3 py-2 text-[12px] font-medium text-white/70 hover:border-white/25 hover:text-white"
                         >
-                          Отмена
+                          {t("Отмена")}
                         </button>
                       </div>
                     </div>
@@ -1471,7 +1474,7 @@ export function GenAssistantPanel({
                           type="text"
                           value={styleSearch}
                           onChange={(e) => setStyleSearch(e.target.value)}
-                          placeholder="Поиск по стилям, описанию, тегам…"
+                          placeholder={t("Поиск по стилям, описанию, тегам…")}
                           className="w-full rounded-lg border border-white/10 bg-[#16161d] py-1.5 pl-8 pr-7 text-[12px] text-white/90 placeholder-white/35 transition focus:border-[#22d3ee]/50 focus:outline-none focus:ring-1 focus:ring-[#22d3ee]/30"
                         />
                         {styleSearch && (
@@ -1497,7 +1500,7 @@ export function GenAssistantPanel({
                               : "bg-white/[0.05] text-white/60 hover:bg-white/[0.08] hover:text-white",
                           )}
                         >
-                          Все ({allStylesList.length})
+                          {t("Все (")}{allStylesList.length})
                         </button>
                         {categories.map((c) => (
                           <button
@@ -1525,7 +1528,7 @@ export function GenAssistantPanel({
                                 : "bg-white/[0.05] text-white/60 hover:bg-white/[0.08] hover:text-white",
                             )}
                           >
-                            Мои ({customStyles.length})
+                            {t("Мои (")}{customStyles.length})
                           </button>
                         )}
                       </div>
@@ -1546,7 +1549,7 @@ export function GenAssistantPanel({
                                 setCategoryId(cat.id);
                                 setStyleId(s.id);
                                 setEditorTab("request");
-                                toast.success(`Стиль «${s.name}» выбран`);
+                                toast.success(t("Стиль «{name}» выбран", { name: s.name }));
                                 setStylesDrawerOpen(false);
                               }}
                               className={cn(
@@ -1571,11 +1574,11 @@ export function GenAssistantPanel({
                               {/* 2. Верхние бейджи (категория + индикатор) */}
                               <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between p-2">
                                 <span className="rounded bg-black/65 px-1.5 py-0.5 text-[9px] font-medium tracking-wide text-white/85 backdrop-blur-md border border-white/10 shadow-sm">
-                                  {isCustom ? "Мой стиль" : cat.name}
+                                  {isCustom ? t("Мой стиль") : cat.name}
                                 </span>
                                 {isCurrent ? (
                                   <span className="flex items-center gap-1 rounded bg-[#22d3ee] px-1.5 py-0.5 text-[9.5px] font-bold text-black shadow-md">
-                                    <Check className="h-3 w-3" /> Выбран
+                                    <Check className="h-3 w-3" /> {t("Выбран")}
                                   </span>
                                 ) : (
                                   <span
@@ -1622,7 +1625,7 @@ export function GenAssistantPanel({
                                             openEditCustomStyle(s as CustomStyle);
                                           }}
                                           className="rounded p-1 text-white/70 hover:bg-white/20 hover:text-white transition"
-                                          title="Редактировать стиль"
+                                          title={t("Редактировать стиль")}
                                         >
                                           <Pencil className="h-3.5 w-3.5" />
                                         </button>
@@ -1633,7 +1636,7 @@ export function GenAssistantPanel({
                                             void deleteCustomStyle(s.id);
                                           }}
                                           className="rounded p-1 text-red-400 hover:bg-red-500/25 hover:text-red-300 transition"
-                                          title="Удалить стиль"
+                                          title={t("Удалить стиль")}
                                         >
                                           <Trash2 className="h-3.5 w-3.5" />
                                         </button>
@@ -1645,7 +1648,7 @@ export function GenAssistantPanel({
                                 {/* Текст промпта/агента стиля */}
                                 <div className="my-1 flex-1 overflow-hidden rounded bg-white/[0.06] p-1.5 border border-white/10">
                                   <div className="text-[8.5px] font-mono uppercase tracking-wider text-[#22d3ee] font-bold mb-0.5">
-                                    Промпт / Агент:
+                                    {t("Промпт / Агент:")}
                                   </div>
                                   <div className="font-mono text-[9.5px] leading-tight text-white/70 line-clamp-3">
                                     {s.promptCore}
@@ -1665,7 +1668,7 @@ export function GenAssistantPanel({
                                     ))}
                                   </div>
                                   <span className="shrink-0 text-[10px] font-semibold text-[#22d3ee]">
-                                    Выбрать →
+                                    {t("Выбрать →")}
                                   </span>
                                 </div>
                               </div>
@@ -1677,8 +1680,8 @@ export function GenAssistantPanel({
                       {displayedStyles.length === 0 && (
                         <div className="flex flex-col items-center justify-center py-12 text-center">
                           <Sparkles className="h-8 w-8 text-white/20 mb-2" />
-                          <p className="text-[13px] font-medium text-white/70">Ничего не найдено</p>
-                          <p className="mt-1 text-[11px] text-white/40">Попробуйте изменить поисковый запрос</p>
+                          <p className="text-[13px] font-medium text-white/70">{t("Ничего не найдено")}</p>
+                          <p className="mt-1 text-[11px] text-white/40">{t("Попробуйте изменить поисковый запрос")}</p>
                           <button
                             type="button"
                             onClick={() => {
@@ -1687,7 +1690,7 @@ export function GenAssistantPanel({
                             }}
                             className="mt-3 rounded-lg border border-white/10 bg-white/[0.05] px-3 py-1.5 text-[11px] text-white/80 hover:bg-white/10 hover:text-white transition"
                           >
-                            Сбросить фильтры
+                            {t("Сбросить фильтры")}
                           </button>
                         </div>
                       )}
@@ -1717,7 +1720,7 @@ export function GenAssistantPanel({
                       onClick={() => setStylesDrawerOpen(false)}
                       className="rounded-lg bg-[#22d3ee] px-3.5 py-1.5 text-[12px] font-semibold text-black transition hover:brightness-110 shadow-[0_0_14px_rgba(34,211,238,0.25)]"
                     >
-                      Готово
+                      {t("Готово")}
                     </button>
                   </div>
                 )}
@@ -1741,7 +1744,7 @@ export function GenAssistantPanel({
                 }
               }}
               rows={2}
-              placeholder="Что должно быть в кадре"
+              placeholder={t("Что должно быть в кадре")}
               className={cn(areaCls, "min-w-0")}
             />
           )}
@@ -1753,7 +1756,7 @@ export function GenAssistantPanel({
                 setAgentOverrides((prev) => ({ ...prev, [style.id]: e.target.value }));
               }}
               rows={2}
-              placeholder={style ? "Текст агента стиля" : "Выберите стиль"}
+              placeholder={style ? t("Текст агента стиля") : t("Выберите стиль")}
               disabled={!style}
               className={cn(areaCls, "font-mono text-[13px] disabled:opacity-50")}
             />
@@ -1766,7 +1769,7 @@ export function GenAssistantPanel({
                 setPromptOverrides((prev) => ({ ...prev, [String(promptSlot)]: e.target.value }))
               }
               rows={2}
-              placeholder="Собранный промпт"
+              placeholder={t("Собранный промпт")}
               className={cn(areaCls, "max-h-[42vh] overflow-y-auto font-mono text-[13px]")}
             />
           )}
@@ -1775,10 +1778,10 @@ export function GenAssistantPanel({
           <button
             type="button"
             onClick={() => void startGenerationNow()}
-            title="Сразу в генерацию, промпт собирается в фоне"
+            title={t("Сразу в генерацию, промпт собирается в фоне")}
             className="inline-flex h-7 items-center justify-center rounded-md bg-gradient-to-r from-[#22d3ee] to-[#0ea5e9] px-3 text-[13px] font-medium text-black shadow-[0_0_14px_rgba(34,211,238,0.28)] transition hover:brightness-110"
           >
-            Сгенерировать
+            {t("Сгенерировать")}
           </button>
           <button
             type="button"
@@ -1788,14 +1791,14 @@ export function GenAssistantPanel({
             }}
             className="inline-flex h-7 items-center rounded-md px-2 text-[13px] font-medium text-white/45 transition hover:text-white"
           >
-            Только промпт
+            {t("Только промпт")}
           </button>
           <input
             type="number"
             min={1}
             max={4}
             value={count}
-            title="Сколько промптов напишет агент"
+            title={t("Сколько промптов напишет агент")}
             onChange={(e) => {
               const n = Math.max(1, Math.min(4, Math.round(Number(e.target.value) || 1)));
               setCount(n);
@@ -1819,10 +1822,10 @@ export function GenAssistantPanel({
               type="button"
               disabled={llmBusy || !llmModels.length}
               onClick={() => setMenu((v) => (v === "llm" ? null : "llm"))}
-              title="Текстовая модель — без формата и разрешения"
+              title={t("Текстовая модель — без формата и разрешения")}
               className={chipCls(menu === "llm")}
             >
-              <span className="max-w-[140px] truncate">{activeLlm?.label ?? "загрузка…"}</span>
+              <span className="max-w-[140px] truncate">{activeLlm?.label ?? t("загрузка…")}</span>
               <ChevronDown className="h-3 w-3 opacity-60" />
             </button>
             {menu === "llm" && (
@@ -1844,7 +1847,7 @@ export function GenAssistantPanel({
                   >
                     <span className="truncate">{m.label}</span>
                     {!m.key_configured ? (
-                      <span className="ml-2 font-mono text-[9px] text-white/35">нет ключа</span>
+                      <span className="ml-2 font-mono text-[9px] text-white/35">{t("нет ключа")}</span>
                     ) : null}
                   </button>
                 ))}
@@ -1863,8 +1866,8 @@ export function GenAssistantPanel({
                 className="h-[18px] w-[18px] shrink-0 rounded-md object-cover ring-1 ring-white/10"
               />
             ) : null}
-            <span className="shrink-0 px-1 text-[12px] font-medium text-white/50" title="Модель картинки">
-              Изображение
+            <span className="shrink-0 px-1 text-[12px] font-medium text-white/50" title={t("Модель картинки")}>
+              {t("Изображение")}
             </span>
             <button
               type="button"
@@ -1873,7 +1876,7 @@ export function GenAssistantPanel({
                 onOpenModelPicker();
               }}
               className={chipCls(false)}
-              title="Модель картинки"
+              title={t("Модель картинки")}
             >
               <span className="max-w-[150px] truncate">{modelName}</span>
               <ChevronDown className="h-3 w-3 opacity-60" />
@@ -1883,7 +1886,7 @@ export function GenAssistantPanel({
                 type="button"
                 onClick={() => setMenu((v) => (v === "aspect" ? null : "aspect"))}
                 className={chipCls(menu === "aspect")}
-                title="Формат (только GPT)"
+                title={t("Формат (только GPT)")}
               >
                 <span className="font-mono tabular-nums">{aspect}</span>
                 <ChevronDown className="h-3 w-3 opacity-60" />
@@ -1914,7 +1917,7 @@ export function GenAssistantPanel({
                 type="button"
                 onClick={() => setMenu((v) => (v === "resolution" ? null : "resolution"))}
                 className={chipCls(menu === "resolution")}
-                title="Разрешение (только GPT)"
+                title={t("Разрешение (только GPT)")}
               >
                 <span className="font-mono tabular-nums">{resolution}</span>
                 <ChevronDown className="h-3 w-3 opacity-60" />
@@ -1946,7 +1949,7 @@ export function GenAssistantPanel({
                   type="button"
                   onClick={() => setMenu((v) => (v === "detail" ? null : "detail"))}
                   className={chipCls(menu === "detail")}
-                  title="Детализация (только GPT)"
+                  title={t("Детализация (только GPT)")}
                 >
                   {detailLabel(detail)}
                   <ChevronDown className="h-3 w-3 opacity-60" />

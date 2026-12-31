@@ -28,6 +28,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import { errorMessageFromUnknown } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
+import { useFormat, useT } from "@/i18n/provider";
 import type {
   MontageCheckDTO,
   MontageCheckHistoryItem,
@@ -70,11 +71,11 @@ function phaseLabel(phase?: string | null): string {
   return (phase && PHASE_LABELS[phase]) || "Проверка идёт…";
 }
 
-function shortDate(iso?: string | null): string {
+function shortDate(fmt: ReturnType<typeof useFormat>, iso?: string | null): string {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString("ru-RU", {
+  return fmt.dateTime(d, {
     day: "2-digit",
     month: "2-digit",
     hour: "2-digit",
@@ -125,6 +126,8 @@ export function MontageImageCheckMenu({
   onChanged?: () => void;
 }) {
   const queryClient = useQueryClient();
+  const tr = useT("studio");
+  const fmt = useFormat();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [view, setView] = useState<CheckView>("check");
   const [polling, setPolling] = useState(false);
@@ -184,17 +187,20 @@ export function MontageImageCheckMenu({
       if (summary && summary.fail > 0) {
         const nums = failFrames.map((f) => `#${f.frame_number}`).join(", ");
         toast.message(
-          `Проверка картинок: проблем ${summary.fail}${nums ? ` — кадры ${nums}` : ""}`,
+          tr("Проверка картинок: проблем {n}{frames}", {
+            n: summary.fail,
+            frames: nums ? " — " + tr("кадры {nums}", { nums }) : "",
+          }),
         );
       } else {
-        toast.success("Проверка картинок: всё ок");
+        toast.success(tr("Проверка картинок: всё ок"));
       }
       onChanged?.();
     } else if (status === "error") {
-      toast.error(data.job?.error || "Проверка картинок не удалась");
+      toast.error(data.job?.error || tr("Проверка картинок не удалась"));
       onChanged?.();
     } else if (status === "cancelled") {
-      toast.message("Проверка картинок остановлена");
+      toast.message(tr("Проверка картинок остановлена"));
       onChanged?.();
     }
   }, [data, notifiedStatus, onChanged]);
@@ -212,21 +218,17 @@ export function MontageImageCheckMenu({
   });
 
   const runMut = useMutation({
-    mutationFn: (opts: { check_only?: boolean } = {}) => api.runMontageCheck(projectId!, opts),
-    onSuccess: (res, opts) => {
+    mutationFn: () => api.runMontageCheck(projectId!, {}),
+    onSuccess: (res) => {
       if (res.already_running) {
-        toast.message("Проверка уже выполняется");
+        toast.message(tr("Проверка уже выполняется"));
         setPolling(true);
         return;
       }
       seenAnyRef.current = true;
       setNotifiedStatus(null);
       setPolling(true);
-      toast.message(
-        opts?.check_only
-          ? "Проверка без перегенерации запущена"
-          : "Проверка картинок запущена",
-      );
+      toast.message(tr("Проверка картинок запущена"));
       void checkQ.refetch();
       onChanged?.();
     },
@@ -237,7 +239,7 @@ export function MontageImageCheckMenu({
     mutationFn: () => api.cancelMontageCheck(projectId!),
     onSuccess: (res) => {
       toast.message(
-        res.cancelled ? "Останавливаем проверку…" : "Проверка уже не выполняется",
+        res.cancelled ? tr("Останавливаем проверку…") : tr("Проверка уже не выполняется"),
       );
       void checkQ.refetch();
     },
@@ -248,7 +250,7 @@ export function MontageImageCheckMenu({
     mutationFn: (body: { frame_number: number; file: string }) =>
       api.applyMontageCheckImage(projectId!, body),
     onSuccess: (res) => {
-      toast.success(`Картинка кадра #${res.frame_number} поставлена активной`);
+      toast.success(tr("Картинка кадра #{n} поставлена активной", { n: res.frame_number }));
       void checkQ.refetch();
       onChanged?.();
     },
@@ -262,16 +264,6 @@ export function MontageImageCheckMenu({
   const summary = data?.summary ?? { total: 0, pass: 0, fail: 0, skip: 0 };
   const failFrames = (data?.frames ?? []).filter((f) => f.verdict === "fail");
   const skipFrames = (data?.frames ?? []).filter((f) => f.verdict === "skip");
-  const lastRun = (data?.last_run ?? null) as {
-    total?: number;
-    pass?: number;
-    fail?: number;
-    skip?: number;
-    wait?: number;
-    regenerated?: number;
-    mode?: string;
-    check_only?: boolean;
-  } | null;
   const busy = running || runMut.isPending;
 
   /** История по кадрам: свежие сверху, активная — первой. */
@@ -307,20 +299,20 @@ export function MontageImageCheckMenu({
             variant="outline"
             className="h-9 gap-1.5 text-xs"
             disabled={!projectId}
-            title="Проверка кадров: механика, настройки, вердикты и история версий"
+            title={tr("Проверка кадров: механика, настройки, вердикты и история версий")}
           >
             {busy ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <ShieldCheck className="h-4 w-4" />
             )}
-            Проверка
+            {tr("Проверка")}
             <ChevronDown className="h-3.5 w-3.5 opacity-70" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="z-[10070] w-60">
           <DropdownMenuLabel className="text-[10px] uppercase tracking-wide text-muted-foreground">
-            Механика проверки
+            {tr("Механика проверки")}
           </DropdownMenuLabel>
           <DropdownMenuItem
             onSelect={() => {
@@ -329,27 +321,15 @@ export function MontageImageCheckMenu({
             }}
           >
             <Images className="h-4 w-4" />
-            Проверка картинок
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            disabled={busy}
-            onSelect={() => {
-              setView("check");
-              setDialogOpen(true);
-              runMut.mutate({ check_only: true });
-            }}
-            title="Вердикты и замечания без перегенерации, даже если включён режим «Авто-перегенерация»"
-          >
-            <ScanSearch className="h-4 w-4" />
-            Проверить без генерации
+            {tr("Проверка картинок")}
           </DropdownMenuItem>
           <DropdownMenuItem
             disabled
-            onSelect={() => toast.message("Проверка видео ещё не включена")}
+            onSelect={() => toast.message(tr("Проверка видео ещё не включена"))}
           >
             <Video className="h-4 w-4" />
-            Проверка видео
-            <span className="ml-auto text-[10px] text-muted-foreground">скоро</span>
+            {tr("Проверка видео")}
+            <span className="ml-auto text-[10px] text-muted-foreground">{tr("скоро")}</span>
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem
@@ -359,7 +339,7 @@ export function MontageImageCheckMenu({
             }}
           >
             <Settings2 className="h-4 w-4" />
-            Настройки проверки
+            {tr("Настройки проверки")}
           </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() => {
@@ -368,7 +348,7 @@ export function MontageImageCheckMenu({
             }}
           >
             <History className="h-4 w-4" />
-            История перегенераций
+            {tr("История перегенераций")}
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -384,7 +364,7 @@ export function MontageImageCheckMenu({
           <DialogHeader>
             <DialogTitle className="flex items-center gap-1.5 text-sm">
               <ScanSearch className="h-4 w-4" />
-              Проверка картинок
+              {tr("Проверка картинок")}
             </DialogTitle>
           </DialogHeader>
 
@@ -401,13 +381,13 @@ export function MontageImageCheckMenu({
                     : "border-border hover:bg-muted/40",
                 )}
               >
-                {v.label}
+                {tr(v.label)}
               </button>
             ))}
           </div>
 
           {projectId == null ? (
-            <p className="text-xs text-muted-foreground">Проект не выбран</p>
+            <p className="text-xs text-muted-foreground">{tr("Проект не выбран")}</p>
           ) : (
             <div className="flex flex-col gap-2.5">
               {view === "check" ? (
@@ -419,9 +399,9 @@ export function MontageImageCheckMenu({
                 size="sm"
                 className="h-8 flex-1 text-xs"
                 disabled={busy}
-                onClick={() => runMut.mutate({})}
+                onClick={() => runMut.mutate()}
               >
-                {runMut.isPending ? "Запускаем…" : "Проверить картинки"}
+                {runMut.isPending ? tr("Запускаем…") : tr("Проверить картинки")}
               </Button>
               {running ? (
                 <Button
@@ -432,7 +412,7 @@ export function MontageImageCheckMenu({
                   disabled={cancelMut.isPending}
                   onClick={() => cancelMut.mutate()}
                 >
-                  Стоп
+                  {tr("Стоп")}
                 </Button>
               ) : (
                 <Button
@@ -442,33 +422,20 @@ export function MontageImageCheckMenu({
                   className="h-8 text-xs"
                   disabled={checkQ.isFetching}
                   onClick={() => void checkQ.refetch()}
-                  title="Обновить данные проверки"
+                  title={tr("Обновить данные проверки")}
                 >
                   {checkQ.isFetching ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
-                    "Обновить"
+                    tr("Обновить")
                   )}
                 </Button>
               )}
             </div>
 
-            {/* Только проверка: вердикты и замечания, без единой перегенерации */}
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="h-7 w-full text-[11px]"
-              disabled={busy}
-              onClick={() => runMut.mutate({ check_only: true })}
-              title="Проверка без перегенерации: картинки не меняются, даже если включён режим «Авто-перегенерация»"
-            >
-              Проверить без перегенерации
-            </Button>
-
             {checkQ.isError ? (
               <p className="text-[11px] text-destructive">
-                Не удалось прочитать проверку: {errorMessageFromUnknown(checkQ.error)}
+                {tr("Не удалось прочитать проверку: {error}", { error: errorMessageFromUnknown(checkQ.error) })}
               </p>
             ) : null}
 
@@ -476,7 +443,7 @@ export function MontageImageCheckMenu({
             {running ? (
               <div className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-2 py-1.5">
                 <p className="text-[11px] text-amber-200">
-                  {phaseLabel(job?.phase)}
+                  {tr(phaseLabel(job?.phase))}
                   {total > 0 ? ` · ${done}/${total}` : ""}
                 </p>
                 {job?.phase_detail ? (
@@ -502,49 +469,24 @@ export function MontageImageCheckMenu({
             ) : null}
 
             {job?.status === "cancelled" ? (
-              <p className="text-[11px] text-muted-foreground">Прошлый прогон остановлен</p>
+              <p className="text-[11px] text-muted-foreground">{tr("Прошлый прогон остановлен")}</p>
             ) : null}
 
-            {/* Итог последнего прогона: что было именно в нём */}
-            {lastRun && typeof lastRun.total === "number" && lastRun.total > 0 ? (
-              <div className="rounded-lg border border-border px-2 py-1.5 text-[11px]">
-                <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                  последний прогон
-                  {lastRun.check_only
-                    ? " · только проверка"
-                    : lastRun.mode === "auto"
-                      ? " · авто-перегенерация"
-                      : " · уведомления"}
-                </p>
-                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                  <span className="font-medium text-emerald-400">ок {lastRun.pass ?? 0}</span>
-                  <span className="text-white/30">·</span>
-                  <span className="font-medium text-red-400">проблемы {lastRun.fail ?? 0}</span>
-                  <span className="text-white/30">·</span>
-                  <span className="text-amber-300">ждут команды {lastRun.wait ?? 0}</span>
-                  <span className="text-white/30">·</span>
-                  <span className="text-sky-300">переделано {lastRun.regenerated ?? 0}</span>
-                  <span className="text-white/30">·</span>
-                  <span className="text-muted-foreground">пропущено {lastRun.skip ?? 0}</span>
-                  <span className="ml-auto text-[10px] text-muted-foreground">
-                    всего {lastRun.total}
-                  </span>
-                </div>
+            {/* Итог */}
+            {summary.total > 0 || job?.status === "done" || job?.status === "error" ? (
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg border border-border px-2 py-1.5 text-[11px]">
+                <span className="font-medium text-emerald-400">{tr("ок {n}", { n: summary.pass })}</span>
+                <span className="text-white/30">·</span>
+                <span className="font-medium text-red-400">{tr("проблемы {n}", { n: summary.fail })}</span>
+                <span className="text-white/30">·</span>
+                <span className="text-muted-foreground">{tr("пропущено {n}", { n: summary.skip })}</span>
+                <span className="ml-auto text-[10px] text-muted-foreground">
+                  {tr("всего {n}", { n: summary.total })}
+                </span>
               </div>
-            ) : null}
-
-            {/* Накопленное по проекту, а не по одному прогону */}
-            {summary.total > 0 ? (
-              <p className="text-[10px] text-muted-foreground">
-                в базе: ок {summary.pass} · проблемы {summary.fail} · пропущено {summary.skip}
-                {typeof summary.wait === "number" ? ` · ждут команды ${summary.wait}` : ""}
-                {typeof summary.regenerated === "number"
-                  ? ` · переделано ${summary.regenerated}`
-                  : ""}
-              </p>
-            ) : lastRun && typeof lastRun.total === "number" ? null : (
+            ) : (
               <p className="text-[11px] text-muted-foreground">
-                Проверок ещё не было — нажми «Проверить картинки».
+                {tr("Проверок ещё не было — нажми «Проверить картинки».")}
               </p>
             )}
 
@@ -553,7 +495,7 @@ export function MontageImageCheckMenu({
               <section>
                 <h4 className="mb-1 flex items-center gap-1 text-[11px] font-semibold">
                   <AlertTriangle className="h-3.5 w-3.5 text-red-400" />
-                  Проблемы по кадрам
+                  {tr("Проблемы по кадрам")}
                 </h4>
                 <ul className="flex flex-col gap-1">
                   {failFrames.map((f) => (
@@ -562,28 +504,15 @@ export function MontageImageCheckMenu({
                       className="rounded-lg border border-red-400/30 bg-red-500/10 px-2 py-1 text-[11px]"
                     >
                       <span className="font-semibold text-red-300">
-                        Кадр #{f.frame_number}
+                        {tr("Кадр #{n}", { n: f.frame_number })}
                       </span>
                       <span className="text-red-200/80">
                         {f.problems.length > 0
-                          ? ` — ${f.problems.join("; ")}`
-                          : " — проблемы без описания"}
+                          ? " — " + f.problems.join("; ")
+                          : " — " + tr("проблемы без описания")}
                       </span>
                       {f.prompt_match === false ? (
-                        <span className="text-red-200/60"> · не совпал с промтом</span>
-                      ) : null}
-                      {f.action === "wait" ? (
-                        <span className="text-amber-300"> · ждёт команды</span>
-                      ) : f.action === "regenerated" ? (
-                        <span className="text-sky-300"> · переделан</span>
-                      ) : null}
-                      {f.regen_prompt ? (
-                        <span
-                          className="mt-0.5 block truncate text-[10px] text-amber-200/70"
-                          title={f.regen_prompt}
-                        >
-                          промт на перегенерацию: {f.regen_prompt}
-                        </span>
+                        <span className="text-red-200/60">{" · "}{tr("не совпал с промтом")}</span>
                       ) : null}
                     </li>
                   ))}
@@ -595,18 +524,10 @@ export function MontageImageCheckMenu({
               <p
                 className="text-[10px] text-muted-foreground"
                 title={skipFrames
-                  .map((f) => `#${f.frame_number}: ${f.problems.join("; ") || "пропущен"}`)
+                  .map((f) => `#${f.frame_number}: ${f.problems.join("; ") || tr("пропущен")}`)
                   .join("\n")}
               >
-                Пропущены кадры:{" "}
-                {skipFrames
-                  .map(
-                    (f) =>
-                      `#${f.frame_number}${
-                        f.problems.length > 0 ? ` (${f.problems.slice(0, 2).join("; ")})` : ""
-                      }`,
-                  )
-                  .join(", ")}
+                {tr("Пропущены кадры: {frames}", { frames: skipFrames.map((f) => `#${f.frame_number}`).join(", ") })}
               </p>
             ) : null}
                 </>
@@ -616,14 +537,14 @@ export function MontageImageCheckMenu({
                 <>
                   <div className="flex items-center justify-between rounded-lg border border-border px-2 py-1.5 text-xs">
                     <span>
-                      Механика: <span className="font-medium">картинки</span>
+                      {tr("Механика:")} <span className="font-medium">{tr("картинки")}</span>
                     </span>
-                    <span className="text-[10px] text-muted-foreground">видео — скоро</span>
+                    <span className="text-[10px] text-muted-foreground">{tr("видео — скоро")}</span>
                   </div>
             {/* Режим: уведомлять / авто-перегенерация */}
             <div className="flex flex-col gap-1">
               <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                режим
+                {tr("режим")}
               </span>
               <div className="grid grid-cols-2 gap-1">
                 {MODE_CHOICES.map((m) => (
@@ -639,18 +560,18 @@ export function MontageImageCheckMenu({
                         : "border-border hover:bg-muted/40",
                     )}
                   >
-                    {m.label}
+                    {tr(m.label)}
                   </button>
                 ))}
               </div>
               <p className="text-[10px] text-muted-foreground">
-                {MODE_CHOICES.find((m) => m.id === mode)?.hint}
+                {tr(MODE_CHOICES.find((m) => m.id === mode)?.hint ?? "")}
               </p>
             </div>
             {/* Агент проверки */}
             <div className="flex flex-col gap-1">
               <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                агент проверки
+                {tr("агент проверки")}
               </span>
               <div className="flex flex-col gap-1.5">
                 {agents.map((a) => (
@@ -674,7 +595,7 @@ export function MontageImageCheckMenu({
                 ))}
                 {agents.length === 0 ? (
                   <p className="text-[10px] text-muted-foreground">
-                    Агенты проверки не найдены
+                    {tr("Агенты проверки не найдены")}
                   </p>
                 ) : null}
               </div>
@@ -682,13 +603,13 @@ export function MontageImageCheckMenu({
             {/* Задача проверки */}
             <div className="flex flex-col gap-1">
               <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                задача проверки
+                {tr("задача проверки")}
               </span>
               <Textarea
                 value={taskDraft}
                 rows={3}
                 disabled={busy}
-                placeholder="Например: следи за числом персонажей и руками; не пропускай текст в кадре"
+                placeholder={tr("Например: следи за числом персонажей и руками; не пропускай текст в кадре")}
                 className="min-h-[64px] resize-y text-xs"
                 onChange={(e) => {
                   setTaskDirty(true);
@@ -703,7 +624,7 @@ export function MontageImageCheckMenu({
               />
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[10px] text-muted-foreground">
-                  Сохраняется по blur или кнопкой
+                   {tr("Сохраняется по blur или кнопкой")}
                 </span>
                 <Button
                   type="button"
@@ -717,7 +638,7 @@ export function MontageImageCheckMenu({
                     setTaskDirty(false);
                   }}
                 >
-                  Сохранить
+                  {tr("Сохранить")}
                 </Button>
               </div>
             </div>
@@ -725,7 +646,7 @@ export function MontageImageCheckMenu({
             <div className="grid grid-cols-2 gap-2">
               <label className="flex flex-col gap-1">
                 <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                  перепроверок
+                  {tr("перепроверок")}
                 </span>
                 <select
                   value={settings?.max_rechecks ?? 1}
@@ -734,7 +655,7 @@ export function MontageImageCheckMenu({
                     saveMut.mutate({ max_rechecks: Number(e.target.value) })
                   }
                   className="h-8 rounded-lg border border-white/10 bg-black/40 px-2 text-xs disabled:opacity-50"
-                  title="Сколько раз перепроверять кадр после перегенерации"
+                  title={tr("Сколько раз перепроверять кадр после перегенерации")}
                 >
                   {LIMIT_CHOICES.map((n) => (
                     <option key={n} value={n}>
@@ -745,7 +666,7 @@ export function MontageImageCheckMenu({
               </label>
               <label className="flex flex-col gap-1">
                 <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                  перегенераций
+                  {tr("перегенераций")}
                 </span>
                 <select
                   value={settings?.max_regens ?? 1}
@@ -754,7 +675,7 @@ export function MontageImageCheckMenu({
                     saveMut.mutate({ max_regens: Number(e.target.value) })
                   }
                   className="h-8 rounded-lg border border-white/10 bg-black/40 px-2 text-xs disabled:opacity-50"
-                  title="Сколько раз перегенерировать кадр за один прогон"
+                  title={tr("Сколько раз перегенерировать кадр за один прогон")}
                 >
                   {LIMIT_CHOICES.map((n) => (
                     <option key={n} value={n}>
@@ -771,10 +692,10 @@ export function MontageImageCheckMenu({
                 <>
             {/* История версий картинки кадра */}
             <section className="border-t border-border pt-2">
-              <h4 className="mb-1 text-[11px] font-semibold">История версий картинки</h4>
+              <h4 className="mb-1 text-[11px] font-semibold">{tr("История версий картинки")}</h4>
               {historyByFrame.length === 0 ? (
                 <p className="text-[10px] text-muted-foreground">
-                  Версий пока нет: они появятся после проверки и перегенераций.
+                  {tr("Версий пока нет: они появятся после проверки и перегенераций.")}
                 </p>
               ) : (
                 <div className="flex flex-col gap-2">
@@ -784,7 +705,7 @@ export function MontageImageCheckMenu({
                       className="rounded-lg border border-border p-1.5"
                     >
                       <p className="mb-1 text-[11px] font-semibold">
-                        Кадр #{frameNumber}
+                        {tr("Кадр #{n}", { n: frameNumber })}
                       </p>
                       <div className="flex flex-wrap gap-1.5">
                         {items.map((item) => {
@@ -800,7 +721,7 @@ export function MontageImageCheckMenu({
                               {item.url ? (
                                 <img
                                   src={item.url}
-                                  alt={`Кадр ${frameNumber}: ${item.file}`}
+                                  alt={tr("Кадр {n}: {file}", { n: frameNumber, file: item.file })}
                                   width={72}
                                   height={72}
                                   loading="lazy"
@@ -813,7 +734,7 @@ export function MontageImageCheckMenu({
                                 />
                               ) : (
                                 <div className="flex h-[72px] w-[72px] items-center justify-center rounded border border-white/15 text-[10px] text-muted-foreground">
-                                  нет файла
+                                  {tr("нет файла")}
                                 </div>
                               )}
                               <div className="mt-0.5 flex items-center gap-1">
@@ -823,26 +744,18 @@ export function MontageImageCheckMenu({
                                     verdictBadgeClass(item.verdict),
                                   )}
                                 >
-                                  {verdictShort(item.verdict)}
+                                  {tr(verdictShort(item.verdict))}
                                 </span>
                                 {item.active ? (
-                                  <span className="text-[9px] text-emerald-400">активна</span>
+                                  <span className="text-[9px] text-emerald-400">{tr("активна")}</span>
                                 ) : null}
                               </div>
                               <p
                                 className="mt-0.5 text-[9px] leading-tight text-muted-foreground"
-                                title={`${sourceLabel(item.source)} · ${item.file}`}
+                                title={`${tr(sourceLabel(item.source))} · ${item.file}`}
                               >
-                                {shortDate(item.created_at) || sourceLabel(item.source)}
+                                {shortDate(fmt, item.created_at) || tr(sourceLabel(item.source))}
                               </p>
-                              {item.regen_prompt ? (
-                                <p
-                                  className="mt-0.5 truncate text-[9px] leading-tight text-amber-200/70"
-                                  title={`Промт перегенерации:\n${item.regen_prompt}`}
-                                >
-                                  промт: {item.regen_prompt}
-                                </p>
-                              ) : null}
                               {item.active ? null : (
                                 <Button
                                   type="button"
@@ -857,7 +770,7 @@ export function MontageImageCheckMenu({
                                     })
                                   }
                                 >
-                                  {applying ? "Ставим…" : "Поставить"}
+                                  {applying ? tr("Ставим…") : tr("Поставить")}
                                 </Button>
                               )}
                             </div>

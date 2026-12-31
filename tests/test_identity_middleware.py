@@ -156,10 +156,22 @@ async def test_cost_of_goods_is_not_a_member_surface(env) -> None:
 
 
 async def test_api_schema_is_closed_without_a_token(env) -> None:
-    """Схема API — карта для того, кто ищет, за что подёргать."""
+    """Схема API — карта для того, кто ищет, за что подёргать.
+
+    S-09: участнику она не положена (owner-only, как и прочие инструменты
+    студии), админу — открыта. В owner-режиме остаётся открытой, как раньше
+    (это отдельный `owner_client`-тест ниже).
+    """
     assert (await env["client"].get("/api/openapi.json")).status_code == 401
-    with_token = await env["client"].get("/api/openapi.json", headers=env["member"].auth)
-    assert with_token.status_code == 200
+    assert (await env["client"].get("/api/docs")).status_code == 401
+    member_schema = await env["client"].get("/api/openapi.json", headers=env["member"].auth)
+    assert member_schema.status_code == 404
+    member_docs = await env["client"].get("/api/docs", headers=env["member"].auth)
+    assert member_docs.status_code == 404
+    admin_schema = await env["client"].get("/api/openapi.json", headers=env["admin"].auth)
+    assert admin_schema.status_code == 200
+    admin_docs = await env["client"].get("/api/docs", headers=env["admin"].auth)
+    assert admin_docs.status_code == 200
 
 
 # ── что открыто ──────────────────────────────────────────────────────────────
@@ -184,10 +196,11 @@ async def test_login_path_is_reachable_without_a_token(env) -> None:
 async def test_cors_preflight_is_not_refused(env) -> None:
     """`OPTIONS` не несёт токена — и не должен получать 401.
 
-    Слой личности стоит ВНУТРИ CORS. Наоборот было бы так: preflight получает
-    401 без единого CORS-заголовка, браузер объявляет запрос заблокированным,
-    и кросс-доменный фронт не работает целиком — при совершенно исправном
-    токене, который он не успел отправить.
+    Порядок снаружи внутрь: SecurityGuard -> CORS -> Identity. Слой личности
+    стоит ВНУТРИ CORS. Наоборот было бы так: preflight получает 401 без единого
+    CORS-заголовка, браузер объявляет запрос заблокированным, и кросс-доменный
+    фронт не работает целиком — при совершенно исправном токене, который он не
+    успел отправить. S-01: ACAO больше не `*`, а точный loopback-origin фронта.
     """
     res = await env["client"].options(
         "/api/projects",
@@ -198,7 +211,7 @@ async def test_cors_preflight_is_not_refused(env) -> None:
         },
     )
     assert res.status_code == 200
-    assert res.headers.get("access-control-allow-origin") == "*"
+    assert res.headers.get("access-control-allow-origin") == "http://localhost:3000"
 
 
 # ── как личность доезжает ────────────────────────────────────────────────────
@@ -349,9 +362,12 @@ async def test_owner_mode_keeps_everything_open(owner_client) -> None:
 async def test_owner_mode_keeps_its_tools(owner_client) -> None:
     """Список разрешённого действует только при учётных записях.
 
-    Иначе правка безопасности отняла бы у владельца его же панель.
+    Иначе правка безопасности отняла бы у владельца его же панель. S-09:
+    схема и docs в owner-режиме тоже остаются открытыми.
     """
     assert (await owner_client.get("/api/fleet/nodes")).status_code != 404
+    assert (await owner_client.get("/api/openapi.json")).status_code == 200
+    assert (await owner_client.get("/api/docs")).status_code == 200
 
 
 async def test_owner_mode_says_there_is_no_login(owner_client) -> None:

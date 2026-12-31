@@ -1,4 +1,4 @@
-﻿# Единый лаунчер Video Pipeline Studio (меню на русском)
+# Единый лаунчер Video Pipeline Studio (меню на русском)
 # Вызывается из STUDIO.cmd в корне репозитория.
 
 param(
@@ -380,7 +380,7 @@ function Start-StudioBackendWindow {
     }
     Write-StudioMsg "==> Запуск бэкенда (отдельное окно)..." "Cyan"
     Start-Process powershell.exe -ArgumentList @(
-        "-NoExit", "-ExecutionPolicy", "Bypass", "-File", $rb
+        "-NoExit", "-ExecutionPolicy", "Bypass", "-File", "`"$rb`""
     ) -WorkingDirectory $Root
     $deadline = (Get-Date).AddSeconds(120)
     $started = Get-Date

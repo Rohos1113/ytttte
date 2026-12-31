@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { api, formatApiError } from "@/lib/api";
 import type { ProjectDetail } from "@/lib/types";
 import { Button } from "@/components/ui/button";
+import { useT } from "@/i18n/provider";
 
 function errorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -14,6 +15,7 @@ function errorMessage(err: unknown): string {
 }
 
 export function MassFactoryPanel({ project }: { project: ProjectDetail }) {
+  const t = useT("studio-extra");
   const fileRef = useRef<HTMLInputElement>(null);
   const qc = useQueryClient();
   const [fileName, setFileName] = useState<string | null>(null);
@@ -35,11 +37,11 @@ export function MassFactoryPanel({ project }: { project: ProjectDetail }) {
       qc.invalidateQueries({ queryKey: ["project", project.id] });
       qc.invalidateQueries({ queryKey: ["projects"] });
       const hint = r.queued_after_current
-        ? `Новый список (${r.count} тем) применится после текущего видео`
+        ? t("Новый список ({count} тем) применится после текущего видео", { count: r.count })
         : (r.revision ?? 0) > 1
-          ? `Список обновлён: ${r.count} тем`
-          : `Очередь: ${r.count} тем`;
-      toast.success(`Excel: ${r.count} тем. ${hint}`);
+          ? t("Список обновлён: {count} тем", { count: r.count })
+          : t("Очередь: {count} тем", { count: r.count });
+      toast.success(t("Excel: {count} тем. {hint}", { count: r.count, hint }));
     },
     onError: (e) => toast.error(errorMessage(e)),
   });
@@ -54,7 +56,11 @@ export function MassFactoryPanel({ project }: { project: ProjectDetail }) {
       qc.invalidateQueries({ queryKey: ["mass-factory", project.id] });
       qc.invalidateQueries({ queryKey: ["projects"] });
       toast.success(
-        `Запущено видео #${r.started_id}. В очереди: ${r.queue_size ?? r.count}, осталось: ${r.remaining ?? 0}`,
+        t("Запущено видео #{id}. В очереди: {queue}, осталось: {remaining}", {
+          id: r.started_id,
+          queue: r.queue_size ?? r.count,
+          remaining: r.remaining ?? 0,
+        }),
       );
     },
     onError: (e) => toast.error(errorMessage(e)),
@@ -67,11 +73,10 @@ export function MassFactoryPanel({ project }: { project: ProjectDetail }) {
     <div className="flex flex-col gap-2 rounded-lg border border-violet-500/25 bg-violet-500/5 p-2.5">
       <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-violet-300">
         <ListVideo className="h-3.5 w-3.5" />
-        Фабрика видео
+        {t("Фабрика видео")}
       </div>
       <p className="text-[10px] leading-snug text-muted-foreground">
-        1) Excel тем → 2) Запустить очередь. После git pull перезапустите backend
-        (stop-backend.cmd → STUDIO.cmd).
+        {t("1) Excel тем → 2) Запустить очередь. После git pull перезапустите backend (stop-backend.cmd → STUDIO.cmd).")}
       </p>
 
       <input
@@ -100,7 +105,7 @@ export function MassFactoryPanel({ project }: { project: ProjectDetail }) {
           ) : (
             <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-400" />
           )}
-          Excel тем
+          {t("Excel тем")}
         </Button>
         <Button
           type="button"
@@ -114,33 +119,45 @@ export function MassFactoryPanel({ project }: { project: ProjectDetail }) {
           ) : (
             <Play className="h-3.5 w-3.5" />
           )}
-          Запустить очередь
+          {t("Запустить очередь")}
         </Button>
       </div>
 
       {fileName || qs?.filename ? (
         <p className="text-[10px] text-muted-foreground">
-          Файл: {fileName || qs?.filename} · {topics.length} тем
-          {qs?.active ? " · очередь активна" : ""}
+          {t("Файл: {name} · {count} тем", {
+            name: fileName || qs?.filename || "",
+            count: topics.length,
+          })}
+          {qs?.active ? (
+            <>
+              {" "}
+              {t("· очередь активна")}
+            </>
+          ) : null}
         </p>
       ) : null}
 
       {topics.length > 0 && (
         <ul className="max-h-24 overflow-y-auto rounded border border-white/8 bg-black/20 px-2 py-1 text-[10px] text-muted-foreground">
-          {topics.slice(0, 12).map((t, i) => (
-            <li key={`${i}-${t}`} className="truncate">
-              {i + 1}. {t}
+          {topics.slice(0, 12).map((topic, i) => (
+            <li key={`${i}-${topic}`} className="truncate">
+              {i + 1}. {topic}
               {qs?.cursor != null && i < qs.cursor ? " ✓" : ""}
             </li>
           ))}
-          {topics.length > 12 && <li>…ещё {topics.length - 12}</li>}
+          {topics.length > 12 && <li>{t("…ещё {n}", { n: topics.length - 12 })}</li>}
         </ul>
       )}
 
       {(qs?.children?.length ?? 0) > 0 && (
         <p className="text-[10px] text-muted-foreground">
-          Дочерних проектов: {qs?.children?.length} · готово:{" "}
-          {qs?.children?.filter((c) => c.status === "assembled" || c.status === "published").length}
+          {t("Дочерних проектов: {total} · готово: {done}", {
+            total: qs?.children?.length ?? 0,
+            done:
+              qs?.children?.filter((c) => c.status === "assembled" || c.status === "published")
+                .length ?? 0,
+          })}
         </p>
       )}
     </div>

@@ -19,7 +19,7 @@ def card_data():
 
 def row_for(card, moment="конец"):
     phase = "end" if moment == "конец" else "start"
-    state = card["image_prompt_v2"][phase]
+    state = card["image_prompt"][phase]
     visual = "Показать лицо и плечи, сохраняя заданный ракурс и экранное место."
     return {"id": card["id"], "выбор": {"тип": "кадр", "момент": moment, "причина": "Один смысловой момент разговора.", "цитата": "Сын подошёл к отцу и слушает требование."},
             "визуальная_постановка": visual, "опоры_постановки": [state["shot_data"]["камера"]["фокус"]],
@@ -32,16 +32,16 @@ def test_legacy_selects_representative_end_as_one_frame_without_mutating_raw_or_
     row = row_for(card)
     actual = selection.apply_selection(card, row)
     assert card == before
-    assert actual["image_prompt_v2"]["end"] is None
-    for key, expected in before["image_prompt_v2"]["end"].items():
+    assert actual["image_prompt"]["end"] is None
+    for key, expected in before["image_prompt"]["end"].items():
         if key == "shot_data":
-            assert all(actual["image_prompt_v2"]["start"][key][name] == value for name, value in expected.items())
+            assert all(actual["image_prompt"]["start"][key][name] == value for name, value in expected.items())
         else:
-            assert actual["image_prompt_v2"]["start"][key] == expected
-    assert actual["image_prompt_v2"]["image_selection"]["source_phase"] == "end"
-    assert actual["image_prompt_v2"]["image_selection"]["kind"] == "frame"
+            assert actual["image_prompt"]["start"][key] == expected
+    assert actual["image_prompt"]["image_selection"]["source_phase"] == "end"
+    assert actual["image_prompt"]["image_selection"]["kind"] == "frame"
     assert "START" not in row["промт_картинки"] and "END" not in row["промт_картинки"]
-    assert node._prompt_basis(actual["image_prompt_v2"]["start"], "frame").startswith("КАДР:")
+    assert node._prompt_basis(actual["image_prompt"]["start"], "frame").startswith("КАДР:")
 
 
 @pytest.mark.parametrize("change", ["pair", "quote", "end_key", "anchor", "empty_visual", "wrong_role"])
@@ -71,7 +71,7 @@ def test_visual_reserve_is_advice_but_final_prompt_limit_is_strict_without_trunc
     visual = "V" * 151
     row["визуальная_постановка"] = visual
     row["промт_картинки"] = row["промт_картинки"].replace(previous, visual)
-    assert selection.apply_selection(card, row)["image_prompt_v2"]["image_selection"]["kind"] == "frame"
+    assert selection.apply_selection(card, row)["image_prompt"]["image_selection"]["kind"] == "frame"
     row["визуальная_постановка"] = "V" * 5000
     row["промт_картинки"] = row["промт_картинки"].replace(visual, row["визуальная_постановка"])
     with pytest.raises(ValueError, match="ничего не обрезано"):
@@ -81,10 +81,10 @@ def test_visual_reserve_is_advice_but_final_prompt_limit_is_strict_without_trunc
 def test_labelled_optics_anchor_is_valid_but_changed_role_is_rejected():
     card = card_data()
     row = row_for(card)
-    optics = card["image_prompt_v2"]["end"]["shot_data"]["оптика_шота"]
+    optics = card["image_prompt"]["end"]["shot_data"]["оптика_шота"]
     anchor = next(line for line in optics.splitlines() if line.startswith("План: "))
     row["опоры_постановки"] = [anchor]
-    assert selection.apply_selection(card, row)["image_prompt_v2"]["image_selection"]["kind"] == "frame"
+    assert selection.apply_selection(card, row)["image_prompt"]["image_selection"]["kind"] == "frame"
     row["опоры_постановки"] = [anchor.replace("План:", "Мебель:")]
     with pytest.raises(ValueError, match="Опоры постановки"):
         selection.apply_selection(card, row)
@@ -116,7 +116,7 @@ async def test_actual_node_publishes_one_representative_frame_with_authored_comp
     monkeypatch.setattr(apply, "load_backgrounds", AsyncMock(return_value={}))
     monkeypatch.setattr(node, "compile_cards", Mock(return_value=([card], [card])))
     monkeypatch.setattr(node, "location_reference", Mock(return_value={"code": "f16"}))
-    monkeypatch.setattr(node, "source_fingerprint", Mock(return_value=card["image_prompt_v2"]["source_fingerprint"]))
+    monkeypatch.setattr(node, "source_fingerprint", Mock(return_value=card["image_prompt"]["source_fingerprint"]))
     monkeypatch.setattr(nodes, "_read_master", Mock(side_effect=AssertionError("Legacy master forbidden")))
     ask = AsyncMock(return_value={"кадры": [row]})
     monkeypatch.setattr(nodes, "_ask_json", ask)
@@ -132,10 +132,10 @@ async def test_actual_node_publishes_one_representative_frame_with_authored_comp
     assert "НЕ для всего JSON" in request and ">20000" in request
     assert "Вложенные обязательные фрагменты в основе уже есть, не дублируй" in request
     published = write.await_args.args[3]["кадры"][0]
-    contract = published["image_prompt_v2"]
+    contract = published["image_prompt"]
     assert contract["image_selection"]["source_phase"] == "end" and contract["end"] is None
     assert published["промт_картинки"].startswith("КАДР:") and published["промт_картинки_конец"] == ""
     assert row["визуальная_постановка"] in published["промт_картинки"]
-    assert contract["start"]["visible_characters"] == before["image_prompt_v2"]["end"]["visible_characters"]
+    assert contract["start"]["visible_characters"] == before["image_prompt"]["end"]["visible_characters"]
     assert card == before
     session.commit.assert_awaited_once()

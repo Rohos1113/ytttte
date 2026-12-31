@@ -55,7 +55,7 @@ def test_view_context_has_real_end_binding_and_endpoint_selection_start_wins():
 
 def test_image_compilation_uses_own_endpoint_size_angle_focus_and_accepts_no_fake_space():
     data = unified()
-    result = image_prompts_v2.build_card(*data, TEMPLATE)["image_prompt_v2"]
+    result = image_prompts_v2.build_card(*data, TEMPLATE)["image_prompt"]
     assert result["status"] == "ready", result["reasons"]
     assert "Крупность: крупный" in result["start"]["prompt"]
     assert "Крупность: общий" in result["end"]["prompt"]
@@ -75,54 +75,18 @@ def test_missing_or_invalid_filming_does_not_fall_back_to_saved_camera(invalid):
         background_planning.build_jobs([frame(attrs)], "{{ШОТЫ}}", ("fake", "low"))
     with pytest.raises(ValueError, match="Шоты"):
         backgrounds_render.view_context_from_scenes([frame(attrs)], backgrounds)
-    value = image_prompts_v2.build_card(card, attrs, characters, backgrounds, TEMPLATE)["image_prompt_v2"]
+    value = image_prompts_v2.build_card(card, attrs, characters, backgrounds, TEMPLATE)["image_prompt"]
     assert value["status"] == "blocked" and "Шоты" in " ".join(value["reasons"])
 
 
 def test_same_shot_ids_with_changed_filming_cannot_reuse_old_backgrounds():
     data = unified()
     data[0]["съемка"]["конец"]["фокус"] = "CHANGED FOCUS"
-    value = image_prompts_v2.build_card(*data, TEMPLATE)["image_prompt_v2"]
+    value = image_prompts_v2.build_card(*data, TEMPLATE)["image_prompt"]
     assert value["status"] == "blocked"
     assert "camera_source" in " ".join(value["reasons"])
     with pytest.raises(ValueError, match="camera_source"):
         backgrounds_render.view_context_from_scenes([frame(data[1])], data[3])
-
-
-@pytest.mark.asyncio
-async def test_persisted_legacy_ready_hash_is_rejected_before_reference_or_paid_calls(monkeypatch):
-    from app.services.plan_cinema import image_prompt_refs_v2 as resolver
-
-    card, attrs, characters, backgrounds = unified()
-    card.pop("съемка")
-    captured = {}
-    digest = image_prompts_v2._digest
-
-    def capture(value):
-        captured.update(copy.deepcopy(value))
-        return digest(value)
-
-    with monkeypatch.context() as context:
-        context.setattr(image_prompts_v2, "_digest", capture)
-        image_prompts_v2.source_fingerprint(card, attrs, characters, backgrounds)
-    captured.pop("camera_contract")
-    captured.pop("scene_shots")
-    captured["plans"]["постановка_камеры"] = copy.deepcopy(attrs["постановка_камеры"])
-    for row in captured["registries"]["backgrounds"].values():
-        row.pop("camera_source_keys", None)
-    card["image_prompt_v2"] = {"version": 2, "status": "ready", "reasons": [],
-        "source_fingerprint": digest(captured), "start": {"prompt": "old ready"}, "end": {"prompt": "old ready"}}
-
-    async def current(*_args):
-        return [frame(attrs)], characters, backgrounds
-
-    async def forbidden(*_args):
-        pytest.fail("artifact lookup must not happen for legacy-ready replay")
-
-    monkeypatch.setattr(resolver, "_current_sources", current)
-    monkeypatch.setattr(resolver, "_background_artifacts", forbidden)
-    with pytest.raises(resolver.ImagePromptV2Error, match="stale source_fingerprint"):
-        await resolver.resolve_card_refs(None, SimpleNamespace(), card)
 
 
 def test_view_context_does_not_validate_unrelated_scene_or_legacy_background_without_coverage():

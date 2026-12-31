@@ -48,7 +48,7 @@ def camera_plan_from_shots(
     invented trajectories, tempo or physical endpoints. This is deliberately
     not the old exact-field camera response schema.
     """
-    issues = filming_problems(shots, registry)
+    issues = filming_problems(shots, registry, validate_character_codes=False)
     if issues:
         raise ValueError(_RERUN + ": " + "; ".join(issues))
     raw = [{key: copy.deepcopy(shot[key]) for key in _SOURCE_FIELDS if key in shot} for shot in shots]

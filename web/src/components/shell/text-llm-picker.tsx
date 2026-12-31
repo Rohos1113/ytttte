@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, ChevronDown, Loader2, Lock, Search, Sparkles } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useFormat, useT } from "@/i18n/provider";
 import { cn } from "@/lib/utils";
 
 type TextLlmModel = {
@@ -41,6 +42,8 @@ export function TextLlmPicker({
   side?: "top" | "bottom" | "left" | "right";
   align?: "start" | "center" | "end";
 }) {
+  const t = useT("shell");
+  const fmt = useFormat();
   const [status, setStatus] = useState<TextLlmStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
@@ -130,7 +133,7 @@ export function TextLlmPicker({
             className,
           )}
           title={status.active_label}
-          aria-label="Выбор текстовой модели"
+          aria-label={t("Выбор текстовой модели")}
         >
           <div className="flex items-center gap-1.5 min-w-0 truncate">
             {busy ? (
@@ -162,10 +165,10 @@ export function TextLlmPicker({
         <div className="flex items-center justify-between px-3 py-2 border-b border-white/[0.08] bg-white/[0.02]">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-white/90">
             <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
-            <span>Текстовая модель</span>
+            <span>{t("Текстовая модель")}</span>
           </div>
           <span className="text-[10px] font-mono text-white/40">
-            {status.models.length} моделей
+            {status.models.length} {t(fmt.plural(status.models.length, { one: "модель", few: "модели", many: "моделей", other: "моделей" }))}
           </span>
         </div>
 
@@ -177,7 +180,7 @@ export function TextLlmPicker({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Поиск (Claude, GPT, Gemini...)"
+              placeholder={t("Поиск (Claude, GPT, Gemini...)")}
               className="w-full h-7 pl-8 pr-2 text-xs bg-white/[0.04] border border-white/10 rounded-lg text-white placeholder:text-white/35 focus:outline-none focus:border-emerald-500/50 focus:ring-1 focus:ring-emerald-500/30 transition-all"
             />
           </div>
@@ -187,7 +190,7 @@ export function TextLlmPicker({
         <div className="max-h-[320px] overflow-y-auto p-1.5 space-y-2 divide-y divide-white/[0.04]">
           {groups.length === 0 ? (
             <div className="py-6 text-center text-xs text-white/40">
-              Модели не найдены
+              {t("Модели не найдены")}
             </div>
           ) : (
             groups.map((g) => (
@@ -233,7 +236,7 @@ export function TextLlmPicker({
                         ) : isDisabled ? (
                           <span className="text-[9px] text-amber-400/80 flex items-center gap-1 shrink-0">
                             <Lock className="h-2.5 w-2.5" />
-                            нет ключа
+                            {t("нет ключа")}
                           </span>
                         ) : null}
                       </button>

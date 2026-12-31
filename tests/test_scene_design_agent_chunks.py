@@ -100,14 +100,14 @@ def test_merge_action_renumbers() -> None:
 
 
 @pytest.mark.asyncio
-async def test_action_splits_twice_then_errors() -> None:
+async def test_action_splits_twice_then_errors(tmp_path) -> None:
     frames = [_fr(i, f"u{i}", f"кусок {i} старт. кусок {i} финиш.") for i in range(1, 5)]
     project = SimpleNamespace(
         id=60,
         meta={"scene_design_variant": "chrono_dyn"},
         script_text="",
         general_plan="",
-        data_dir=SimpleNamespace(),  # unused — load_prompt patched
+        data_dir=tmp_path,
     )
     boom = GptApiError(
         "GPT HTTP 524: cloudflare",
@@ -133,7 +133,7 @@ async def test_action_splits_twice_then_errors() -> None:
         patch("asyncio.sleep", new_callable=AsyncMock),
         patch.object(runner.settings, "scene_design_agent_chunk_frames", 0),
     ):
-        with pytest.raises(ach.CapacitySplitExhausted, match="после 2 дроблений"):
+        with pytest.raises(GptApiError, match="524"):
             await runner._run_one_agent_adaptive(
                 project,
                 "action",
@@ -147,7 +147,7 @@ async def test_action_splits_twice_then_errors() -> None:
 
 
 @pytest.mark.asyncio
-async def test_action_split_once_then_merge() -> None:
+async def test_action_split_once_then_merge(tmp_path) -> None:
     frames = [
         _fr(1, "a", "Альфа один. Бета два."),
         _fr(2, "b", "Гамма три. Дельта четыре."),
@@ -157,6 +157,7 @@ async def test_action_split_once_then_merge() -> None:
         meta={"scene_design_variant": "chrono_dyn"},
         script_text="",
         general_plan="",
+        data_dir=tmp_path,
     )
     boom = GptApiError(
         "GPT HTTP 524: x",
@@ -194,7 +195,7 @@ async def test_action_split_once_then_merge() -> None:
 
 
 @pytest.mark.asyncio
-async def test_500_same_chunk_retry_no_split() -> None:
+async def test_500_singleton_stops_without_retry() -> None:
     frames = [_fr(1, "a", "Альфа. Бета.")]
     project = SimpleNamespace(
         id=60,
@@ -223,17 +224,13 @@ async def test_500_same_chunk_retry_no_split() -> None:
         patch("asyncio.sleep", new_callable=AsyncMock),
         patch.object(runner.settings, "scene_design_agent_chunk_frames", 0),
     ):
-        data = await runner._run_one_agent_adaptive(
-            project,
-            "action",
-            frames=frames,
-            full_frames=frames,
-            slice_extras=[],
-            action_scenes=None,
-            timeout=10,
-        )
-    assert n["calls"] == 2
-    assert data["scenes"][0]["id_scene"] == "scene_01"
+        with pytest.raises(GptApiError, match="500"):
+            await runner._run_one_agent_adaptive(
+                project, "action", frames=frames, full_frames=frames,
+                slice_extras=[], action_scenes=None, timeout=10,
+            )
+    assert n["calls"] == 1
+
 
 
 @pytest.mark.asyncio
@@ -368,7 +365,7 @@ async def test_proactive_chunks_skip_full_payload(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_short_answer_triggers_split_like_capacity() -> None:
+async def test_short_answer_triggers_split_like_capacity(tmp_path) -> None:
     """Обрыв ответа (сцен меньше половины кадров) дробит кусок, а не мержится молча."""
     frames = [_fr(i, f"u{i}", f"кусок {i} старт. кусок {i} финиш.") for i in range(1, 5)]
     project = SimpleNamespace(
@@ -376,7 +373,7 @@ async def test_short_answer_triggers_split_like_capacity() -> None:
         meta={"scene_design_variant": "chrono_dyn"},
         script_text="",
         general_plan="",
-        data_dir=SimpleNamespace(),  # unused — load_prompt patched
+        data_dir=tmp_path,
     )
     n = {"calls": 0}
 
@@ -410,7 +407,7 @@ async def test_short_answer_triggers_split_like_capacity() -> None:
 
 
 @pytest.mark.asyncio
-async def test_proactive_chunk_retries_whole_chunk_on_524_without_split(tmp_path) -> None:
+async def test_proactive_chunk_halves_on_524(tmp_path) -> None:
     """Проактивный чанк (≤N кадров) при 524 повторяется целиком (без дробления до 1 кадра)."""
     frames = [_fr(i, f"u{i}", f"кусок {i} старт. кусок {i} финиш.") for i in range(1, 5)]
     project = SimpleNamespace(
@@ -432,7 +429,8 @@ async def test_proactive_chunk_retries_whole_chunk_on_524_without_split(tmp_path
     ):
         nonlocal p1_attempts
         seen_contexts.append(context)
-        assert "split_depth=2" not in context, "Proactive chunk must NOT split further"
+        if "split_depth=2" in context:
+            return {"scenes": [_scene(1)]}
         if "часть «p1»" in context:
             p1_attempts += 1
             if p1_attempts < 3:
@@ -458,7 +456,7 @@ async def test_proactive_chunk_retries_whole_chunk_on_524_without_split(tmp_path
             action_scenes=None,
             timeout=60,
         )
-    assert p1_attempts == 3
+    assert p1_attempts == 1
     assert [s["id_scene"] for s in data["scenes"]] == [
         "scene_01",
         "scene_02",

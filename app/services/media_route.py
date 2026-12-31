@@ -7,6 +7,7 @@
 - Veo 3.1 Lite → OUTSEE_API_KEY
 - Kling 2.6 → KIE_API_KEY
 - Flux 2 Pro / Seedream 5 Pro / Z-Image / Qwen Image 3 → KIE_API_KEY
+- Seedream 5.5 / Gemini Nano Banana 3 → 52pay (свои ключи PAY52_SEEDREAM_KEY / PAY52_BANANA_KEY)
 
 Одна поправка к первой строке (2026-11-16): если задан
 `PAY52_GPT_IMAGE_KEY`, GPT Image 2 идёт через 52pay
@@ -48,7 +49,6 @@ PAY52_IMAGE_IDS = frozenset(
         "gpt-image-2",
         "gpt-image-2-4k",
         "gpt-image-2-vip",
-        "gpt-image-2.6-sunburst",
         "gpt-image-1.5",
     }
 )
@@ -59,8 +59,11 @@ PAY52_SEEDREAM_IMAGE_IDS = frozenset(
         "seedream-5-pro",
         "seedream-5-lite",
         "seedream-4-0",
+        "seedream-5.5",
     }
 )
+# Gemini Nano Banana 3 через 52pay: отдельный ключ PAY52_BANANA_KEY.
+PAY52_BANANA_IMAGE_IDS = frozenset({"gemini-nano-banana-3"})
 OUTSEE_VIDEO_IDS = frozenset(
     {
         "veo-3-1-lite",
@@ -91,6 +94,8 @@ _ALIASES = {
     "veo-3-1-lite": "veo-3-1-lite",
     "veo-3-1-fast": "veo-3-1-lite",
     "kling-2-6": "kling-2-6",
+    "seedream-5-5": "seedream-5.5",
+    "nano-banana-3": "gemini-nano-banana-3",
 }
 
 
@@ -114,10 +119,13 @@ def image_provider_for(model_slug: str | None) -> str:
 
         if seedream_configured():
             return "pay52"
-    if cid == "gpt-image-2.6-sunburst":
-        return "pay52"  # Missing credentials must fail here, never select a different backend.
     if cid in PAY52_IMAGE_IDS and (getattr(settings, "pay52_gpt_image_key", "") or "").strip():
         return "pay52"
+    if cid in PAY52_BANANA_IMAGE_IDS:
+        from app.bots.pay52_images import nano_banana_configured
+
+        if nano_banana_configured():
+            return "pay52"
     if cid in KIE_IMAGE_IDS:
         return "kie"
     if cid in OUTSEE_IMAGE_IDS:

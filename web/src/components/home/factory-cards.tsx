@@ -1,6 +1,7 @@
 "use client";
 import type { ReactNode } from "react";
-import { PLANS, fmtRub, fmtNum, type Plan } from "@/lib/pricing";
+import { PLANS, type Plan } from "@/lib/pricing";
+import { useFormat, useT } from "@/i18n/provider";
 
 const T = "#5fd6bf";
 const MAX = PLANS.find((p) => p.id === "conveyor")!.limits;
@@ -66,53 +67,57 @@ const Gauge = ({ k, v, max, lvl }: { k: string; v: number; max: number; lvl: num
 );
 
 export function FactoryCard({ p }: { p: Plan }) {
-  const t = TIER[p.id]; const l = p.limits; const flag = p.id === "conveyor";
+  const t = useT("home");
+  const fmt = useFormat();
+  const tier = TIER[p.id]; const l = p.limits; const flag = p.id === "conveyor";
   return (
     <div className="group relative flex h-full flex-col overflow-hidden rounded-[1.6rem] p-6 transition duration-500 hover:-translate-y-1"
-      style={{ background: t.bg, boxShadow: `inset 0 0 0 1px ${t.ring}, ${t.glow}` }}>
+      style={{ background: tier.bg, boxShadow: `inset 0 0 0 1px ${tier.ring}, ${tier.glow}` }}>
       <div className="pointer-events-none absolute inset-0" style={{ backgroundImage: pattern(p.id), backgroundSize: p.id === "conveyor" ? "22px 22px" : p.id === "workshop" ? "14px 14px" : undefined }} />
-      {t.lvl >= 3 && <div className="pointer-events-none absolute inset-x-0 top-0 h-1" style={{ background: "repeating-linear-gradient(135deg, rgba(95,214,191,0.5) 0 6px, transparent 6px 12px)" }} />}
+      {tier.lvl >= 3 && <div className="pointer-events-none absolute inset-x-0 top-0 h-1" style={{ background: "repeating-linear-gradient(135deg, rgba(95,214,191,0.5) 0 6px, transparent 6px 12px)" }} />}
       {flag && <div className="via-flag pointer-events-none absolute -inset-px rounded-[1.6rem]" style={{ boxShadow: "inset 0 0 0 1px rgba(95,214,191,0.7), inset 0 0 40px -18px rgba(95,214,191,0.6)" }} />}
       <div className="relative flex items-start justify-between gap-3">
         <div>
-          <div className="text-[11px] uppercase tracking-[0.2em] text-[#5fd6bf]/70">{"▮".repeat(t.lvl)}<span className="text-white/15">{"▮".repeat(4 - t.lvl)}</span> · {t.tag}</div>
-          <div className="mt-1 text-2xl font-semibold text-white">{p.name}</div>
-          <div className="text-sm text-white/45">{p.note}</div>
+          <div className="text-[11px] uppercase tracking-[0.2em] text-[#5fd6bf]/70">{"▮".repeat(tier.lvl)}<span className="text-white/15">{"▮".repeat(4 - tier.lvl)}</span> · {t(tier.tag)}</div>
+          <div className="mt-1 text-2xl font-semibold text-white">{t(p.name)}</div>
+          <div className="text-sm text-white/45">{t(p.note)}</div>
         </div>
-        {flag && <span className="rounded-full px-2.5 py-0.5 text-xs text-[#062a24]" style={{ background: "linear-gradient(90deg,#5fd6bf,#2bb8a0)" }}>Флагман</span>}
+        {flag && <span className="rounded-full px-2.5 py-0.5 text-xs text-[#062a24]" style={{ background: "linear-gradient(90deg,#5fd6bf,#2bb8a0)" }}>{t("Флагман")}</span>}
       </div>
       <div className="relative mt-3 opacity-90 transition duration-500 group-hover:opacity-100"><Emblem id={p.id} size={110} /></div>
-      <div className="relative mt-2 text-3xl font-bold text-white">{fmtRub(p.price)}<span className="text-base font-normal text-white/40"> / месяц</span></div>
-      <div className="relative text-sm text-white/55">{fmtNum(l.credits)} кредитов · {l.storage}</div>
+      <div className="relative mt-2 text-3xl font-bold text-white">{fmt.rub(p.price)}<span className="text-base font-normal text-white/40">{" "}{t("/ месяц")}</span></div>
+      <div className="relative text-sm text-white/55">{t("{n} кредитов · {storage}", { n: fmt.number(l.credits), storage: t(l.storage) })}</div>
       <div className="relative mt-4 grid grid-cols-2 gap-x-4 gap-y-3 rounded-2xl bg-black/20 p-3 ring-1 ring-white/[0.05]">
-        <div className="col-span-2 text-[11px] uppercase tracking-[0.2em] text-[#5fd6bf]/70">Потоки и агенты</div>
-        <Gauge k="Потоки LLM" v={l.llm} max={MAX.llm} lvl={t.lvl} />
-        <Gauge k="Агентов" v={l.agents ?? 0} max={MAX.agents ?? 1} lvl={t.lvl} />
-        <Gauge k="Потоки картинок" v={l.img} max={MAX.img} lvl={t.lvl} />
-        <Gauge k="Потоки видео" v={l.vid} max={MAX.vid} lvl={t.lvl} />
+        <div className="col-span-2 text-[11px] uppercase tracking-[0.2em] text-[#5fd6bf]/70">{t("Потоки и агенты")}</div>
+        <Gauge k={t("Потоки LLM")} v={l.llm} max={MAX.llm} lvl={tier.lvl} />
+        <Gauge k={t("Агентов")} v={l.agents ?? 0} max={MAX.agents ?? 1} lvl={tier.lvl} />
+        <Gauge k={t("Потоки картинок")} v={l.img} max={MAX.img} lvl={tier.lvl} />
+        <Gauge k={t("Потоки видео")} v={l.vid} max={MAX.vid} lvl={tier.lvl} />
       </div>
       <ul className="relative mt-4 space-y-1.5 text-sm text-white/75">
-        {p.base && <li className="text-[#5fd6bf]/80">Всё из {p.base}, плюс:</li>}
-        {p.perks?.map((x) => <li key={x} className="flex items-center gap-2"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-lg bg-[#2bb8a0]/10 ring-1 ring-[#2bb8a0]/20">{PERK_ICON(x)}</span>{x}</li>)}
+        {p.base && <li className="text-[#5fd6bf]/80">{t("Всё из {base}, плюс:", { base: t(p.base) })}</li>}
+        {p.perks?.map((x) => <li key={x} className="flex items-center gap-2"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-lg bg-[#2bb8a0]/10 ring-1 ring-[#2bb8a0]/20">{PERK_ICON(x)}</span>{t(x)}</li>)}
       </ul>
-      <div className="relative mt-auto pt-6"><a href={`/register?plan=${p.id}`} className={`flex h-11 w-full items-center justify-center rounded-xl text-[15px] font-medium ring-1 transition duration-300 ${flag ? "bg-[#2bb8a0]/25 text-[#d5f8f0] ring-[#5fd6bf]/50 hover:bg-[#2bb8a0]/35" : "bg-white/[0.04] text-white/80 ring-[#2bb8a0]/25 hover:bg-[#2bb8a0]/15 hover:text-[#bff3e8]"}`}>Запустить {p.name.toLowerCase()}</a></div>
+      <div className="relative mt-auto pt-6"><a href={`/register?plan=${p.id}`} className={`flex h-11 w-full items-center justify-center rounded-xl text-[15px] font-medium ring-1 transition duration-300 ${flag ? "bg-[#2bb8a0]/25 text-[#d5f8f0] ring-[#5fd6bf]/50 hover:bg-[#2bb8a0]/35" : "bg-white/[0.04] text-white/80 ring-[#2bb8a0]/25 hover:bg-[#2bb8a0]/15 hover:text-[#bff3e8]"}`}>{t("Запустить {name}", { name: t(p.name).toLowerCase() })}</a></div>
     </div>
   );
 }
 
 export function FactoryMini({ p, current }: { p: Plan; current?: boolean }) {
-  const t = TIER[p.id]; const l = p.limits; const flag = p.id === "conveyor";
+  const t = useT("home");
+  const fmt = useFormat();
+  const tier = TIER[p.id]; const l = p.limits; const flag = p.id === "conveyor";
   return (
     <a href={`/register?plan=${p.id}`} className="relative block overflow-hidden rounded-[12px] p-2.5 transition duration-300 hover:-translate-y-0.5"
-      style={{ background: t.bg, boxShadow: `inset 0 0 0 1px ${current ? "rgba(45,212,191,0.6)" : t.ring}, ${t.glow}` }}>
+      style={{ background: tier.bg, boxShadow: `inset 0 0 0 1px ${current ? "rgba(45,212,191,0.6)" : tier.ring}, ${tier.glow}` }}>
       <div className="pointer-events-none absolute inset-0" style={{ backgroundImage: pattern(p.id), backgroundSize: p.id === "conveyor" ? "22px 22px" : p.id === "workshop" ? "14px 14px" : undefined }} />
-      {t.lvl >= 3 && <div className="pointer-events-none absolute inset-x-0 top-0 h-0.5" style={{ background: "repeating-linear-gradient(135deg, rgba(95,214,191,0.5) 0 5px, transparent 5px 10px)" }} />}
-      <div className="relative flex items-center gap-2"><Emblem id={p.id} size={40} /><div className="min-w-0 flex-1"><div className="flex items-center gap-1.5 text-[14px] text-white">{p.name}{flag && <span className="rounded-full bg-[#2bb8a0]/25 px-1.5 text-[10px] text-[#bff3e8]">флагман</span>}</div><div className="text-[12px] text-[#5fd6bf]">{fmtRub(p.price)}<span className="text-zinc-500"> /мес</span></div></div></div>
-      <div className="relative mt-1.5 text-[11px] text-zinc-400">{fmtNum(l.credits)} кр. · {l.storage}</div>
-      <div className="relative mt-1 text-[10px] uppercase tracking-wider text-zinc-500">Потоки</div><div className="relative mt-0.5 space-y-1">{([["LLM", l.llm, MAX.llm], ["Агенты", l.agents ?? 0, MAX.agents ?? 1], ["Карт.", l.img, MAX.img], ["Видео", l.vid, MAX.vid]] as const).map(([k, v, m]) => (
-        <div key={k} className="flex items-center gap-1.5 text-[11px]"><span className="w-11 text-zinc-500">{k}</span><div className="h-1 flex-1 rounded-full bg-white/[0.06]"><div className="h-full rounded-full" style={{ width: `${Math.max(6, (v / m) * 100)}%`, background: T }} /></div><span className="w-5 text-right text-zinc-300 tabular-nums">{v}</span></div>))}</div>
-      <div className="relative mt-1.5 text-[11px] leading-snug text-zinc-500">{p.base ? `Всё из ${p.base} + ` : ""}{p.perks?.map((x) => x[0].toLowerCase() + x.slice(1)).join(", ")}</div>
-      {current ? <div className="relative mt-1 text-sm text-[#5fd6bf]">Текущий</div> : null}
+      {tier.lvl >= 3 && <div className="pointer-events-none absolute inset-x-0 top-0 h-0.5" style={{ background: "repeating-linear-gradient(135deg, rgba(95,214,191,0.5) 0 5px, transparent 5px 10px)" }} />}
+      <div className="relative flex items-center gap-2"><Emblem id={p.id} size={40} /><div className="min-w-0 flex-1"><div className="flex items-center gap-1.5 text-[14px] text-white">{t(p.name)}{flag && <span className="rounded-full bg-[#2bb8a0]/25 px-1.5 text-[10px] text-[#bff3e8]">{t("флагман")}</span>}</div><div className="text-[12px] text-[#5fd6bf]">{fmt.rub(p.price)}<span className="text-zinc-500">{" "}{t("/мес")}</span></div></div></div>
+      <div className="relative mt-1.5 text-[11px] text-zinc-400">{t("{n} кр. · {storage}", { n: fmt.number(l.credits), storage: t(l.storage) })}</div>
+      <div className="relative mt-1 text-[10px] uppercase tracking-wider text-zinc-500">{t("Потоки")}</div><div className="relative mt-0.5 space-y-1">{([["LLM", l.llm, MAX.llm], ["Агенты", l.agents ?? 0, MAX.agents ?? 1], ["Карт.", l.img, MAX.img], ["Видео", l.vid, MAX.vid]] as const).map(([k, v, m]) => (
+        <div key={k} className="flex items-center gap-1.5 text-[11px]"><span className="w-11 text-zinc-500">{t(k)}</span><div className="h-1 flex-1 rounded-full bg-white/[0.06]"><div className="h-full rounded-full" style={{ width: `${Math.max(6, (v / m) * 100)}%`, background: T }} /></div><span className="w-5 text-right text-zinc-300 tabular-nums">{v}</span></div>))}</div>
+      <div className="relative mt-1.5 text-[11px] leading-snug text-zinc-500">{p.base ? `${t("Всё из {base} +", { base: t(p.base) })} ` : ""}{p.perks?.map((x) => { const s = t(x); return s[0].toLowerCase() + s.slice(1); }).join(", ")}</div>
+      {current ? <div className="relative mt-1 text-sm text-[#5fd6bf]">{t("Текущий")}</div> : null}
     </a>
   );
 }

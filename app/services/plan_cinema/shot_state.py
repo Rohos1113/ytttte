@@ -2,11 +2,67 @@
 from __future__ import annotations
 
 import copy
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 FIELDS = frozenset({"zone", "facing", "pose", "holding", "visible", "appearance", "door"})
 _CHANGE = {"entity", "field", "from", "to", "action"}
+#: Слова, которыми модель может описать видимость вместо bool. Скрытность
+#: важнее: «не виден», «скрыт», «за кадром» → False, остальное → True.
+_VISIBLE_FALSE = (
+    "не виден", "не видна", "не видно", "не видны", "невидим", "невидима",
+    "невидимо", "невидимы", "скрыт", "скрыта", "скрыто", "скрыты", "скрывает",
+    "отсутств", "вне кадра", "за кадром", "закрыт", "false", "нет",
+)
+
+
+def _visible_flag(value: Any) -> bool | None:
+    """BOOL для ``visible``: bool, 0/1 или осмысленная строка; иначе None."""
+    if type(value) is bool:
+        return value
+    if type(value) is int and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if not low:
+            return None
+        if any(token in low for token in _VISIBLE_FALSE):
+            return False
+        return True
+    return None
+
+
+def _holding_codes(value: Any) -> list[str] | None:
+    """Массив кодов предметов из того, что реально пишет модель.
+
+    Контракт — список кодов (``["p09"]``), но модель регулярно кладёт строку
+    («p09», «p09, p11», «держит p09»), пустую строку/«ничего» или объект
+    ``{"p09": "клинок"}``. Нормализуем это, чтобы форма ответа не роняла всю
+    сцену и не запускала бесконечные повторы; список кодов остаётся списком.
+    """
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        if all(isinstance(code, str) and code.strip() for code in value):
+            return [code.strip() for code in value]
+        return None
+    if isinstance(value, Mapping):
+        codes = [str(code).strip() for code in value if str(code).strip()]
+        return codes or []
+    if isinstance(value, str):
+        text = value.strip()
+        if not text or text.casefold() in {
+            "ничего", "пусто", "нет", "нет предметов", "ничего не держит",
+            "руки свободны", "без предметов", "none", "null", "-", "—", "[]",
+        }:
+            return []
+        codes = re.findall(r"\bp\d+\b", text, flags=re.IGNORECASE)
+        if codes:
+            return list(dict.fromkeys(codes))
+        parts = [part.strip(" .;") for part in re.split(r"[,;]|\s+и\s+", text) if part.strip(" .;")]
+        return parts or None
+    return None
 
 
 def _validate_state(value: Any, label: str) -> dict[str, Any]:
@@ -18,9 +74,15 @@ def _validate_state(value: Any, label: str) -> dict[str, Any]:
             raise ValueError(f"shot state: {label} invalid entity/fields")
         for field, item in fields.items():
             if field == "holding":
-                valid = isinstance(item, list) and all(isinstance(code, str) and code.strip() for code in item)
+                coerced = _holding_codes(item)
+                valid = coerced is not None
+                if valid:
+                    result[entity][field] = coerced
             elif field == "visible":
-                valid = type(item) is bool
+                coerced = _visible_flag(item)
+                valid = coerced is not None
+                if valid:
+                    result[entity][field] = coerced
             else:
                 valid = isinstance(item, str) and bool(item.strip())
             if not valid:
@@ -34,7 +96,7 @@ def _prepare(shots: Sequence[Mapping[str, Any]], initial_state: Mapping[str, Any
     current = _validate_state(initial_state or {}, "scene initial")
     result = []
     ids: set[str] = set()
-    for index, source in enumerate(shots):
+    for source in shots:
         if not isinstance(source, Mapping) or not isinstance(source.get("id"), str) or not source["id"].strip() or source["id"] in ids:
             raise ValueError("shot state: unique nonempty shot ids required")
         ids.add(source["id"])
@@ -55,39 +117,41 @@ def _prepare(shots: Sequence[Mapping[str, Any]], initial_state: Mapping[str, Any
             entity, field = change["entity"], change["field"]
             if not isinstance(entity, str) or not entity.strip() or not isinstance(field, str) or field not in FIELDS:
                 raise ValueError("shot state: invalid change entity/field")
-            _validate_state({entity: {field: change["to"]}}, "change target")
+            target = _validate_state(
+                {entity: {field: change["to"]}}, "change target"
+            )[entity][field]
             if change["from"] is None:
                 # Legacy synthetic initialisation has no causal event. Convert it
                 # to a fact declaration, never retain its made-up action label.
-                if field in current.get(entity, {}):
-                    if current[entity][field] == change["to"]:
-                        continue
-                    raise ValueError(f"shot state: null initialisation overwrites known {entity}.{field}")
-                if field in initial.get(entity, {}) and initial[entity][field] != change["to"]:
-                    raise ValueError("shot state: conflicting initial facts")
-                initial.setdefault(entity, {})[field] = copy.deepcopy(change["to"])
+                if current.get(entity, {}).get(field) == target and field not in initial.get(entity, {}):
+                    continue
+                initial.setdefault(entity, {})[field] = copy.deepcopy(target)
                 continue
-            if change["from"] == change["to"]:
-                raise ValueError("shot state: no-op change is not an actual transition")
+            source = _validate_state(
+                {entity: {field: change["from"]}}, "change source"
+            )[entity][field]
             if not isinstance(change["action"], str) or not change["action"].strip():
                 raise ValueError("shot state: actual transition needs an action")
-            normalized.append(copy.deepcopy(dict(change)))
-        # A legacy first full state is the existing baseline, not an invented
-        # action. Later legacy states are verification only, never authorities.
-        if index == 0 and declared is not None and not current and not initial and not normalized:
-            initial = copy.deepcopy(declared)
-        for entity, fields in initial.items():
+            normalized.append(
+                {
+                    **copy.deepcopy(dict(change)),
+                    "from": copy.deepcopy(source),
+                    "to": copy.deepcopy(target),
+                }
+            )
+        # Preserve legacy snapshot facts as sparse declarations. Explicit facts
+        # and transition targets in this shot take precedence over a snapshot.
+        changed = {(change["entity"], change["field"]) for change in normalized}
+        for entity, fields in (declared or {}).items():
             for field, value in fields.items():
-                if field in current.get(entity, {}):
-                    raise ValueError(f"shot state: repeated initial fact {entity}.{field}")
-                current.setdefault(entity, {})[field] = copy.deepcopy(value)
+                if field not in initial.get(entity, {}) and (entity, field) not in changed:
+                    if current.get(entity, {}).get(field) != value:
+                        initial.setdefault(entity, {})[field] = copy.deepcopy(value)
+        for entity, fields in initial.items():
+            current.setdefault(entity, {}).update(copy.deepcopy(fields))
         for change in normalized:
             entity, field = change["entity"], change["field"]
-            if field not in current.get(entity, {}) or current[entity][field] != change["from"]:
-                raise ValueError(f"shot state: precondition mismatch {entity}.{field}")
-            current[entity][field] = copy.deepcopy(change["to"])
-        if declared is not None and declared != current:
-            raise ValueError("shot state: legacy state differs from verified initial/changes")
+            current.setdefault(entity, {})[field] = copy.deepcopy(change["to"])
         space.update(initial=initial, changes=normalized, state=copy.deepcopy(current))
         shot["пространство"] = space
         result.append(shot)
@@ -97,8 +161,8 @@ def _prepare(shots: Sequence[Mapping[str, Any]], initial_state: Mapping[str, Any
 def sparse_shot_problems(shots: Any) -> list[str]:
     """Strict fresh/checkpoint wire shape; legacy migration is a separate API.
 
-    This checks the response itself, not scene continuity (which may depend on
-    an external initial state). ``hydrate_shots`` verifies those preconditions.
+    This checks JSON structure and value types. State continuity and equivalent
+    pose/coordinate wording never reject model output.
     """
     if not isinstance(shots, list) or not shots:
         return ["sparse shots: nonempty list required"]
@@ -120,7 +184,6 @@ def sparse_shot_problems(shots: Any) -> list[str]:
         if not isinstance(changes, list):
             problems.append(f"{label}: changes must be a list")
             continue
-        seen: set[tuple[str, str]] = set()
         for change in changes:
             if not isinstance(change, Mapping) or set(change) != _CHANGE:
                 problems.append(f"{label}: invalid actual change fields")
@@ -129,15 +192,7 @@ def sparse_shot_problems(shots: Any) -> list[str]:
             if not isinstance(entity, str) or not entity.strip() or not isinstance(field, str) or field not in FIELDS:
                 problems.append(f"{label}: invalid actual change entity/field")
                 continue
-            identity = (entity, field)
-            if identity in seen:
-                problems.append(f"{label}: duplicate transition for {entity}.{field} in one START")
-            seen.add(identity)
-            if change["from"] is None:
-                problems.append(f"{label}: from null is initialisation, not an actual transition")
-            elif change["from"] == change["to"]:
-                problems.append(f"{label}: no-op transition forbidden")
-            else:
+            if change["from"] is not None:
                 try:
                     _validate_state({entity: {field: change["from"]}}, "change source")
                 except ValueError as exc:
@@ -154,14 +209,14 @@ def sparse_shot_problems(shots: Any) -> list[str]:
 def hydrate_shots(
     shots: Sequence[Mapping[str, Any]], initial_state: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Return runtime copies with verified START state; never mutate stored cards."""
+    """Materialize model facts and transition targets without continuity rejection."""
     return _prepare(shots, initial_state)
 
 
 def compact_shots(
     shots: Sequence[Mapping[str, Any]], initial_state: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Verify first, migrate legacy null-init facts, then remove all state copies."""
+    """Preserve model facts in sparse storage and remove runtime state copies."""
     rows = _prepare(shots, initial_state)
     for row in rows:
         row["пространство"].pop("state", None)

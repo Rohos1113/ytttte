@@ -2,7 +2,7 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import type { NodeResultSnapshot } from "@/lib/node-result-resolver";
-import { getNodeSpec } from "@/lib/node-catalog";
+import { getNodeSpec, LIGHT_IMAGE_NODE_TYPES } from "@/lib/node-catalog";
 import {
   Dialog,
   DialogContent,
@@ -11,7 +11,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 import { NodeResultViewBody } from "./node-result-views";
+import { NodeResultTable } from "./node-result-table";
 
 const WIDE_MODES = new Set([
   "director_plan",
@@ -43,8 +45,14 @@ export function NodeResultPanel({
   snapshot: NodeResultSnapshot;
 }) {
   const qc = useQueryClient();
+  const t = useT("canvas-results");
   const spec = getNodeSpec(nodeType);
-  const wide = WIDE_MODES.has(snapshot.viewMode);
+  // Saved shot prompts live in frames, independently of legacy GPT reply metadata.
+  const isShotPromptNode = /_pk_prompts(?:_v2)?$/.test(nodeKey ?? "");
+  const isLogicNode = nodeKey?.endsWith("_pk_logic") ?? false;
+  const isLightNode =
+    LIGHT_IMAGE_NODE_TYPES.has(nodeType) || /^n_excel_gpt_pk_light(?:_\d+)?$/.test(nodeKey ?? "");
+  const wide = isLogicNode || isShotPromptNode || isLightNode || WIDE_MODES.has(snapshot.viewMode);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -71,15 +79,24 @@ export function NodeResultPanel({
             snapshot.viewMode === "html_report" && "px-4 pt-4 pb-2",
           )}
         >
-          <DialogTitle>Результат — {spec.label}</DialogTitle>
-          {snapshot.summary && snapshot.summary !== "Ответ GPT готов" && snapshot.summary !== "Ответ GPT на диске" ? (
+          <DialogTitle>{t("Результат —")} {isShotPromptNode ? t("Промты картинок") : spec.label}</DialogTitle>
+          {!isShotPromptNode && snapshot.summary && snapshot.summary !== "Ответ GPT готов" && snapshot.summary !== "Ответ GPT на диске" ? (
             <DialogDescription>{snapshot.summary}</DialogDescription>
           ) : null}
         </DialogHeader>
 
-        {!snapshot.hasResult && snapshot.viewMode === "default" ? (
+        {isLogicNode ? (
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <NodeResultTable
+              projectId={projectId}
+              nodeKey={nodeKey}
+              nodeType={nodeType}
+              active={open}
+            />
+          </div>
+        ) : !isShotPromptNode && !isLightNode && !snapshot.hasResult && snapshot.viewMode === "default" && !["hero", "hitl_hero", "items", "locations", "backgrounds", "images", "hitl_images"].includes(nodeType) ? (
           <p className="py-4 text-sm text-muted-foreground">
-            Результат этого шага ещё не готов. Запустите ноду или дождитесь завершения генерации.
+            {t("Результат этого шага ещё не готов. Запустите ноду или дождитесь завершения генерации.")}
           </p>
         ) : (
           <div

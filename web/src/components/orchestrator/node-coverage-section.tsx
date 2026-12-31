@@ -5,9 +5,11 @@ import {
   COVERAGE_LEVEL_CLASS, coverageLevelLabel, coverageSummaryLine, forbiddenText, verifiesText,
   type NodeCoverage,
 } from "@/lib/node-coverage-view";
+import {useT} from "@/i18n/provider";
 import {cn} from "@/lib/utils";
 
 export function NodeCoverageSection({projectId}: {projectId: number | null}) {
+  const t = useT("orch-extra");
   const [open, setOpen] = useState(false);
   const [data, setData] = useState<NodeCoverage | null>(null);
   const [error, setError] = useState("");
@@ -32,28 +34,27 @@ export function NodeCoverageSection({projectId}: {projectId: number | null}) {
   return (
     <details data-testid="node-coverage-panel" className="space-y-2 rounded border border-white/10 p-2 text-xs"
       onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
-      <summary className="cursor-pointer font-semibold text-white/80">Покрытие нод</summary>
+      <summary className="cursor-pointer font-semibold text-white/80">{t("Покрытие нод")}</summary>
       <p className="mt-2 text-white/40">
-        Что оркестратор делает с каждым типом ноды: запускает и проверяет, только наблюдает или оставляет человеку.
-        Данные берутся из реестра возможностей, ничего не запускает и не изменяет.
+        {t("Что оркестратор делает с каждым типом ноды: запускает и проверяет, только наблюдает или оставляет человеку. Данные берутся из реестра возможностей, ничего не запускает и не изменяет.")}
       </p>
-      {loading && <p data-testid="node-coverage-loading" className="text-white/50">Загрузка…</p>}
-      {error && <p role="alert" className="text-amber-200">{error}</p>}
-      {data && !error && rows.length === 0 && <p className="text-white/50">В реестре нет ни одной ноды.</p>}
+      {loading && <p data-testid="node-coverage-loading" className="text-white/50">{t("Загрузка…")}</p>}
+      {error && <p role="alert" className="text-amber-200">{t(error)}</p>}
+      {data && !error && rows.length === 0 && <p className="text-white/50">{t("В реестре нет ни одной ноды.")}</p>}
       {data && rows.length > 0 && (
         <>
           <p data-testid="node-coverage-summary" className="text-white/80">{coverageSummaryLine(data.summary)}</p>
           {(data.uncovered?.length ?? 0) > 0 && (
-            <p role="alert" className="text-red-300">Нет описания возможностей: {data.uncovered!.join(", ")}.</p>
+            <p role="alert" className="text-red-300">{t("Нет описания возможностей: {nodes}.", {nodes: data.uncovered!.join(", ")})}</p>
           )}
           <div className="overflow-x-auto">
             <table className="w-full min-w-[640px] border-collapse text-left align-top">
               <thead className="text-white/50">
                 <tr>
-                  <th className="border-b border-white/10 py-1 pr-2 font-normal">Нода</th>
-                  <th className="border-b border-white/10 py-1 pr-2 font-normal">Уровень</th>
-                  <th className="border-b border-white/10 py-1 pr-2 font-normal">Что проверяется</th>
-                  <th className="border-b border-white/10 py-1 font-normal">Автовосстановление</th>
+                  <th className="border-b border-white/10 py-1 pr-2 font-normal">{t("Нода")}</th>
+                  <th className="border-b border-white/10 py-1 pr-2 font-normal">{t("Уровень")}</th>
+                  <th className="border-b border-white/10 py-1 pr-2 font-normal">{t("Что проверяется")}</th>
+                  <th className="border-b border-white/10 py-1 font-normal">{t("Автовосстановление")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -81,7 +82,7 @@ export function NodeCoverageSection({projectId}: {projectId: number | null}) {
             </table>
           </div>
           <p className="text-white/40">
-            Смысловое качество результата не проверяется: проверки касаются формата, наличия данных и целостности.
+            {t("Смысловое качество результата не проверяется: проверки касаются формата, наличия данных и целостности.")}
           </p>
         </>
       )}

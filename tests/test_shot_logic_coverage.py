@@ -3,6 +3,7 @@ import copy
 
 import pytest
 
+from app.services.plan_cinema import shot_inputs
 from app.services.plan_cinema.shot_logic_coverage import logic_coverage_problems
 
 
@@ -95,3 +96,37 @@ def test_inputs_are_not_mutated_on_success_or_failure():
         before = copy.deepcopy((rows, source))
         logic_coverage_problems(rows, source)
         assert (rows, source) == before
+
+def test_single_scene_units_logic_coverage():
+    """attrs[логика_сцены] ноды-приёма: единицы верхним уровнем, без списка сцен."""
+    logic = {
+        "номер": 3,
+        "единицы": [
+            {"порядок": 1, "тип": "реплика", "реплика": 1},
+            {"порядок": 2, "тип": "действие"},
+            {"порядок": 3, "тип": "реплика", "реплика": 2},
+        ],
+    }
+    shots = [
+        {"порядок": 1, "логика_ids": [1]},
+        {"порядок": 2, "логика_ids": [2, 3]},
+    ]
+    assert logic_coverage_problems(shots, logic) == []
+    bad = " ".join(logic_coverage_problems([{"порядок": 1, "логика_ids": [9]}], logic))
+    assert "неизвестный порядок Логики 9" in bad
+    dup = " ".join(
+        logic_coverage_problems(shots, {"единицы": [{"порядок": 1}, {"порядок": 1}]})
+    )
+    assert "повтор порядка" in dup
+
+
+def test_batch_logic_filters_single_scene_units():
+    logic = {
+        "номер": 3,
+        "единицы": [{"порядок": 1, "бит": 1}, {"порядок": 2, "бит": 1}, {"порядок": 3, "бит": 2}],
+        "биты": [{"бит": 1}, {"бит": 2}],
+    }
+    sub = shot_inputs.batch_logic(logic, [{"порядок": 1}, {"порядок": 2}])
+    assert [unit["порядок"] for unit in sub["единицы"]] == [1, 2]
+    assert [bit["бит"] for bit in sub["биты"]] == [1]
+    assert [unit["порядок"] for unit in logic["единицы"]] == [1, 2, 3]

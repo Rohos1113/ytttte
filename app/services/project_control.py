@@ -10,12 +10,6 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from app.models import Project, ProjectStatus
 from app.orchestrator.pipeline_steps import step_by_running_status
-from app.services.gen_queue_run import is_user_stopped
-from app.services.mass_factory import (
-    is_mass_factory_parent,
-    list_mass_children,
-    mass_parent_id,
-)
 from app.services.project_state import is_running_status
 from app.services.step_cancel import clear_stop, is_advance_active, is_generation_active, request_stop
 from app.services.xlsx_flow_locks import clear_xlsx_flow_locks
@@ -24,17 +18,19 @@ MASS_FAMILY_HALTED_KEY = "mass_family_halted"
 
 
 def _set_user_stop_gate(project: Project) -> None:
-    """Железный STOP: блок worker + auto_advance до ручного ▶."""
+    """Compatibility entry point: cancel scheduling without a persistent stop gate."""
+    from app.services.sidebar_layout import get_gen_queue, set_gen_queue
+
     meta = dict(project.meta or {})
-    meta["user_stop"] = True
-    if mass_parent_id(project) is not None:
-        meta["mass_lane_user_stop"] = True
-        logger.info(
-            "[#{}] STOP: mass_lane_user_stop до ручного запуска",
-            project.id,
-        )
+    meta.pop("user_stop", None)
+    meta.pop("mass_lane_user_stop", None)
     project.meta = meta
     flag_modified(project, "meta")
+    clear_auto_await_manual_start(project)
+    project.auto_mode = False
+    queue = get_gen_queue()
+    if project.id in queue:
+        set_gen_queue([pid for pid in queue if pid != project.id])
 
 
 # Когда человек последний раз снял стоп (▶ / постановка в очередь): повторная
@@ -98,85 +94,15 @@ def is_mass_family_halted(parent: Project) -> bool:
 
 
 async def _gate_idle_project(project: Project) -> None:
-    meta = dict(project.meta or {})
-    meta["user_stop"] = True
-    if mass_parent_id(project) is not None:
-        meta["mass_lane_user_stop"] = True
-    project.meta = meta
-    flag_modified(project, "meta")
+    _set_user_stop_gate(project)
 
 
 async def halt_all_related_generation(
     session: AsyncSession,
     project: Project,
 ) -> None:
-    """⏹ STOP = стоп всего: mass-family + вся gen_queue, без автостарта следующего."""
-    from app.services.sidebar_layout import get_gen_queue, set_gen_queue_halted
-
-    set_gen_queue_halted(True, reason=f"STOP #{project.id}")
-
-    parent_id = mass_parent_id(project)
-    parent: Project | None = None
-    if parent_id is not None:
-        parent = await session.get(Project, parent_id)
-    elif is_mass_factory_parent(project):
-        parent = project
-        parent_id = project.id
-
-    if parent is not None and parent_id is not None:
-        pmeta = dict(parent.meta or {})
-        pmeta[MASS_FAMILY_HALTED_KEY] = True
-        parent.meta = pmeta
-        flag_modified(parent, "meta")
-        logger.info(
-            "[#{}] STOP: mass_family_halted на родителе #{} — serial lanes не стартуют",
-            project.id,
-            parent_id,
-        )
-        for child in await list_mass_children(session, parent_id):
-            if child.id == project.id:
-                continue
-            # Уже крутящиеся соседи НЕ трогаем: ⏹ в одном дочернем
-            # раньше hard-cancel'ил video/anim_pr у остальных (#54→#55/#56).
-            if is_running_status(child.status):
-                logger.info(
-                    "[#{}] STOP: sibling #{} generating — оставляю (без cascade cancel)",
-                    project.id,
-                    child.id,
-                )
-                continue
-            await _gate_idle_project(child)
-            logger.info(
-                "[#{}] STOP cascade: sibling #{} user_stop (status={})",
-                project.id,
-                child.id,
-                child.status.value,
-            )
-
-    queue = get_gen_queue()
-    for pid in queue:
-        if pid == project.id:
-            continue
-        peer = await session.get(Project, pid)
-        if peer is None:
-            continue
-        # Бегущие слоты очереди не hard-cancel'им — ⏹ только текущий проект.
-        # Idle соседей гейтим, чтобы tick не стартанул следующий сам.
-        if is_running_status(peer.status):
-            logger.info(
-                "[#{}] STOP: gen_queue #{} generating — оставляю (без cascade cancel)",
-                project.id,
-                peer.id,
-            )
-            continue
-        if not is_user_stopped(peer):
-            await _gate_idle_project(peer)
-            logger.info(
-                "[#{}] STOP cascade: gen_queue #{} user_stop (status={})",
-                project.id,
-                peer.id,
-                peer.status.value,
-            )
+    """Compatibility entry point; STOP only affects the selected project."""
+    _set_user_stop_gate(project)
 
 
 # Включение auto_mode само по себе НЕ должно стартовать шаги с *_ready /
@@ -237,11 +163,7 @@ async def stop_project_running(
     *,
     cascade: bool = False,
 ) -> dict[str, str | bool | list[str] | None]:
-    """⏹ STOP: откат running-шага и/или блок автопродвижения (user_stop).
-
-    Без cascade=True дополнительно гасит всю mass-family и gen_queue —
-    следующий слот/lane сам не стартует.
-    """
+    """Cancel the current task and scheduling of this project, without stop gates."""
     request_stop(project.id)
     from app.services.montage_board_apply_job import cancel_all_montage_jobs
 
@@ -324,22 +246,12 @@ async def stop_project_running(
     else:
         ok = True
         stopped_kind = "gate"
-        msg = f"автопродвижение остановлено (статус: {project.status.value})"
+        msg = f"текущих задач нет (статус: {project.status.value})"
         await stop_active_running_node(session, project)
         # Иначе stop-файл блокирует Outsee при «Применить правки» (abort_if_cancelled).
         clear_stop(project.id)
 
     _set_user_stop_gate(project)
-    # После отката running→*_ready auto_mode иначе снова жмёт ту же ноду
-    # (stale HITL approved / visual auto-approve), даже если user_stop
-    # на мгновение не виден другой сессии. Снимается только ручным ▶.
-    if not is_running_status(project.status):
-        armed = arm_auto_await_manual_start(project)
-        if armed:
-            logger.info(
-                "[#{}] STOP: auto_await_manual_start — без автозапуска до ▶",
-                project.id,
-            )
     # Снять sleep soft-retry — иначе после ⏹ может «проснуться» и снова крутить
     from app.services.step_failure_policy import clear_failure_sleep
 
@@ -349,15 +261,7 @@ async def stop_project_running(
     project.updated_at = datetime.utcnow()
     await session.flush()
 
-    if not cascade:
-        await halt_all_related_generation(session, project)
-        await session.flush()
-
-    logger.info(
-        "[#{}] STOP: user_stop активен — воркер/auto_advance/gen_queue заблокированы до ▶"
-        + (" (cascade)" if cascade else " (+ halt all related)"),
-        project.id,
-    )
+    logger.info("[#{}] STOP: текущая задача отменена, постоянных запретов нет", project.id)
     still_active = is_generation_active(project.id)
     return {
         "ok": ok,
@@ -382,15 +286,7 @@ async def pause_project(session: AsyncSession, project: Project) -> None:
     await session.flush()
 
 
-async def resume_project(session: AsyncSession, project: Project, *, manual: bool = True) -> str:
-    """Снять паузу проекта.
-
-    ``manual`` (по умолчанию) — человек нажал «Продолжить»/снял паузу: вместе
-    с паузой снимаются сон после ошибок и исчерпанные ретраи, иначе воркер
-    пропускает тики «пауза после ошибок до …» и проект выглядит запущенным,
-    но ни один шаг не идёт (``app.services.manual_start``). Авто-ветки зовут
-    с ``manual=False`` и политику падений уважают.
-    """
+async def resume_project(session: AsyncSession, project: Project) -> str:
     if project.status is not ProjectStatus.paused:
         return project.status.value
     meta = dict(project.meta or {})
@@ -400,15 +296,6 @@ async def resume_project(session: AsyncSession, project: Project, *, manual: boo
         target = ProjectStatus(from_status) if from_status else None
     except ValueError:
         target = None
-    if manual:
-        # Ключ счётчика — шаг, на котором остановили ошибки (running-статус).
-        # Готовность (ready) ключа не имеет: счётчик обнулит следующий ▶.
-        from app.services.manual_start import release_failure_policy_hold
-
-        running_key = (
-            target.value if target is not None and step_by_running_status(target) is not None else None
-        )
-        release_failure_policy_hold(project, running_key=running_key, manual=True)
     if target is None or target is ProjectStatus.paused:
         # Старые сдачи шага после ошибок ставили paused без paused_from_status:
         # место берём из следа сбоя, а не откатываем проект в new.

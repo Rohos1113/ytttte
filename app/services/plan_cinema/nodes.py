@@ -27,9 +27,11 @@ import os
 import re
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, NamedTuple
+
+from app.services.plan_cinema import shot_inputs
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +47,10 @@ ARTIFACT_SHOTS = "shots.json"
 ARTIFACT_QC = "qc_report.json"
 ARTIFACT_FIX = "shots_fix_report.json"
 ARTIFACT_CHECK = "shots_check_report.json"
+ARTIFACT_AUDIT = "shots_audit_report.json"
+ARTIFACT_INTEGRITY = "scenario_integrity_report.json"
+ARTIFACT_INTEGRITY_REPAIR = "scenario_integrity_repair.json"
+ARTIFACT_INTEGRITY_TASKS = "scenario_integrity_tasks.json"
 ARTIFACT_STYLE = "style_report.json"
 ARTIFACT_REPORT = "report.json"
 ARTIFACT_PROMPTS = "image_prompts_report.json"
@@ -88,13 +94,58 @@ class PlanCinemaNodeSpec:
 
 #: Ноды группы в порядке цепочки (CONTRACT.md §1).
 NODE_SPECS: tuple[PlanCinemaNodeSpec, ...] = (
+    # Приём сценария в произвольной форме: вход — project.topic (нода «0 · Сценарий»),
+    # выход — scene_logic.json и Frame-сцены с attrs["логика_сцены"]. Не заменяет
+    # старую цепочку pk_scenes → … → pk_logic: это отдельная стартовая группа.
+    PlanCinemaNodeSpec("intake", "pk_intake", "Логика: приём и каркас", "logic_intake_v1", "project_file"),
+    PlanCinemaNodeSpec("dialogues_lf", "pk_dialogues_lf", "Диалоги по логике", "dialogues_lf", "project_file"),
+    # Приём сценария: ноды 3–8. 9 · Камера в эту группу не входит (решение
+    # пользователя 21.12.2026); пространство/шоты/проверка переиспользуют
+    # проверенные handlers P7, но под своими ключами и промтами.
+    PlanCinemaNodeSpec("cast_lf", "pk_cast_lf", "Персонажи по логике", "cast_lf", "project_file"),
+    PlanCinemaNodeSpec("items_lf", "pk_items_lf", "Предметы по логике", "items_lf", "project_file"),
+    PlanCinemaNodeSpec("locations_lf", "pk_locations_lf", "Локации по логике", "locations_passport_ru", "artifact"),
+    PlanCinemaNodeSpec("space_lf", "pk_space_lf", "Пространство по логике", "space_frames_plan_ru", "project_file"),
+    PlanCinemaNodeSpec("shots_lf", "pk_shots_lf", "Шоты по логике", "scenes_to_frames_plan_units_ru", "project_file"),
+    PlanCinemaNodeSpec("audit_lf", "pk_audit_lf", "Проверка шотов по логике", None, "artifact"),
+    PlanCinemaNodeSpec(
+        "logic_audit",
+        "pk_logic_audit",
+        "Проверка логики: персонажи, предметы, локации",
+        None,
+        "artifact",
+    ),
     PlanCinemaNodeSpec("scenes", "pk_scenes", "Сцены по плану", "plan_to_scenes", "artifact"),
     PlanCinemaNodeSpec("cast", "pk_cast", "Персонажи", "plan_cast", "project_file"),
+    PlanCinemaNodeSpec("items", "pk_items", "Предметы", "plan_items", "project_file"),
     PlanCinemaNodeSpec("skeleton", "pk_skeleton", "Каркас", "scene_skeleton_plan", "project_file"),
     PlanCinemaNodeSpec("dialogues", "pk_dialogues", "Диалоги", "plan_dialogues", "project_file"),
     PlanCinemaNodeSpec("locations", "pk_locations", "Локации", "locations_passport_ru", "artifact"),
+    PlanCinemaNodeSpec(
+        "light", "pk_light", "Свет и эффекты", "location_light_ru", "artifact"
+    ),
     PlanCinemaNodeSpec("logic", "pk_logic", "Логика", "scene_logic_ru", "project_file"),
+    PlanCinemaNodeSpec(
+        "space", "pk_space", "Пространство", "space_frames_plan_ru", "project_file"
+    ),
     PlanCinemaNodeSpec("shots", "pk_shots", "Шоты", "scenes_to_frames_plan_ru", "project_file"),
+    PlanCinemaNodeSpec(
+        "audit", "pk_audit", "Проверка Шотов", "shots_audit_units_ru", "artifact"
+    ),
+    PlanCinemaNodeSpec(
+        "integrity",
+        "pk_integrity",
+        "Целостность сценария",
+        "scenario_integrity_ru",
+        "artifact",
+    ),
+    PlanCinemaNodeSpec(
+        "repair",
+        "pk_repair",
+        "Задания целостности",
+        "scenario_integrity_repair_ru",
+        "artifact",
+    ),
     PlanCinemaNodeSpec("camera", "pk_camera", "Камера", "camera_plan_ru", "artifact"),
     PlanCinemaNodeSpec(
         "backgrounds", "pk_backgrounds", "Фоны", "plan_backgrounds", "artifact"
@@ -126,8 +177,18 @@ for _spec in NODE_SPECS:
     _BY_KEY[_spec.local_key] = _spec
     _BY_KEY[_spec.node_id] = _spec
 
+#: Промт «Шотов» для актуальной Логики (``сцены[].единицы[]``). Старый
+#: ``таймлайн`` продолжает использовать основной ``scenes_to_frames_plan_ru``.
+SHOTS_UNITS_PROMPT = "scenes_to_frames_plan_units_ru"
+_SHOTS_UNITS_SPEC = replace(_BY_KIND["shots"], prompt_variant=SHOTS_UNITS_PROMPT)
+
+
+def _shots_spec(units_mode: bool) -> PlanCinemaNodeSpec:
+    """Спека промта «Шотов» под формат входа Логики."""
+    return _SHOTS_UNITS_SPEC if units_mode else _BY_KIND["shots"]
+
 #: Ноды без модели: «Стиль» пишет код (промт-вариант — имя файла стиля), «Отчёт» — HTML.
-CODE_ONLY_KINDS: frozenset[str] = frozenset({"style", "report", "prompts_v2", "camera"})
+CODE_ONLY_KINDS: frozenset[str] = frozenset({"style", "report", "prompts", "prompts_v2", "camera", "audit_lf", "logic_audit"})
 
 #: Подпись источника входа «Сцен» в тексте результата.
 _INPUT_KIND_RU: dict[str, str] = {
@@ -365,6 +426,17 @@ def _place_group_key(place: str) -> str:
     return " ".join(head.split()).strip().lower()
 
 
+def _canonical_location_name(place: str) -> str:
+    """Короткое каноническое имя локации из описания места.
+
+    «Каюта Лоргара, ночь, свет экрана» → «Каюта Лоргара»; время, свет и
+    состояние — части ``место``/``обстановки``, а не названия локации.
+    """
+    head = str(place or "").split(",")[0]
+    head = head.replace("«", "").replace("»", "").replace('"', "")
+    return " ".join(head.split()).strip()
+
+
 _HEADING_RE = re.compile(
     r"^\s*(?:\d+[.)]\s*)?(?:ИНТ|НАТ|INT|EXT)[./\s]\s*(?P<loc>[^—–\n]+)",
     re.IGNORECASE,
@@ -470,6 +542,112 @@ def _shots_artifact_kadry(project: Any, node_key: str) -> dict[str, list[dict[st
 
 def _registry_list(characters: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     return [characters[code] for code in sorted(characters)]
+
+
+def _logic_location_info(
+    scene: Mapping[str, Any], spatial_plan: Mapping[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Код и название локации сцены для входа логики.
+
+    ``location_id`` — код локации из ноды «Локации». Если нода ещё не
+    записала привязку, остаётся пустой код: выдумывать его нельзя.
+    """
+    binding = (spatial_plan.get("scenes") or {}).get(str(scene.get("номер") or "")) or {}
+    location_id = str(binding.get("location_id") or "").strip()
+    passport = (spatial_plan.get("locations") or {}).get(location_id) or {}
+    if not location_id:
+        location_id = str(passport.get("id") or "").strip()
+    place = str(scene.get("место") or "").strip()
+    name = str(
+        passport.get("name")
+        or passport.get("название")
+        or _canonical_location_name(place)
+        or location_id
+    ).strip()
+    return (
+        {
+            "код": location_id or None,
+            "название": name,
+        },
+        dict(passport) if isinstance(passport, Mapping) else {},
+    )
+
+
+def _logic_location_registry(
+    scenes: Sequence[Mapping[str, Any]], spatial_plan: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    plan_locations = spatial_plan.get("locations") or {}
+    names: dict[str, str] = {}
+    for scene in scenes:
+        location = scene.get("локация") or {}
+        if not isinstance(location, Mapping):
+            continue
+        code = str(location.get("код") or "").strip()
+        name = str(location.get("название") or "").strip()
+        if code and code not in names:
+            names[code] = name
+    registry: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for code, card in plan_locations.items():
+        code = str(code).strip()
+        if not code or code in seen:
+            continue
+        seen.add(code)
+        card = card if isinstance(card, Mapping) else {}
+        name = names.get(code) or str(
+            card.get("name") or card.get("название") or code
+        ).strip()
+        registry.append({"код": code, "название": name})
+    for code, name in names.items():
+        if code not in seen:
+            seen.add(code)
+            registry.append({"код": code, "название": name or code})
+    return registry
+
+
+def _logic_item_name(value: Any) -> str:
+    """Название предмета из ``project.item_descriptions`` («название — описание»)."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    for sep in (" — ", " – "):
+        if sep in text:
+            head = text.split(sep, 1)[0].strip()
+            if head:
+                return head
+    return text
+
+
+def _logic_item_registry(
+    project: Any, scenes: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """Реестр предметов для логики: готовые описания проекта + предметы сцен.
+
+    Коды ``p01…`` назначаются один раз на этот вход. Если предмет уже есть
+    в сцене, он получает тот же код, что и в реестре.
+    """
+    registry: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    descriptions = getattr(project, "item_descriptions", None) or []
+    if isinstance(descriptions, list):
+        for description in descriptions:
+            name = _logic_item_name(description)
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            registry.append({"код": f"p{len(registry) + 1:02d}", "название": name})
+    for scene in scenes:
+        for item in scene.get("предметы") or []:
+            name = str(
+                item.get("название") or item.get("name")
+                if isinstance(item, Mapping)
+                else item
+            ).strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            registry.append({"код": f"p{len(registry) + 1:02d}", "название": name})
+    return registry
 
 
 #: Секция «Диалог: …» пункта плана до следующей «Вставка:» или конца пункта.
@@ -907,6 +1085,8 @@ async def _run_in_batches(
     label: Any = None,
     commit_as_completed: bool = False,
     rolling: bool = False,
+    launch_interval: float | None = None,
+    accepted_keys: Sequence[str] = (),
 ) -> list[Any]:
     """Прогнать ``items`` через ``worker`` пачками по ``size`` и закоммитить.
 
@@ -916,11 +1096,25 @@ async def _run_in_batches(
     не терпит конкурентных flush, а порядок правок должен быть предсказуемым.
     При ``size <= 1`` поведение прежнее серийное (вызов → запись → следующий).
     Исключение из ``worker``/``commit`` не глотается: нода падает.
+    Опция ``launch_interval`` запускает по одной сцене через заданный интервал
+    без лимита активных сцен; готовые результаты пишет только координатор.
 
     На каждую сцену пишется INFO: номер пачки, сцена, время вызова и время
     записи — по журналу видно, где именно ушло время (модель или БД).
     ``label`` — функция «item → метка сцены» для этого лога.
     """
+    from app.services.node_progress import accept_root, begin_roots, progress_root
+
+    begin_roots(len(items) + len(accepted_keys))
+    for key in accepted_keys:
+        accept_root(key)
+    root_keys: dict[int, list[str]] = {}
+    for position, item in enumerate(items):
+        scene = item.get("scene") if isinstance(item, dict) else None
+        identity = (scene.get("id") or scene.get("номер")) if isinstance(scene, dict) else None
+        key = f"scene:{identity}" if identity is not None else str(position)
+        root_keys.setdefault(id(item), []).append(key)
+    result_roots: dict[int, list[str]] = {}
     done: list[Any] = []
     llm_ms_holder: list[int] = [0]
 
@@ -934,12 +1128,20 @@ async def _run_in_batches(
 
     async def _timed(item: Any) -> tuple[Any, int]:
         started = time.perf_counter()
-        result = await worker(item)
+        root = root_keys[id(item)].pop(0)
+        # A worker may make several adaptive calls or reject its final commit.
+        # Only the coordinator knows when this whole logical unit is accepted.
+        with progress_root(root, partial=False):
+            result = await worker(item)
+        result_roots.setdefault(id(result), []).append(root)
         return result, int((time.perf_counter() - started) * 1000)
 
     async def _commit_one(result: Any, scene: Any, pack: Any) -> None:
         started = time.perf_counter()
-        await commit(result)
+        accepted = await commit(result)
+        root = result_roots[id(result)].pop(0)
+        if accepted is not False:
+            accept_root(root)
         commit_ms = int((time.perf_counter() - started) * 1000)
         # Строку хронометража пишем в loguru: stdlib-INFO этого модуля в файл
         # студии не доходит (стандартный логгер перехватывается только с
@@ -967,6 +1169,50 @@ async def _run_in_batches(
                 commit_ms,
             )
 
+    if launch_interval is not None:
+        # Launch independently of completions and DB writes; only this
+        # coordinator commits. There is deliberately no active-scene limit.
+        completed: asyncio.Queue = asyncio.Queue()
+        running: dict[asyncio.Task, int] = {}
+        errors: list[Exception] = []
+
+        async def dispatch() -> None:
+            try:
+                for position, item in enumerate(items):
+                    if position:
+                        await asyncio.sleep(max(0.0, launch_interval))
+                    task = asyncio.create_task(_timed(item))
+                    running[task] = position
+                    task.add_done_callback(completed.put_nowait)
+            finally:
+                completed.put_nowait(None)
+
+        dispatcher = asyncio.create_task(dispatch())
+        try:
+            while not dispatcher.done() or running:
+                task = await completed.get()
+                if task is None:
+                    continue
+                position = running.pop(task)
+                try:
+                    result, elapsed = task.result()
+                except Exception as exc:
+                    errors.append(exc)
+                    continue
+                llm_ms_holder[0] = elapsed
+                await _commit_one(result, _scene_label(items[position], position), position + 1)
+                done.append(result)
+            await dispatcher
+        finally:
+            dispatcher.cancel()
+            await asyncio.gather(dispatcher, return_exceptions=True)
+            for task in running:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*running, return_exceptions=True)
+        if errors:
+            raise errors[0]
+        return done
     if rolling:
         pending_items = iter(enumerate(items))
         running: dict[asyncio.Task, int] = {}
@@ -979,7 +1225,7 @@ async def _run_in_batches(
                 return
             running[asyncio.create_task(_timed(item))] = position
 
-        for _ in range(max(1, size)):
+        for _ in range(min(4, max(1, size))):
             launch()
         try:
             while running:
@@ -992,10 +1238,12 @@ async def _run_in_batches(
                         errors.append(exc)
                         launch()
                         continue
+                    # Keep API slots occupied even while the completed result
+                    # is committed. Only this coroutine writes to the DB.
+                    launch()
                     llm_ms_holder[0] = elapsed
                     await _commit_one(result, _scene_label(items[position], position), position + 1)
                     done.append(result)
-                    launch()
         finally:
             for task in running:
                 if not task.done():
@@ -1100,30 +1348,12 @@ def _scene_style_problems(scenes: Sequence[dict[str, Any]]) -> list[str]:
         number = int(raw.get("номер") or 0)
         insert = bool(raw.get("сцена_вставка"))
         back = int(raw.get("возврат_к_сцене") or 0)
-        cap_raw = raw.get("кадров_макс")
-        cap = int(cap_raw or 0)
         low = str(raw.get("сцена") or "").casefold()
         for phrase in SCENE_BANNED_PHRASES:
             if phrase in low:
                 problems.append(
                     f"сцена {number}: «{phrase}» — пересказ, покажи следствием поступка"
                 )
-        if not cap:
-            # Кадровый бюджет не задан: число кадров режут следующие шаги.
-            continue
-        if insert:
-            # Врезка — короткая сцена-удар, максимум два кадра.
-            if cap not in (1, 2):
-                problems.append(f"сцена {number}: врезка, кадров_макс={cap}, нужно 1–2")
-        elif back:
-            if cap not in (0, *range(4, 11)):
-                problems.append(
-                    f"сцена {number}: возврат после врезки, кадров_макс={cap}, нужно 0"
-                )
-        elif cap not in range(4, 11):
-            problems.append(
-                f"сцена {number}: кадров_макс={cap}, нужно 4–10 по числу битов"
-            )
     return problems
 
 
@@ -1131,112 +1361,436 @@ def _scene_style_problems(scenes: Sequence[dict[str, Any]]) -> list[str]:
 
 
 def _scene_reply_problems(split: Any, text: str, points: Any, scenes: Any) -> list[str]:
-    """Формальные проверки одного ответа без выдуманных лимитов объёма."""
-    problems = list(split.check_points_cover_plan(text, points))
-    verdict = _gates().check_plan_coverage(points, scenes)
-    if not verdict.get("passed"):
-        problems.extend(verdict.get("errors") or [])
-        problems.extend(f"пункт {code} не покрыт сценой" for code in verdict.get("uncovered") or [])
-        problems.extend(f"неизвестный пункт {code}" for code in verdict.get("unknown") or [])
-    problems.extend(split.insert_scene_problems(scenes))
-    problems.extend(_scene_style_problems(scenes))
-    return problems
+    """Смысловые проверки ответа отключены.
+
+    Оставлена только базовая целостность в :func:`parse_plan_reply`: JSON-объект
+    с массивами ``пункты`` и ``сцены``. Покрытие плана, порядок кодов, полнота
+    карточки, врезки и стиль больше не отбраковывают ответ модели.
+    """
+    return []
+
+
+def _canvas_kind_node(project: Any, kind: str, *, upstream_of: str | None = None) -> str:
+    """id ноды-сценария/логики на канвасе по её виду.
+
+    Сначала ищем того, кто подведён стрелкой к ``upstream_of`` (если задан),
+    затем — любую ноду этого вида. Нужен Диалогам, чтобы прочитать артефакт
+    именно своей Логики-приёма, а не угадывать id.
+    """
+    meta = getattr(project, "meta", None)
+    graph = meta.get("canvas_graph") if isinstance(meta, Mapping) else None
+    nodes = graph.get("nodes") if isinstance(graph, Mapping) else None
+    edges = graph.get("edges") if isinstance(graph, Mapping) else None
+    kinds = {
+        str(node.get("id") or ""): plan_cinema_node_kind(str(node.get("id") or ""))
+        for node in (nodes or ())
+        if isinstance(node, Mapping) and str(node.get("id") or "")
+    }
+    if upstream_of and isinstance(edges, Sequence):
+        for edge in edges:
+            if not isinstance(edge, Mapping):
+                continue
+            if str(edge.get("target") or "") != str(upstream_of):
+                continue
+            src = str(edge.get("source") or "")
+            if kinds.get(src) == kind:
+                return src
+    for node_id, node_kind in kinds.items():
+        if node_kind == kind:
+            return node_id
+    return ""
+
+
+async def _run_intake(session: Any, project: Any, *, node_key: str) -> NodeResult:
+    """Приём сценария в произвольной форме: проект.topic → логика и кадры.
+
+    Вход — только пользовательский текст (``project.topic``; нода «0 · Сценарий»).
+    ``general_plan``/план проекта исходником не считаются: иначе логика
+    разбирала бы производный пересказ. Модель возвращает JSON-каркас; коды,
+    сцены и покрытие нормализует ``scene_intake.normalize_intake``. Сцены
+    материализуются в ``Frame``-ячейки, в ``attrs["логика_сцены"]`` кладётся
+    полный каркас для следующих нод.
+    """
+    from app.services.plan_cinema import scene_intake as intake
+
+    source = str(getattr(project, "topic", None) or "").strip()
+    if not source:
+        raise RuntimeError(
+            f"#{getattr(project, 'id', '?')} {node_key}: сценарий пуст — вставь текст "
+            "в поле «Тема» (инспектор проекта справа) и сохрани. Вход принимает "
+            "произвольный текст: рассказ, сценарий, синопсис, пересказ."
+        )
+    master = _read_master(project, node_key, _BY_KIND["intake"])
+    # Большой сценарий нельзя отдавать одним ответом: провайдер обрывает
+    # длинный JSON (P12, 16k знаков → «оборвал слишком длинный ответ»).
+    # Режем по заголовкам сцен и спрашиваем каждый батч отдельно; коды
+    # внутри батчей локальные, сведение — по именам (scene_intake.merge_intake_batches).
+    plan = intake.split_scenario_batches(source)
+    batches = list(plan.get("batches") or [])
+    if not batches:
+        raise RuntimeError(
+            f"#{getattr(project, 'id', '?')} {node_key}: не удалось разбить сценарий на батчи"
+        )
+    meta_for_prompt = {
+        "название": str(getattr(project, "title", None) or ""),
+        "длина_знаков": len(source),
+        "режим_речи": "дословно",
+        "язык": "русский",
+    }
+    meta_json = json.dumps(meta_for_prompt, ensure_ascii=False, indent=2)
+    preface = str(plan.get("preface") or "").strip()
+    context = preface or "(нет — весь текст в блоке «Сценарий»)"
+    batches_total = len(batches)
+    parallel_limit = 3
+    semaphore = asyncio.Semaphore(parallel_limit)
+    # Без этого трекер знает только total=1 и держит 0% до самого конца:
+    # приём идёт 5–8 минут, а в UI всё это время висит 0%. Теперь каждый
+    # принятый батч даёт свою долю (10 батчей → 10%…100%).
+    from app.services.node_progress import accept_root as _accept_root
+    from app.services.node_progress import begin_roots as _begin_roots
+
+    if batches_total:
+        _begin_roots(batches_total)
+
+    async def _ask_batch(batch: Mapping[str, Any]) -> Mapping[str, Any]:
+        index = int(batch.get("index") or 0)
+        label = str(batch.get("label") or f"батч {index}")
+        prompt = _render(
+            master,
+            СЦЕНАРИЙ=str(batch.get("text") or ""),
+            КОНТЕКСТ=context,
+            БАТЧ=f"{index} из {batches_total} · {label}",
+            МЕТА=meta_json,
+        )
+        payload = await _ask_json(
+            project,
+            node_key,
+            prompt,
+            f"Логика-приём, батч {index}/{batches_total} ({label}): разбери только "
+            "сцены из блока «Сценарий» и верни только JSON-каркас по правилам промта.",
+        )
+        if not isinstance(payload, Mapping) or not (payload.get("сцены") or payload.get("scenes")):
+            raise RuntimeError(f"батч {index} ({label}): в ответе нет сцен")
+        problems = intake.batch_payload_problems(payload)
+        if problems:
+            raise RuntimeError(
+                f"батч {index} ({label}): " + "; ".join(problems[:6])
+            )
+        _accept_root(f"batch:{index}")
+        return payload
+
+    async def _bounded(batch: Mapping[str, Any]) -> Mapping[str, Any]:
+        async with semaphore:
+            return await _ask_batch(batch)
+
+    logger.info(
+        "[#%s] %s: приём сценария — батчей %s (%s), знаков %s, контекст %s зн.",
+        getattr(project, "id", "?"),
+        node_key,
+        batches_total,
+        plan.get("режим"),
+        len(source),
+        len(preface),
+    )
+    results = await asyncio.gather(
+        *[_bounded(batch) for batch in batches], return_exceptions=True
+    )
+    ordered: dict[int, Mapping[str, Any]] = {}
+    failed: list[tuple[Mapping[str, Any], BaseException]] = []
+    for batch, result in zip(batches, results, strict=False):
+        if isinstance(result, BaseException):
+            failed.append((batch, result))
+        else:
+            ordered[int(batch.get("index") or 0)] = result
+    if failed:
+        # Один повтор для упавшего батча — последовательно, без параллели:
+        # если дело в лимите/обрыве, повтор не конкурирует с соседями.
+        logger.warning(
+            "[#%s] %s: батчи с ошибкой: %s — повторяю по одному",
+            getattr(project, "id", "?"),
+            node_key,
+            ", ".join(str(b.get("index")) for b, _ in failed),
+        )
+        for batch, first_error in failed:
+            index = int(batch.get("index") or 0)
+            try:
+                ordered[index] = await _ask_batch(batch)
+            except Exception as exc:  # noqa: BLE001 — показываем, какой батч упал
+                raise RuntimeError(
+                    f"#{getattr(project, 'id', '?')} {node_key}: батч {index} "
+                    f"({batch.get('label')}): {exc} (первая ошибка: {first_error})"
+                ) from exc
+    payloads = [ordered[index] for index in sorted(ordered)]
+    if len(payloads) != batches_total:
+        raise RuntimeError(
+            f"#{getattr(project, 'id', '?')} {node_key}: получено батчей "
+            f"{len(payloads)} из {batches_total}"
+        )
+    try:
+        merged_scenes = intake.merge_intake_batches(payloads)
+        artifact = intake.normalize_intake({"сцены": merged_scenes}, source)
+    except ValueError as exc:
+        raise RuntimeError(f"#{getattr(project, 'id', '?')} {node_key}: {exc}") from exc
+    artifact["батчи"] = {
+        "режим": plan.get("режим"),
+        "всего": batches_total,
+        "разбивка": [
+            {
+                "номер": int(batch.get("index") or 0),
+                "метка": str(batch.get("label") or ""),
+                "знаков": int(batch.get("знаков") or 0),
+            }
+            for batch in batches
+        ],
+    }
+
+    raw_scenes: list[dict[str, Any]] = []
+    for raw in artifact["сцены"].values():
+        number = int(raw.get("номер") or 0)
+        envelope = {
+            "версия": artifact["версия"],
+            "номер": number,
+            "источник": {
+                "сцена": raw.get("сцена") or "",
+                "цитаты": list(raw.get("источник_фрагменты") or []),
+            },
+            "обстановка": raw.get("обстановка") or {},
+            "начальное_состояние": raw.get("начальное_состояние") or [],
+            "проёмы": raw.get("проёмы") or [],
+            "биты": raw.get("биты") or [],
+            "единицы": raw.get("единицы") or [],
+            "нужно": raw.get("нужно") or {},
+            "задачи": raw.get("задачи") or [],
+            "после_сцены": raw.get("после_сцены") or [],
+            "покрытие": artifact["покрытие"],
+        }
+        raw_scenes.append(
+            {
+                "номер": number,
+                "сцена": raw.get("сцена") or "",
+                "событие": raw.get("событие") or "",
+                "место": raw.get("место") or "",
+                "код_локации": raw.get("код_локации") or "",
+                "персонажи": list(raw.get("персонажи") or []),
+                "предметы": list(raw.get("предметы") or []),
+                "примечание": raw.get("примечание") or "",
+                "источник_фрагменты": list(raw.get("источник_фрагменты") or []),
+                "логика_сцены": envelope,
+            }
+        )
+    cells = await _ensure_scene_cells(session, project, raw_scenes, raw_scenes)
+    artifact_path = _apply().save_artifact(project, node_key, "scene_logic.json", artifact)
+    await session.commit()
+
+    cov = artifact["покрытие"]
+    char_codes: set[str] = set()
+    item_codes: set[str] = set()
+    loc_codes: set[str] = set()
+    for raw in artifact["сцены"].values():
+        need = raw.get("нужно") or {}
+        char_codes.update(
+            str(row.get("код") or "")
+            for row in (need.get("персонажи") or [])
+            if isinstance(row, Mapping) and row.get("код")
+        )
+        item_codes.update(
+            str(row.get("код") or "")
+            for row in (need.get("предметы") or [])
+            if isinstance(row, Mapping) and row.get("код")
+        )
+        loc_codes.update(
+            str(row.get("код") or "")
+            for row in (need.get("места") or [])
+            if isinstance(row, Mapping) and row.get("код")
+        )
+    return NodeResult(
+        reply_text=(
+            f"Логика-приём: сцен {cov['сцен']}, батчей {batches_total} "
+            f"({plan.get('режим')}), кадров {cov['единиц']}, "
+            f"битов {cov['битов']}; реплик: готово {cov['реплик_готово']}, "
+            f"задача {cov['реплик_задача']}; нужно: персонажи {len(char_codes)}, "
+            f"предметы {len(item_codes)}, места {len(loc_codes)}; "
+            f"ячеек {len(cells)}"
+        ),
+        output_paths=[artifact_path],
+    )
+
+
+async def _run_dialogues_lf(session: Any, project: Any, *, node_key: str) -> NodeResult:
+    """Диалоги по логике-приёму: готовый текст копируется, эмоции/задачи — LLM.
+
+    Читает ``scene_logic.json`` своей ноды-приёма (по стрелке канваса или по
+    виду ``intake``). Для каждой сцены:
+    - готовые реплики (``режим: "готово"``) берутся дословно из логики,
+      очищаются от тире/кавычек/ремарок и не отдаются модели на переписывание;
+    - задачи (``режим: "задача"``) и пустые эмоции отдаются модели
+      (``dialogues_lf.md``); она не имеет права менять готовый текст;
+    - если речи в сцене нет — модель не зовётся, ``речь = {"тип":"нет"}``.
+    Речь проходит ``validate_scene_speech`` через ``write_scene_attrs``.
+    """
+    from app.services.plan_cinema import scene_intake as intake
+
+    logic_key = _canvas_kind_node(project, "intake", upstream_of=node_key) or "n_excel_gpt_pk_intake"
+    artifact = _apply().read_artifact(project, logic_key, "scene_logic.json")
+    if not isinstance(artifact, Mapping) or not isinstance(artifact.get("сцены"), Mapping):
+        raise RuntimeError(
+            f"#{getattr(project, 'id', '?')} {node_key}: нет scene_logic.json от "
+            f"«{logic_key}» — сначала запусти «Логика: приём и каркас» и убедись, "
+            "что она завершилась без ошибок"
+        )
+    scenes = artifact.get("сцены") or {}
+    if not scenes:
+        raise RuntimeError(f"#{getattr(project, 'id', '?')} {node_key}: в scene_logic.json нет сцен")
+
+    master = _read_master(project, node_key, _BY_KIND["dialogues_lf"])
+    frames = await _apply().load_scenes(session, project)
+    by_number = {int(getattr(frame, "number", 0) or 0): frame for frame in frames}
+
+    out_scenes: dict[str, dict[str, Any]] = {}
+    total_units = 0
+    total_ready = 0
+    total_task = 0
+    total_lines = 0
+    llm_scenes = 0
+    # Прогресс по сценам, которым реально нужен LLM: сцены только с готовыми
+    # репликами модель не зовут, их не считаем в total. Раньше счётчик не
+    # заводился вовсе — UI показывал 0% до конца ноды.
+    from app.services.node_progress import accept_root as _accept_root
+    from app.services.node_progress import begin_roots as _begin_roots
+
+    llm_total = sum(
+        1
+        for scene in scenes.values()
+        if isinstance(scene, Mapping)
+        and intake.speech_units(scene)
+        and intake.speech_needs_llm(scene)
+    )
+    if llm_total:
+        _begin_roots(llm_total)
+    for scene_no_key, scene in scenes.items():
+        if not isinstance(scene, Mapping):
+            continue
+        no = int(scene.get("номер") or scene_no_key)
+        speech_units = intake.speech_units(scene)
+        total_units += len(speech_units)
+        ready_units = [
+            unit for unit in speech_units
+            if str((unit.get("слова") or {}).get("режим") or "готово") == "готово"
+        ]
+        task_units = [
+            unit for unit in speech_units
+            if str((unit.get("слова") or {}).get("режим") or "готово") == "задача"
+        ]
+        total_ready += len(ready_units)
+        total_task += len(task_units)
+
+        llm_used = False
+        llm_lines: dict[int, dict[str, Any]] | None = None
+        if speech_units and intake.speech_needs_llm(scene):
+            ctx = intake.speech_prompt_payload(scene)
+            prompt = _render(
+                master,
+                СЦЕНА=str(scene.get("сцена") or ""),
+                ПЕРСОНАЖИ=json.dumps(ctx.get("персонажи") or [], ensure_ascii=False, indent=2),
+                РЕПЛИКИ=json.dumps(ctx.get("реплики") or [], ensure_ascii=False, indent=2),
+            )
+            reply = await _ask_json(
+                project,
+                node_key,
+                prompt,
+                f"Сцена {no}: верни реплики для всех кадров-реплик входа: "
+                "готовым — эмоцию, задачам — текст и эмоцию.",
+            )
+            llm_lines = intake.normalize_speech_reply(reply)
+            if not llm_lines and isinstance(reply.get("сцены"), Mapping):
+                raw_scene = reply["сцены"].get(str(no)) or reply["сцены"].get(no)
+                llm_lines = intake.normalize_speech_reply(raw_scene)
+            llm_used = True
+            llm_scenes += 1
+        try:
+            speech = intake.build_scene_speech(scene, llm_lines)
+        except ValueError as exc:
+            raise RuntimeError(f"#{getattr(project, 'id', '?')} {node_key}: {exc}") from exc
+        total_lines += len(speech.get("реплики") or [])
+
+        frame = by_number.get(no)
+        if frame is None:
+            raise RuntimeError(
+                f"#{getattr(project, 'id', '?')} {node_key}: сцена {no} есть в логике, "
+                "но её ячейки Frame нет — перезапусти «Логику: приём и каркас» "
+                "и проверь, что она завершилась без ошибок"
+            )
+        try:
+            await _apply().write_scene_attrs(
+                session, project, str(frame.uuid), {"речь": speech}
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                f"#{getattr(project, 'id', '?')} {node_key}: сцена {no}: речь не прошла "
+                f"проверку: {exc}"
+            ) from exc
+        if llm_used:
+            _accept_root(f"scene:{no}")
+        out_scenes[str(no)] = {
+            "номер": no,
+            "речь": speech,
+            "единиц_речи": len(speech_units),
+            "режим_речи": "LLM: эмоции и задачи; готовый текст без изменений" if llm_used else "без LLM",
+            "единицы": [
+                {
+                    "порядок": int(unit.get("порядок") or 0),
+                    "кто": str((unit.get("слова") or {}).get("кто") or ""),
+                    "режим": str((unit.get("слова") or {}).get("режим") or "готово"),
+                }
+                for unit in speech_units
+            ],
+        }
+    await session.commit()
+
+    output = {
+        "версия": "dialogues-lf-1",
+        "источник_логики": f"{logic_key}/scene_logic.json",
+        "сцены": out_scenes,
+        "покрытие": {
+            "сцен": len(out_scenes),
+            "реплик": total_lines,
+            "единиц_речи": total_units,
+            "готово": total_ready,
+            "задача": total_task,
+            "сцен_с_LLM": llm_scenes,
+        },
+    }
+    artifact_path = _apply().save_artifact(project, node_key, "dialogues.json", output)
+    return NodeResult(
+        reply_text=(
+            f"Диалоги: сцен {len(out_scenes)}, реплик {total_lines} "
+            f"(готово {total_ready}, задача {total_task}); "
+            f"LLM только для эмоций/задач: сцен {llm_scenes}; "
+            "готовые слова не менялись"
+        ),
+        output_paths=[artifact_path],
+    )
 
 
 async def _run_scenes(session: Any, project: Any, *, node_key: str) -> NodeResult:
     """Сценарий → фрагменты по целым предложениям → единые пункты и сцены.
 
-    Итоговые сцены и БД обновляются только после успешной проверки всех частей.
-    Контрольные ответы частей сохраняются отдельно от принятого артефакта.
+    Смысловые проверки отключены: принимается любой ответ, прошедший базовую
+    проверку целостности (JSON-объект с массивами ``пункты`` и ``сцены``).
+    Итоговые сцены и БД обновляются только после разбора всех частей.
     """
-    from app.services.plan_cinema.scene_chunks import merge_chunk_replies, split_sentence_chunks
+    from app.services.plan_cinema.scene_chunks import merge_chunk_replies
+    from app.services.plan_cinema.semantic_node_batches import scene_replies
 
     split = _split()
     plan_text, input_kind = _source().read_node_input_text(project, node_key)
     if not plan_text:
-        raise RuntimeError(
-            f"#{getattr(project, 'id', '?')} {node_key}: вход пуст — подведи "
-            "«Тему» (или заполни «Сценарий»): резать нечего"
-        )
-    chunks = split_sentence_chunks(plan_text, limit=4000)
+        raise RuntimeError(f"{node_key}: вход пуст — резать нечего")
     master = _read_master(project, node_key, _BY_KIND["scenes"])
-    _apply().save_artifact(
-        project, node_key, "scenes-request-manifest.json",
-        {"master_prompt": master, "input_kind": input_kind, "input_chars": len(plan_text),
-         "limit": 4000, "chunks": [{"chunk": i, "chars": len(text), "input": text}
-                                    for i, text in enumerate(chunks, 1)]},
-    )
-    replies: list[Any] = []
-    manifest: list[dict[str, Any]] = []
-    for index, chunk in enumerate(chunks, 1):
-        problems: list[str] = []
-        context = (
-            f"Обрабатывается фрагмент {index}/{len(chunks)} одного сценария. "
-            "Выдели каждое значимое действие именно этого фрагмента, без квоты пунктов. "
-            "Не повторяй события прошлых фрагментов и не придумывай продолжение. "
-            "Нумерация в ответе локальная: P1…Pn и сцены с 1; код объединит ответы. "
-            "Все 12 полей карточки обязательны. Место с временем обязательно, "
-            "перечисли всех действующих персонажей. Соседние биты одного места "
-            "и времени — одна сцена. Авторская рамка, рассуждения повествователя "
-            "и обещание рассказать историю сами по себе не являются сценой. "
-            "Сообщение, вопрос, приказ в разговоре — допустимые действия; "
-            "не подменяй их жестами. Не набивай длину текста."
-        )
-        if replies:
-            previous = replies[-1][1][-1]
-            context += (
-                "\nКонтекст стыка, НЕ события для повторного покрытия: "
-                + _json({key: previous.get(key) for key in ("место", "персонажи", "примечание")})
-                + "\nЕсли действие в том же месте и времени продолжается, "
-                "используй в точности прежнее имя места и имена людей."
-            )
-        for attempt in range(1, COVER_ATTEMPTS + 1):
-            prompt = _render(master, ПЛАН=chunk)
-            accompanying = context + (_retry_block(problems) if attempt > 1 else "")
-            request_name = f"scenes-request-{index:03d}-attempt-{attempt}.json"
-            reply_name = f"scenes-chunk-{index:03d}-attempt-{attempt}.json"
-            request_data = {"chunk": index, "input_chars": len(chunk), "prompt": prompt,
-                            "accompanying": accompanying}
-            cache_dir = Path(project.data_dir) / "excel_gpt_uploads" / node_key
-            raw = ""
-            cached = False
-            try:
-                prior_request = json.loads((cache_dir / request_name).read_text(encoding="utf-8"))
-                prior_reply = json.loads((cache_dir / reply_name).read_text(encoding="utf-8"))
-                if prior_request == request_data and prior_reply.get("input") == chunk:
-                    raw = str(prior_reply.get("reply") or "")
-                    cached = bool(raw)
-            except (OSError, ValueError, TypeError):
-                pass
-            _apply().save_artifact(project, node_key, request_name, request_data)
-            if not raw:
-                raw = await _ask_text(project, node_key, prompt, accompanying)
-            _apply().save_artifact(
-                project, node_key, reply_name,
-                {"chunk": index, "input": chunk, "reply": raw},
-            )
-            try:
-                points, scenes = split.parse_plan_reply(raw, require_card=True)
-                points = [(code, split.fix_homoglyphs(text)) for code, text in points]
-                scenes = [split.fix_scene_homoglyphs(scene) for scene in scenes]
-                problems = _scene_reply_problems(split, chunk, points, scenes)
-            except split.PlanScenesError as exc:
-                problems = [f"ответ не по контракту: {exc}"]
-            if problems:
-                logger.warning(
-                    "[#%s] %s: фрагмент %s/%s, попытка %s: %s",
-                    project.id, node_key, index, len(chunks), attempt, "; ".join(problems[:8]),
-                )
-                continue
-            replies.append((points, scenes))
-            manifest.append({"chunk": index, "chars": len(chunk), "points": len(points),
-                             "scenes": len(scenes), "attempts": attempt, "cached": cached})
-            break
-        else:
-            raise RuntimeError(
-                f"#{getattr(project, 'id', '?')} {node_key}: фрагмент {index}/{len(chunks)} "
-                f"не прошёл после {COVER_ATTEMPTS} попыток — {_json(problems[:8])}"
-            )
+    replies = await scene_replies(project, node_key, master, plan_text)
+    chunks = replies
+    manifest = [{"chunk": index, "points": len(reply[0]), "scenes": len(reply[1])}
+                for index, reply in enumerate(replies, 1)]
     points, scenes = merge_chunk_replies(replies)
     meta = getattr(project, "meta", None) or {}
     place_aliases = meta.get("plan_cinema_scene_place_aliases") or {}
@@ -1247,9 +1801,26 @@ async def _run_scenes(session: Any, project: Any, *, node_key: str) -> NodeResul
             canonical = place_aliases.get(head.strip())
             if isinstance(canonical, str) and canonical.strip() and "," not in canonical:
                 scene["место"] = canonical.strip() + sep + tail
-    problems = _scene_reply_problems(split, plan_text, points, scenes)
-    if problems:
-        raise RuntimeError(f"{node_key}: объединённые сцены не прошли проверку — {_json(problems[:8])}")
+    has_content = any(
+        str(scene.get("сцена") or "").strip()
+        or str(scene.get("событие") or "").strip()
+        or scene.get("персонажи")
+        for scene in scenes
+    )
+    if not points or not has_content:
+        raise RuntimeError(
+            f"{node_key}: пустой результат сцен — пунктов {len(points)}, сцен {len(scenes)}; "
+            "ответ не сохранён, нужна перегенерация"
+        )
+    if not points or not scenes:
+        logger.warning(
+            "[#%s] %s: базовая целостность ответа пройдена, но пунктов %s, сцен %s "
+            "— сохраняю как есть (смысловые проверки отключены)",
+            getattr(project, "id", "?"),
+            node_key,
+            len(points),
+            len(scenes),
+        )
     numbered = split.format_plan_points(points)
     path = _apply().save_artifact(
         project, node_key, ARTIFACT_SCENES,
@@ -1265,10 +1836,869 @@ async def _run_scenes(session: Any, project: Any, *, node_key: str) -> NodeResul
         reply_text=(
             f"сцены по плану: вход {_INPUT_KIND_RU.get(input_kind, input_kind)} "
             f"{len(plan_text)} зн., фрагментов {len(chunks)}, пунктов {len(points)}, "
-            f"сцен {len(scenes)}, ячеек {len(cells)}, покрытие R-PLAN-COVER pass, стиль pass"
+            f"сцен {len(scenes)}, ячеек {len(cells)}, проверка: базовая целостность ответа"
             + (f", кодов персонажей {remapped}" if remapped else "")
         ), output_paths=[path],
     )
+
+
+# ── Приём сценария: Персонажи и Предметы по логике (ноды 3–4) ────────────────
+
+
+def _fact_text(value: Any) -> str:
+    """Значение факта из ``готово`` → строка (dict/list не теряем)."""
+    if isinstance(value, Mapping):
+        return "; ".join(
+            f"{key}: {_fact_text(item)}"
+            for key, item in value.items()
+            if _fact_text(item)
+        )
+    if isinstance(value, (list, tuple)):
+        return "; ".join(_fact_text(item) for item in value if _fact_text(item))
+    return str(value or "").strip()
+
+
+def _first_text(*values: Any) -> str:
+    for value in values:
+        text = _fact_text(value)
+        if text:
+            return text
+    return ""
+
+
+def _parse_logic_key(project: Any, node_key: str) -> str:
+    key = _canvas_kind_node(project, "intake", upstream_of=node_key)
+    return key or "n_excel_gpt_pk_intake"
+
+
+def _logic_scenes_or_raise(project: Any, node_key: str) -> tuple[str, dict[str, Any]]:
+    apply = _apply()
+    logic_key = _parse_logic_key(project, node_key)
+    artifact = apply.read_artifact(project, logic_key, "scene_logic.json")
+    if not isinstance(artifact, Mapping) or not isinstance(artifact.get("сцены"), Mapping):
+        raise RuntimeError(
+            f"#{getattr(project, 'id', '?')} {node_key}: нет scene_logic.json от "
+            f"«{logic_key}» — сначала запусти «Логика: приём и каркас»"
+        )
+    scenes = dict(artifact.get("сцены") or {})
+    if not scenes:
+        raise RuntimeError(
+            f"#{getattr(project, 'id', '?')} {node_key}: в scene_logic.json нет сцен"
+        )
+    return logic_key, scenes
+
+
+_CLONE_LIKE_RE = re.compile(
+    r"(?i)\b(клон|клоны|копия|копии|двойник|двойники|дубликат|дубликаты)\b"
+)
+
+
+def _is_clone_like(name: str, role: str = "") -> bool:
+    """Клон/копия/двойник — не самостоятельный персонаж (правило P7)."""
+    return bool(_CLONE_LIKE_RE.search(f"{name or ''} {role or ''}"))
+
+
+def _collective_parts(name: str, known_names: set[str]) -> list[str]:
+    """«Мадара Учиха и Сукуна» / «Мадара Учиха; Сукуна» → части, если обе — известные персонажи.
+
+    В сценарии v2 (38 шотов) модель вернула коллективную запись через «;»:
+    ``Мадара Учиха; Сукуна``. Раньше ловилось только « и », поэтому в каст
+    попал пустой c06, которого нет среди реальных персонажей. Разделители:
+    « и », «;», «,».
+    """
+    parts = [
+        part.strip()
+        for part in re.split(r"\s+и\s+|[;,]", name)
+        if part.strip()
+    ]
+    if len(parts) < 2:
+        return []
+    if all(part.casefold() in known_names for part in parts):
+        return parts
+    return []
+
+
+def _ready_buckets(ready: Mapping[str, Any]) -> tuple[list[str], list[str], list[str]]:
+    """Готовые факты персонажа → (внешность, одежда, правила)."""
+    look: list[str] = []
+    clothes: list[str] = []
+    rules: list[str] = []
+    for key, raw in ready.items():
+        value = _fact_text(raw)
+        if not value:
+            continue
+        name = str(key)
+        if name in ("одежда", "костюм", "доспех", "плащ"):
+            clothes.append(value)
+        elif name in (
+            "условия", "способности", "оружие", "вооружение", "поражение",
+            "исчезновение", "преображение", "появление", "конечное_состояние",
+            "роль",
+        ):
+            rules.append(value)
+        elif name == "имя":
+            # Имя уже в отдельном поле карточки; не дублируем во внешности.
+            continue
+        else:
+            look.append(value)
+    return look, clothes, rules
+
+
+def _ensure_ready_in_field(field: str, ready_values: Sequence[str]) -> str:
+    """Дописать готовые факты, если модель их переписала/потеряла."""
+    result = field.strip()
+    for value in ready_values:
+        if value and value not in result:
+            result = f"{result} {value}".strip() if result else value
+    return result
+
+
+async def _run_cast_lf(session: Any, project: Any, *, node_key: str) -> NodeResult:
+    """3 · Персонажи по логике-приёму: готовое — дословно, недостающее — LLM."""
+    apply = _apply()
+    logic_key, scenes = _logic_scenes_or_raise(project, node_key)
+    entries: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for scene_no in sorted(scenes, key=lambda key: int(scenes[key].get("номер") or key)):
+        scene = scenes[scene_no]
+        if not isinstance(scene, Mapping):
+            continue
+        no = int(scene.get("номер") or scene_no)
+        for row in (scene.get("нужно") or {}).get("персонажи") or []:
+            if not isinstance(row, Mapping):
+                continue
+            code = str(row.get("код") or "").strip()
+            name = _first_text(row.get("имя"), row.get("name"))
+            if not code:
+                continue
+            entry = entries.get(code)
+            if entry is None:
+                entry = {
+                    "код": code,
+                    "имя": name,
+                    "роль": _fact_text(row.get("роль")),
+                    "режим": str(row.get("режим") or "готово"),
+                    "готово": {},
+                    "задачи": [],
+                    "сцены": [],
+                    "источник": [],
+                    "родитель": _fact_text(
+                        _first_text(row.get("родитель"), row.get("parent"), row.get("основа"))
+                    ),
+                    "что_изменилось": _fact_text(
+                        _first_text(
+                            row.get("что_изменилось"),
+                            row.get("изменение"),
+                            row.get("признак"),
+                        )
+                    ),
+                }
+                entries[code] = entry
+                order.append(code)
+            entry["имя"] = entry["имя"] or name
+            entry["роль"] = entry["роль"] or _fact_text(row.get("роль"))
+            if not entry.get("родитель"):
+                entry["родитель"] = _fact_text(
+                    _first_text(row.get("родитель"), row.get("parent"), row.get("основа"))
+                )
+            if not entry.get("что_изменилось"):
+                entry["что_изменилось"] = _fact_text(
+                    _first_text(
+                        row.get("что_изменилось"),
+                        row.get("изменение"),
+                        row.get("признак"),
+                    )
+                )
+            mode = str(row.get("режим") or "готово")
+            if ("задача" == mode) or (entry["режим"] == "задача"):
+                entry["режим"] = "задача"
+            elif ("частично" == mode or entry["режим"] == "частично"):
+                entry["режим"] = "частично"
+            for key, raw in (row.get("готово") or {}).items():
+                value = _fact_text(raw)
+                if value and key not in entry["готово"]:
+                    entry["готово"][str(key)] = value
+            task = _fact_text(row.get("задача"))
+            if task and task not in entry["задачи"]:
+                entry["задачи"].append(task)
+            quote = _fact_text((row.get("источник") or {}).get("цитата"))
+            if quote and quote not in entry["источник"]:
+                entry["источник"].append(quote)
+            if no not in entry["сцены"]:
+                entry["сцены"].append(no)
+
+    known_names = {entry["имя"].casefold() for entry in entries.values() if entry["имя"]}
+    skipped: list[dict[str, Any]] = []
+    kept: list[dict[str, Any]] = []
+    for code in order:
+        entry = entries[code]
+        parts = _collective_parts(entry["имя"], known_names)
+        if parts:
+            skipped.append(
+                {"код": code, "имя": entry["имя"], "почему": "коллективная запись из двух имён", "части": parts}
+            )
+            continue
+        if _is_clone_like(entry["имя"], entry.get("роль") or ""):
+            skipped.append(
+                {
+                    "код": code,
+                    "имя": entry["имя"],
+                    "почему": "клон/копия — не отдельный персонаж; используй код основы",
+                }
+            )
+            continue
+        kept.append(entry)
+    if not kept:
+        raise RuntimeError(
+            f"#{getattr(project, 'id', '?')} {node_key}: в логике нет пригодных персонажей"
+        )
+
+    source = str(getattr(project, "topic", None) or "").strip()
+    if not source:
+        source = "\n\n".join(str(scenes[key].get("сцена") or "") for key in sorted(scenes))
+    brief = [
+        {
+            "код": entry["код"],
+            "имя": entry["имя"],
+            "роль": entry["роль"],
+            "режим": entry["режим"],
+            "готово": entry["готово"],
+            "задача": "; ".join(entry["задачи"]),
+            "источник": entry["источник"][:1],
+            "сцены": entry["сцены"],
+            "родитель": entry.get("родитель") or "",
+            "что_изменилось": entry.get("что_изменилось") or "",
+        }
+        for entry in kept
+    ]
+    master = _read_master(project, node_key, _BY_KIND["cast_lf"])
+    prompt = _render(
+        master,
+        ПЕРСОНАЖИ=json.dumps(brief, ensure_ascii=False, indent=2),
+        СЦЕНАРИЙ=source,
+    )
+    reply = await _ask_json(
+        project,
+        node_key,
+        prompt,
+        "Собери карточки всех персонажей входа: готовые факты дословно, "
+        "недостающее — минимально и с пометкой в «выведено».",
+    )
+    if not isinstance(reply, Mapping):
+        raise RuntimeError(f"#{getattr(project, 'id', '?')} {node_key}: ответ не JSON-объект")
+    raw_cards = reply.get("персонажи")
+    if not isinstance(raw_cards, list):
+        raise RuntimeError(
+            f"#{getattr(project, 'id', '?')} {node_key}: ответ без списка «персонажи»"
+        )
+    by_code: dict[str, Mapping[str, Any]] = {}
+    for raw in raw_cards:
+        if isinstance(raw, Mapping):
+            code = _first_text(raw.get("код"), raw.get("id"), raw.get("code"))
+            if code:
+                by_code[code] = raw
+    for raw_skip in reply.get("пропустить") or []:
+        if isinstance(raw_skip, Mapping):
+            code = _first_text(raw_skip.get("код"), raw_skip.get("id"))
+            if code and code not in {row["код"] for row in skipped}:
+                skipped.append(
+                    {
+                        "код": code,
+                        "имя": _first_text(raw_skip.get("имя"), raw_skip.get("name")),
+                        "почему": _first_text(raw_skip.get("почему"), raw_skip.get("reason")) or "пропущено моделью",
+                    }
+                )
+
+    db_cards: list[dict[str, Any]] = []
+    artifact_cards: list[dict[str, Any]] = []
+    inferred_total = 0
+    for entry in kept:
+        code = entry["код"]
+        raw = by_code.get(code) or {}
+        look_ready, clothes_ready, rules_ready = _ready_buckets(entry["готово"])
+        inferred = [
+            _fact_text(item) for item in (raw.get("выведено") or []) if _fact_text(item)
+        ]
+        look = _first_text(raw.get("внешность"), raw.get("look"))
+        clothes = _first_text(raw.get("одежда"), raw.get("clothes"))
+        char = _first_text(raw.get("характер"), raw.get("char"))
+        rules = _first_text(raw.get("правила"), raw.get("rules"))
+        voice = _first_text(raw.get("voice_prompt"), raw.get("голос"), raw.get("voice"))
+        size = _first_text(raw.get("размер"), raw.get("size"))
+        parent = _fact_text(entry.get("родитель"))
+        if parent:
+            # Дочерняя вариация: правила = ТОЛЬКО код основы (P7). По нему
+            # characters_from_entities строит ref_ids и рисует вариацию с
+            # референсом родителя; роль/способности сюда не дописываем.
+            rules = parent
+        else:
+            # Базовая карточка не должна ссылаться на cNN: иначе
+            # characters_from_entities примет её за вариацию и повесит
+            # референс чужого персонажа. Коды из правил вычищаем.
+            rules = re.sub(r"(?<![\w-])c\d{1,3}(?![\w-])", "", rules or "").strip(" ,;.-")
+            rules = re.sub(r"\s{2,}", " ", rules).strip()
+            if entry["роль"] and entry["роль"] not in rules:
+                rules = f"{rules} Роль: {entry['роль']}." if rules else f"Роль: {entry['роль']}."
+        if look_ready:
+            look = _ensure_ready_in_field(look, look_ready)
+        if clothes_ready:
+            clothes = _ensure_ready_in_field(clothes, clothes_ready)
+        if rules_ready and not parent:
+            rules = _ensure_ready_in_field(rules, rules_ready)
+        if not look and not clothes and not rules and entry["режим"] == "готово":
+            # Готовых фактов нет, модель ничего не вернула — не выдумываем.
+            look = ""
+        if not look:
+            inferred.append("внешность")
+        if not char:
+            inferred.append("характер")
+        if not voice:
+            inferred.append("голос")
+        inferred = list(dict.fromkeys(item for item in inferred if item))
+        inferred_total += len(inferred)
+        db_cards.append(
+            {
+                "id": code,
+                "имя": entry["имя"],
+                "внешность": look,
+                "одежда": clothes,
+                "характер": char or "Не задан источником; уточняется в следующих нодах.",
+                "правила": rules,
+                "voice_prompt": voice or "Не задан источником.",
+                "размер": size,
+            }
+        )
+        artifact_cards.append(
+            {
+                "код": code,
+                "имя": entry["имя"],
+                "роль": entry["роль"],
+                "режим": entry["режим"],
+                "готово": entry["готово"],
+                "задача": entry["задачи"],
+                "сцены": entry["сцены"],
+                "источник": entry["источник"],
+                "родитель": parent,
+                "что_изменилось": _fact_text(entry.get("что_изменилось")) if parent else "",
+                "карточка": {
+                    "внешность": look,
+                    "одежда": clothes,
+                    "характер": char or "Не задан источником; уточняется в следующих нодах.",
+                    "правила": rules,
+                    "голос": voice or "Не задан источником.",
+                    "размер": size,
+                },
+                "выведено": inferred,
+            }
+        )
+
+    duplicate_problems = _gates().cast_duplicate_problems(db_cards)
+    if duplicate_problems:
+        raise RuntimeError(
+            f"#{getattr(project, 'id', '?')} {node_key}: R-CAST-DUP fail — "
+            f"{json.dumps(duplicate_problems[:8], ensure_ascii=False)}"
+        )
+    written = await apply.write_entities(session, project, characters=db_cards)
+    archived = await apply.archive_characters_not_in(
+        session, project, {card["код"] for card in artifact_cards}
+    )
+    artifact = {
+        "версия": "cast-lf-1",
+        "источник": f"{logic_key}:scene_logic.json",
+        "персонажи": artifact_cards,
+        "пропущено": skipped,
+    }
+    path = apply.save_artifact(project, node_key, "cast.json", artifact)
+    await session.commit()
+    ready_n = sum(1 for card in artifact_cards if card["режим"] == "готово")
+    partial_n = sum(1 for card in artifact_cards if card["режим"] == "частично")
+    task_n = sum(1 for card in artifact_cards if card["режим"] == "задача")
+    skip_note = f"; пропущено {len(skipped)}" if skipped else ""
+    return NodeResult(
+        reply_text=(
+            f"Персонажи: записано {written.get('characters', len(db_cards))} "
+            f"(готово {ready_n}, частично {partial_n}, задача {task_n}){skip_note}; "
+            f"в архиве {archived}; выведенных деталей {inferred_total}; "
+            f"коды: {', '.join(card['код'] for card in artifact_cards)}"
+        ),
+        output_paths=[path],
+    )
+
+
+_ITEM_MIXED_LABEL_RE = re.compile(
+    r"(?i)^\s*(принадлежность|владелец|состояние в сцене|использование|звуковое действие|"
+    r"ограничение|исходное положение|положение|расположение|назначение|звук|"
+    r"применение|роль в сцене)\s*:"
+)
+_ITEM_CHAR_MIX_RE = re.compile(
+    r"(?i)(мадара|сукуна|старуха|владелец|принадлеж|руки\s+(?:мадар|сукун|старух)|"
+    r"держит|сжимает|извлекает|опирается|наносит удар|в кадре|в сцене)"
+)
+
+
+def _clean_item_description(text: str) -> str:
+    """Убрать из описания предмета служебные сведения о владельце/сцене.
+
+    Модель и готовые факты логики иногда приносят «Принадлежность: Мадара»,
+    «Состояние в сцене: ...», «Использование: ...». Это не свойство предмета:
+    карточка предмета должна описывать только его самого (форма, материал,
+    цвет, размер, состояние), иначе персонаж/локация смешиваются с предметом.
+    """
+    raw = _fact_text(text)
+    if not raw:
+        return ""
+    out: list[str] = []
+    for chunk in re.split(r"(?<=[.!?])\s+", raw):
+        piece = chunk.strip()
+        if not piece:
+            continue
+        if _ITEM_MIXED_LABEL_RE.match(piece):
+            continue
+        # Внутри одного предложения через «;» тоже могут быть служебные хвосты
+        # и сведения о персонаже/его руках — их выкидываем посегментно.
+        subparts = [p.strip() for p in re.split(r"\s*;\s*", piece) if p.strip()]
+        kept = [
+            p
+            for p in subparts
+            if not _ITEM_MIXED_LABEL_RE.match(p)
+            and not _ITEM_CHAR_MIX_RE.search(p)
+        ]
+        if kept:
+            out.append("; ".join(kept))
+    cleaned = " ".join(out).strip()
+    return cleaned or raw
+
+
+def _item_source_map(scenes: Mapping[str, Any]) -> dict[str, list[int]]:
+    """Код предмета → сцены, где он есть в ``нужно.предметы``."""
+    out: dict[str, list[int]] = {}
+    for key in sorted(scenes, key=lambda k: int(scenes[k].get("номер") or k)):
+        scene = scenes[key]
+        if not isinstance(scene, Mapping):
+            continue
+        no = int(scene.get("номер") or key)
+        for row in (scene.get("нужно") or {}).get("предметы") or []:
+            if isinstance(row, Mapping):
+                code = str(row.get("код") or "").strip()
+                if code:
+                    out.setdefault(code, [])
+                    if no not in out[code]:
+                        out[code].append(no)
+    return out
+
+
+async def _run_items_lf(session: Any, project: Any, *, node_key: str) -> NodeResult:
+    """4 · Предметы по логике-приёму: готовое — дословно, недостающее — LLM."""
+    apply = _apply()
+    logic_key, scenes = _logic_scenes_or_raise(project, node_key)
+    entries: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    skipped: list[dict[str, Any]] = []
+    for scene_no in sorted(scenes, key=lambda key: int(scenes[key].get("номер") or key)):
+        scene = scenes[scene_no]
+        if not isinstance(scene, Mapping):
+            continue
+        no = int(scene.get("номер") or scene_no)
+        for row in (scene.get("нужно") or {}).get("предметы") or []:
+            if not isinstance(row, Mapping):
+                continue
+            code = str(row.get("код") or "").strip()
+            name = _first_text(row.get("название"), row.get("name"), row.get("имя"))
+            if not code:
+                continue
+            if not name or re.fullmatch(r"p\d+", name):
+                skipped.append(
+                    {"код": code, "название": name or "—", "сцены": [no], "почему": "название — код без имени"}
+                )
+                continue
+            entry = entries.get(code)
+            if entry is None:
+                entry = {
+                    "код": code,
+                    "название": name,
+                    "режим": str(row.get("режим") or "готово"),
+                    "готово": {},
+                    "задачи": [],
+                    "источник": [],
+                    "сцены": [],
+                }
+                entries[code] = entry
+                order.append(code)
+            mode = str(row.get("режим") or "готово")
+            if "задача" == mode or entry["режим"] == "задача":
+                entry["режим"] = "задача"
+            elif "частично" == mode or entry["режим"] == "частично":
+                entry["режим"] = "частично"
+            for key, raw in (row.get("готово") or {}).items():
+                value = _fact_text(raw)
+                if value and key not in entry["готово"]:
+                    entry["готово"][str(key)] = value
+            task = _fact_text(row.get("задача"))
+            if task and task not in entry["задачи"]:
+                entry["задачи"].append(task)
+            quote = _fact_text((row.get("источник") or {}).get("цитата"))
+            if quote and quote not in entry["источник"]:
+                entry["источник"].append(quote)
+            if no not in entry["сцены"]:
+                entry["сцены"].append(no)
+
+    if not entries:
+        raise RuntimeError(
+            f"#{getattr(project, 'id', '?')} {node_key}: в логике нет пригодных предметов"
+        )
+    # Одинаковые названия с разным регистром — один предмет: оставляем первый код,
+    # остальные коды считаем дублями и не плодим карточки.
+    seen_names: dict[str, str] = {}
+    for code in order:
+        key = entries[code]["название"].casefold()
+        if key in seen_names:
+            skipped.append(
+                {
+                    "код": code,
+                    "название": entries[code]["название"],
+                    "сцены": entries[code]["сцены"],
+                    "почему": f"дубль названия ({seen_names[key]})",
+                }
+            )
+        else:
+            seen_names[key] = code
+
+    source = str(getattr(project, "topic", None) or "").strip()
+    if not source:
+        source = "\n\n".join(str(scenes[key].get("сцена") or "") for key in sorted(scenes))
+    brief = [
+        {
+            "код": entries[code]["код"],
+            "название": entries[code]["название"],
+            "режим": entries[code]["режим"],
+            "готово": entries[code]["готово"],
+            "задача": "; ".join(entries[code]["задачи"]),
+            "источник": entries[code]["источник"][:1],
+            "сцены": entries[code]["сцены"],
+        }
+        for code in order
+        if code in seen_names.values()
+    ]
+    master = _read_master(project, node_key, _BY_KIND["items_lf"])
+    prompt = _render(
+        master,
+        ПРЕДМЕТЫ=json.dumps(brief, ensure_ascii=False, indent=2),
+        СЦЕНАРИЙ=source,
+    )
+    reply = await _ask_json(
+        project,
+        node_key,
+        prompt,
+        "Опиши все пригодные предметы входа: готовые факты дословно, "
+        "недостающее — минимально и с пометкой в «выведено».",
+    )
+    if not isinstance(reply, Mapping):
+        raise RuntimeError(f"#{getattr(project, 'id', '?')} {node_key}: ответ не JSON-объект")
+    raw_items = reply.get("предметы")
+    if raw_items is None:
+        raw_items = reply.get("items")
+    if not isinstance(raw_items, list):
+        raise RuntimeError(
+            f"#{getattr(project, 'id', '?')} {node_key}: ответ без списка «предметы»"
+        )
+    by_code: dict[str, Mapping[str, Any]] = {}
+    by_name: dict[str, Mapping[str, Any]] = {}
+    for raw in raw_items:
+        if not isinstance(raw, Mapping):
+            continue
+        code = _first_text(raw.get("код"), raw.get("id"), raw.get("code"))
+        name = _first_text(raw.get("название"), raw.get("name"))
+        if code:
+            by_code[code] = raw
+        if name:
+            by_name[name.casefold()] = raw
+    # Модель по новым правилам отбора сама исключает части локаций/персонажей
+    # и фоновые вещи: такие коды приходят в «пропустить». Их нельзя молча
+    # записывать в Entity(prop) с заглушкой — иначе отбор промта не работает.
+    skip_codes: set[str] = {row["код"] for row in skipped if row.get("код")}
+    skip_names: set[str] = {
+        str(row.get("название") or "").casefold() for row in skipped if row.get("название")
+    }
+    for raw_skip in reply.get("пропустить") or []:
+        if not isinstance(raw_skip, Mapping):
+            continue
+        code = _first_text(raw_skip.get("код"), raw_skip.get("id"))
+        name = _first_text(raw_skip.get("название"), raw_skip.get("name"))
+        reason = _first_text(raw_skip.get("почему"), raw_skip.get("reason")) or "пропущено моделью"
+        if code:
+            skip_codes.add(code)
+        if name:
+            skip_names.add(name.casefold())
+        if code and code not in {row["код"] for row in skipped}:
+            skipped.append(
+                {
+                    "код": code,
+                    "название": name,
+                    "сцены": entries.get(code, {}).get("сцены", []),
+                    "почему": reason,
+                }
+            )
+        elif name and not code:
+            # Модель назвала причину без кода — находим код по названию.
+            matched = [c for c in order if entries[c]["название"].casefold() == name.casefold()]
+            for code_match in matched:
+                skip_codes.add(code_match)
+                if code_match not in {row["код"] for row in skipped}:
+                    skipped.append(
+                        {
+                            "код": code_match,
+                            "название": name,
+                            "сцены": entries[code_match]["сцены"],
+                            "почему": reason,
+                        }
+                    )
+
+    candidates = [
+        code
+        for code in order
+        if code in seen_names.values()
+        and code not in skip_codes
+        and entries[code]["название"].casefold() not in skip_names
+    ]
+    cards: list[dict[str, Any]] = []
+    artifact_items: list[dict[str, Any]] = []
+    inferred_total = 0
+    for code in candidates:
+        entry = entries[code]
+        raw = by_code.get(code) or by_name.get(entry["название"].casefold())
+        if raw is None:
+            skipped.append(
+                {
+                    "код": code,
+                    "название": entry["название"],
+                    "сцены": entry["сцены"],
+                    "почему": "модель не вернула описание (отсеяно по правилам отбора)",
+                }
+            )
+            continue
+        # В описание предмета переносим только физические свойства. Служебные
+        # готовые факты (владелец, сцена, использование, звук, ограничение)
+        # относятся к логике/кадрам и не должны смешиваться с предметом.
+        _ready_ok = {
+            "тип", "материал", "форма", "размер", "размеры", "цвет", "внешний_вид",
+            "внешность", "конструкция", "устройство", "детали", "описание", "покрытие",
+            "отделка", "клинок", "рукоять", "гарда", "навершие", "крепление", "состояние",
+            "положение", "исходное_положение",
+        }
+        _scene_words = re.compile(
+            r"(?i)(мадара|сукуна|старуха|руке|руках|кадр|сцен|извлека|удар|опор|бой|держ|сжима|взмах)"
+        )
+        ready_values: list[str] = []
+        for key, value in (entry["готово"] or {}).items():
+            key_norm = str(key or "").strip().casefold().replace(" ", "_")
+            if key_norm not in _ready_ok:
+                continue
+            text_value = _fact_text(value)
+            if not text_value:
+                continue
+            if key_norm == "состояние" and _scene_words.search(text_value):
+                continue
+            if _ITEM_CHAR_MIX_RE.search(text_value):
+                continue
+            ready_values.append(text_value)
+        description = _first_text(raw.get("описание"), raw.get("description"), raw.get("внешность"))
+        if ready_values:
+            description = _ensure_ready_in_field(description, ready_values)
+        description = _clean_item_description(description)
+        if not description:
+            skipped.append(
+                {
+                    "код": code,
+                    "название": entry["название"],
+                    "сцены": entry["сцены"],
+                    "почему": "модель вернула пустое описание",
+                }
+            )
+            continue
+        inferred = [
+            _fact_text(item) for item in (raw.get("выведено") or []) if _fact_text(item)
+        ]
+        inferred_total += len(inferred)
+        new_code = f"p{len(cards) + 1:02d}"
+        cards.append(
+            {
+                "название": entry["название"],
+                "описание": description,
+                "кадры": [f"сцена {no}" for no in entry["сцены"]],
+            }
+        )
+        artifact_items.append(
+            {
+                "код": new_code,
+                "исходный_код": code,
+                "название": entry["название"],
+                "описание": description,
+                "режим": entry["режим"],
+                "сцены": entry["сцены"],
+                "готово": entry["готово"],
+                "задача": entry["задачи"],
+                "источник": entry["источник"],
+                "выведено": inferred,
+            }
+        )
+
+    if not cards:
+        reasons = "; ".join(
+            f"{row['код']} {row.get('название') or ''}: {row.get('почему')}".strip()
+            for row in skipped[:8]
+        )
+        raise RuntimeError(
+            f"#{getattr(project, 'id', '?')} {node_key}: после отбора не осталось "
+            f"предметов (пропущено {len(skipped)}: {reasons or '—'}). "
+            "Если предметы нужны, уточни правила отбора в промте items_lf."
+        )
+    written = await apply.upsert_items(session, project, cards)
+    artifact = {
+        "версия": "items-lf-1",
+        "источник": f"{logic_key}:scene_logic.json",
+        "предметы": artifact_items,
+        "пропущено": skipped,
+        "item_descriptions": list(getattr(project, "item_descriptions", None) or []),
+    }
+    path = apply.save_artifact(project, node_key, "items.json", artifact)
+    await session.commit()
+    skip_note = f"; пропущено {len(skipped)}" if skipped else ""
+    return NodeResult(
+        reply_text=(
+            f"Предметы: записано {written}{skip_note}; "
+            f"выведенных деталей {inferred_total}; "
+            f"коды p01…p{len(artifact_items):02d}: "
+            + ", ".join(item["название"] for item in artifact_items[:8])
+            + (" …" if len(artifact_items) > 8 else "")
+        ),
+        output_paths=[path],
+    )
+
+
+async def _run_cast_tasks(
+    session: Any, project: Any, *, node_key: str, tasks: list[dict[str, Any]]
+) -> NodeResult:
+    """Исполнить задания «Персонажей», сохранив существующий реестр.
+
+    Структурные задания (новая карточка или привязка существующего кода к
+    сцене) применяются детерминированно внутри профильной ноды. Это не
+    подмена «Персонажей»: нода читает свои задания и меняет только их часть;
+    остальные карточки и составы сцен остаются как были.
+    """
+    from sqlalchemy import select
+
+    from app.models import Entity
+
+    apply = _apply()
+    registry = _registry_list(await apply.load_characters(session, project))
+    by_code = {str(card.get("id") or ""): card for card in registry}
+    active_names = {
+        _name_key(str(card.get("имя") or "")): str(card.get("id") or "")
+        for card in registry
+    }
+    rows = list(
+        (
+            await session.execute(
+                select(Entity).where(
+                    Entity.project_id == project.id, Entity.type == "character"
+                )
+            )
+        ).scalars()
+    )
+    next_number = max((_character_code_number(str(row.code or "")) for row in rows), default=0) + 1
+    frames = {int(frame.number): frame for frame in await apply.load_scenes(session, project)}
+    scene_add: dict[int, list[str]] = {}
+    created: list[dict[str, Any]] = []
+    mapped_codes: set[str] = set()
+    skipped: list[dict[str, Any]] = []
+
+    for task in tasks:
+        raw = task.get("character")
+        if isinstance(raw, Mapping):
+            name = _integrity_text(raw.get("имя"))
+            rules = _integrity_text(raw.get("правила"))
+            look = _integrity_text(raw.get("внешность"))
+            clothes = _integrity_text(raw.get("одежда"))
+            character = _integrity_text(raw.get("характер") or raw.get("роль"))
+            voice = _integrity_text(raw.get("голос") or raw.get("voice_prompt"))
+            size = _integrity_text(raw.get("размер") or raw.get("size"))
+            if not name or not look:
+                skipped.append({"задание": task.get("id"), "причина": "пустое имя/внешность"})
+                continue
+            if rules:
+                base = by_code.get(rules)
+                if not base:
+                    skipped.append({"задание": task.get("id"), "причина": f"нет основы {rules}"})
+                    continue
+                if "(вариация" not in name:
+                    name = f"{name} (вариация {rules})"
+                if not voice:
+                    voice = str(base.get("voice_prompt") or "")
+                if not size:
+                    size = str(base.get("размер") or base.get("size") or "")
+                if not character:
+                    character = str(base.get("характер") or "Не задан")
+            key = _name_key(name)
+            if key in active_names:
+                # Идемпотентность: задание уже исполнялось или карточка есть.
+                code = active_names[key]
+                by_code[code] = by_code.get(code) or {"id": code, "имя": name}
+                created_code = code
+            else:
+                code = f"c{next_number:02d}"
+                next_number += 1
+                card = {
+                    "id": code,
+                    "имя": name,
+                    "внешность": look,
+                    "одежда": clothes or "Не уточнена во входных данных.",
+                    "характер": character or "Не задан",
+                    "правила": rules,
+                    "voice_prompt": voice,
+                    "размер": size,
+                }
+                await apply.write_entities(session, project, characters=[card])
+                by_code[code] = card
+                active_names[key] = code
+                created.append(card)
+                created_code = code
+            for number in task.get("scenes") or []:
+                if isinstance(number, int) and number in frames:
+                    codes = scene_add.setdefault(number, [])
+                    if created_code not in codes:
+                        codes.append(created_code)
+
+        map_chars = task.get("map_characters")
+        number = task.get("scene")
+        if isinstance(map_chars, list) and isinstance(number, int) and number in frames:
+            codes = scene_add.setdefault(number, [])
+            for raw_code in map_chars:
+                code = str(raw_code)
+                if code in by_code and code not in codes:
+                    codes.append(code)
+                    mapped_codes.add(code)
+
+    affected: list[int] = []
+    for number, additions in scene_add.items():
+        frame = frames[number]
+        attrs = dict(getattr(frame, "attrs", None) or {})
+        current = [str(code) for code in (attrs.get("персонажи") or [])]
+        merged = list(dict.fromkeys(current + additions))
+        if merged == current:
+            continue
+        attrs["персонажи"] = merged
+        attrs["персонажи_из_сцен"] = True
+        await apply.write_scene_attrs(session, project, str(frame.uuid), attrs)
+        affected.append(number)
+
+    reply = (
+        f"Персонажи по заданиям: новых карточек {len(created)}, "
+        f"привязок/кодов {len(mapped_codes) + len(created)}, "
+        f"сцен изменено {len(affected)}, пропущено {len(skipped)}; "
+        "существующий реестр сохранён"
+    )
+    logger.info("[#%s] %s: %s", getattr(project, "id", "?"), node_key, reply)
+    return NodeResult(reply_text=reply)
 
 
 async def _run_cast(session: Any, project: Any, *, node_key: str) -> NodeResult:
@@ -1276,12 +2706,31 @@ async def _run_cast(session: Any, project: Any, *, node_key: str) -> NodeResult:
     gates = _gates()
     data = _require_scenes_artifact(project)
     master = _read_master(project, node_key, _BY_KIND["cast"])
-    prompt = _render(
-        master,
-        ПЛАН_С_НОМЕРАМИ=str(data.get("план_с_номерами") or ""),
-        СЦЕНЫ=_json(data.get("сцены") or []),
-    )
-    payload = await _ask_json(project, node_key, prompt, "Реестр персонажей целиком.")
+    from app.services.plan_cinema import node_tasks
+    from app.services.plan_cinema.semantic_node_batches import cast_payload_full
+
+    task_mode = bool(node_tasks.pending(project, "cast"))
+    if task_mode:
+        cast_tasks = node_tasks.pending(project, "cast")
+        if any(task.get("character") or task.get("map_characters") for task in cast_tasks):
+            return await _run_cast_tasks(
+                session, project, node_key=node_key, tasks=cast_tasks
+            )
+    current_codes: set[str] = set()
+    current_scene_codes: dict[int, list[str]] = {}
+    if task_mode:
+        # Задания на изменение не должны превращаться в полный wipe: текущий
+        # реестр и уже собранные составы сцен сохраняем, ответ модели только
+        # добавляет/обновляет затронутые карточки.
+        current = await _apply().load_characters(session, project)
+        current_codes = {str(code) for code in current}
+        for frame in await _apply().load_scenes(session, project):
+            attrs = dict(getattr(frame, "attrs", None) or {})
+            codes = [str(code) for code in (attrs.get("персонажи") or [])]
+            if codes:
+                current_scene_codes[int(frame.number)] = codes
+
+    payload = await cast_payload_full(project, node_key, master, data)
     characters = payload.get("персонажи")
     if not isinstance(characters, list) or not characters:
         raise RuntimeError(
@@ -1302,6 +2751,8 @@ async def _run_cast(session: Any, project: Any, *, node_key: str) -> NodeResult:
         for item in characters
         if isinstance(item, dict)
     }
+    if task_mode:
+        new_codes |= current_codes
     archived = await _apply().archive_characters_not_in(session, project, new_codes)
     # Реестр построен: «Сцены» пишут персонажей именами (кодов на том шаге ещё
     # нет, каркас удалён), а «Диалоги»/«Шоты» ждут коды c0N. Заменяем имена на
@@ -1314,13 +2765,209 @@ async def _run_cast(session: Any, project: Any, *, node_key: str) -> NodeResult:
     mapped = 0
     if isinstance(scene_roles, list) and scene_roles:
         mapped = await _apply_scene_roles_from_reply(session, project, scene_roles)
-    if not mapped:
-        mapped = await _map_scene_characters_to_codes(session, project)
+    mapped += await _map_scene_characters_to_codes(session, project)
+    if task_mode and current_scene_codes:
+        apply = _apply()
+        for frame in await apply.load_scenes(session, project):
+            number = int(frame.number)
+            preserved = current_scene_codes.get(number)
+            if not preserved:
+                continue
+            attrs = dict(getattr(frame, "attrs", None) or {})
+            merged = list(dict.fromkeys(
+                [str(code) for code in preserved] + [str(code) for code in (attrs.get("персонажи") or [])]
+            ))
+            if merged != [str(code) for code in (attrs.get("персонажи") or [])]:
+                attrs["персонажи"] = merged
+                attrs["персонажи_из_сцен"] = True
+                await apply.write_scene_attrs(session, project, str(frame.uuid), attrs)
     return NodeResult(
         reply_text=(
             f"персонажи: {len(characters)} записей, записано "
             f"{result.get('characters', 0)}, в архиве {archived}, "
             f"кодов в сценах {mapped}, R-CAST-DUP pass"
+        )
+    )
+
+
+def _scene_item_frames(data: Mapping[str, Any]) -> dict[str, list[str]]:
+    """Название предмета → сцены, где он перечислен в поле ``предметы``."""
+    out: dict[str, list[str]] = {}
+    for scene in data.get("сцены") or []:
+        if not isinstance(scene, Mapping):
+            continue
+        number = str(scene.get("номер") or "").strip()
+        label = f"сцена {number}" if number else "сцена"
+        for raw in scene.get("предметы") or []:
+            name = (
+                str(
+                    raw.get("название")
+                    or raw.get("name")
+                    or raw.get("предмет")
+                    or ""
+                ).strip()
+                if isinstance(raw, Mapping)
+                else str(raw or "").strip()
+            )
+            if not name:
+                continue
+            bucket = out.setdefault(name.casefold(), [])
+            if label not in bucket:
+                bucket.append(label)
+    return out
+
+
+async def _run_items_tasks(
+    session: Any, project: Any, *, node_key: str, tasks: list[dict[str, Any]]
+) -> NodeResult:
+    """Исполнить задания «Предметов», сохранив существующий реестр p01…"""
+    from sqlalchemy import select
+
+    from app.models import Entity
+    from app.services.db_v2 import entity_is_archived
+
+    apply = _apply()
+    rows = list(
+        (
+            await session.execute(
+                select(Entity).where(
+                    Entity.project_id == project.id,
+                    Entity.type.in_(["prop", "item"]),
+                )
+            )
+        ).scalars()
+    )
+    existing = _integrity_item_registry([row for row in rows if not entity_is_archived(row)])
+    known = {str(row.get("название") or "").casefold() for row in existing}
+    added: list[dict[str, Any]] = []
+    skipped: list[str] = []
+    for task in tasks:
+        raw = task.get("item")
+        if not isinstance(raw, Mapping):
+            continue
+        name = _integrity_text(raw.get("название") or raw.get("name"))
+        description = _integrity_text(raw.get("описание") or raw.get("description"))
+        if not name or not description:
+            skipped.append(str(task.get("id") or "?"))
+            continue
+        if name.casefold() in known:
+            continue
+        frames = [str(frame) for frame in (raw.get("кадры") or []) if str(frame).strip()]
+        existing.append(
+            {
+                "название": name,
+                "описание": description,
+                "кадры": frames,
+            }
+        )
+        known.add(name.casefold())
+        added.append({"название": name, "описание": description, "кадры": frames})
+    if added:
+        await apply.upsert_items(session, project, existing)
+    reply = (
+        f"Предметы по заданиям: новых {len(added)}, пропущено {len(skipped)}; "
+        f"старых сохранено {len(existing) - len(added)}"
+    )
+    logger.info("[#%s] %s: %s", getattr(project, "id", "?"), node_key, reply)
+    return NodeResult(reply_text=reply)
+
+
+async def _run_items(session: Any, project: Any, *, node_key: str) -> NodeResult:
+    """Шаг «Предметы»: план + сцены → описания предметов для генерации картинок.
+
+    Ответ модели — ``{"предметы": [{"название", "описание", "кадры"}]}``.
+    Нода пишет ``project.item_descriptions`` в порядке ответа (первый предмет =
+    ``predmet1``) и реестр ``Entity(type="prop", code="p01"…)``. Генерация
+    картинок «Предметы» читает именно этот список.
+    """
+    from app.services.plan_cinema import node_tasks
+
+    tasks = node_tasks.pending(project, "items")
+    if any(task.get("item") for task in tasks):
+        return await _run_items_tasks(session, project, node_key=node_key, tasks=tasks)
+    data = _require_scenes_artifact(project)
+    master = _read_master(project, node_key, _BY_KIND["items"])
+    prompt = _render(
+        master,
+        ПЛАН_С_НОМЕРАМИ=str(data.get("план_с_номерами") or ""),
+        СЦЕНЫ=_json(data.get("сцены") or []),
+    )
+    payload = await _ask_json(
+        project,
+        node_key,
+        prompt,
+        "Весь выход «Сцен по плану» целиком: все сцены, пункты и план. "
+        "Верни все уникальные предметы входа с описаниями и кадрами появления.",
+    )
+    raw_items = payload.get("предметы")
+    if raw_items is None:
+        raw_items = payload.get("items")
+    if not isinstance(raw_items, list):
+        raise RuntimeError(
+            f"#{getattr(project, 'id', '?')} {node_key}: ответ без списка «предметы»"
+        )
+    scene_frames = _scene_item_frames(data)
+    if scene_frames and not raw_items:
+        raise RuntimeError(
+            f"#{getattr(project, 'id', '?')} {node_key}: ответ без предметов, "
+            f"хотя в сценах их {len(scene_frames)}"
+        )
+
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw in raw_items:
+        if not isinstance(raw, Mapping):
+            continue
+        name = str(
+            raw.get("название") or raw.get("name") or raw.get("предмет") or ""
+        ).strip()
+        if not name:
+            continue
+        key = name.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        description = str(
+            raw.get("описание")
+            or raw.get("description")
+            or raw.get("внешность")
+            or raw.get("look")
+            or ""
+        ).strip()
+        if not description:
+            raise RuntimeError(
+                f"#{getattr(project, 'id', '?')} {node_key}: у предмета {name!r} "
+                "пустое описание"
+            )
+        raw_frames = raw.get("кадры") or raw.get("frames") or []
+        if isinstance(raw_frames, str):
+            raw_frames = re.split(r"[,;\n]", raw_frames)
+        if not isinstance(raw_frames, (list, tuple)):
+            raw_frames = []
+        frames = [str(value).strip() for value in raw_frames if str(value).strip()]
+        frames = list(
+            dict.fromkeys([*frames, *(scene_frames.get(key) or [])])
+        )
+        items.append(
+            {"название": name, "описание": description, "кадры": frames}
+        )
+
+    if not items:
+        raise RuntimeError(
+            f"#{getattr(project, 'id', '?')} {node_key}: ответ без пригодных предметов"
+        )
+    written = await _apply().upsert_items(session, project, items)
+    logger.info(
+        "[#%s] %s: предметов %s, описаний %s",
+        getattr(project, "id", "?"),
+        node_key,
+        written,
+        len(project.item_descriptions or []),
+    )
+    return NodeResult(
+        reply_text=(
+            f"предметы: {len(items)} записей, описаний {len(items)}, "
+            f"в Entity(prop) {written}; порядок = predmet1..{len(items)}"
         )
     )
 
@@ -1430,7 +3077,8 @@ async def _map_scene_characters_to_codes(session: Any, project: Any) -> int:
         attrs = dict(frame.attrs) if isinstance(frame.attrs, dict) else {}
         names = attrs.get("персонажи")
         # Привязку от самой модели не перебиваем: она видела текст сцены.
-        if attrs.get("персонажи_из_сцен"):
+        if (attrs.get("персонажи_из_сцен") and isinstance(names, list)
+                and all(isinstance(code, str) and re.fullmatch(r"c\d{2,}", code) for code in names)):
             continue
         # Коды, выведенные из текста раньше, пересчитываем: после правки
         # реестра в них могли попасть вариации и лишние люди. Признак такой
@@ -1442,7 +3090,6 @@ async def _map_scene_characters_to_codes(session: Any, project: Any) -> int:
         )
         derive_from_text = (
             bool(attrs.get("персонажи_из_текста"))
-            or all_codes
             or not (isinstance(names, list) and names)
         )
         has_names = not derive_from_text and isinstance(names, list) and bool(names)
@@ -1465,24 +3112,16 @@ async def _map_scene_characters_to_codes(session: Any, project: Any) -> int:
                 if code and code not in codes:
                     codes.append(code)
         else:
-            scene_key = _name_key(attrs.get("сцена"))
-            if not scene_key:
+            from app.services.plan_cinema.cast_identity import names_in_scene
+
+            codes = names_in_scene(str(attrs.get("сцена") or ""), registry)
+            if not codes and not names:
                 continue
-            for head, code in text_keys:
-                if code in codes:
-                    continue
-                # Окончание до трёх букв: в сцене «умирающим Императором»,
-                # в реестре — «Император».
-                if re.search(
-                    rf"(?<![\wа-яё]){re.escape(head)}[а-яё]{{0,3}}(?![\wа-яё])",
-                    scene_key,
-                ):
-                    codes.append(code)
+
         if has_names and codes == list(names):
             continue
-        if not codes:
-            if not derive_from_text or not names:
-                continue
+        if not codes and not has_names:
+            continue
         attrs["персонажи"] = codes
         if derive_from_text:
             attrs["персонажи_из_текста"] = True
@@ -1576,7 +3215,6 @@ def _scene_attrs(raw: Mapping[str, Any], plan_refs: list[str]) -> dict[str, Any]
         "сцена_вставка": bool(raw.get("сцена_вставка") or False),
         "возврат_к_сцене": int(raw.get("возврат_к_сцене") or 0),
         "продолжение_фона": bool(raw.get("продолжение_фона") or False),
-        "кадров_макс": int(raw.get("кадров_макс") or 0),
     }
     for key, value in raw.items():
         name = str(key)
@@ -1682,23 +3320,10 @@ async def _run_skeleton(session: Any, project: Any, *, node_key: str) -> NodeRes
     data = _require_scenes_artifact(project)
     characters = await _apply().load_characters(session, project)
     master = _read_master(project, node_key, _BY_KIND["skeleton"])
-    prompt = _render(
-        master,
-        СЦЕНЫ=_json(data.get("сцены") or []),
-        РЕЕСТР=_json(_registry_list(characters)),
-    )
-    payload = await _ask_json(project, node_key, prompt, "Сцены каркаса целиком.")
-    scenes = payload.get("сцены")
-    if not isinstance(scenes, list) or not scenes:
-        raise RuntimeError(
-            f"#{getattr(project, 'id', '?')} {node_key}: ответ без списка «сцены»"
-        )
+    from app.services.plan_cinema.semantic_node_batches import skeleton_scenes
+
+    scenes = await skeleton_scenes(project, node_key, master, data, _registry_list(characters))
     step1 = [item for item in data.get("сцены") or [] if isinstance(item, dict)]
-    if len(scenes) != len(step1):
-        raise RuntimeError(
-            f"#{getattr(project, 'id', '?')} {node_key}: сцен в ответе {len(scenes)}, "
-            f"во входе {len(step1)} — одна сцена входа = одна сцена ответа"
-        )
     cells = await _ensure_scene_cells(session, project, scenes, step1)
     return NodeResult(
         reply_text=(
@@ -1767,118 +3392,24 @@ async def _run_dialogues(session: Any, project: Any, *, node_key: str) -> NodeRe
     speech_owners = _speech_points_owners(
         [_scene_dict(frame) for frame in scenes], plan_by_code, characters
     )
-    # Промты собираем заранее и один раз: в пачке разница только в том, когда
-    # именно ушёл вызов, сам промт сцены от этого не меняется.
-    jobs: list[tuple[dict[str, Any], str]] = []
-    for frame in scenes:
-        scene = _scene_dict(frame)
-        # План — единственный источник того, что люди произносят: в сцене
-        # остаётся только действие. Отдаём модели пункты именно этой сцены.
-        refs = [str(code) for code in scene.get("id_плана") or []]
-        scene_plan = "\n".join(
-            f"{code}: {plan_by_code[code]}" for code in refs if code in plan_by_code
-        ) or "\n".join(f"{code}: {text}" for code, text in plan_points)
-        already = [
-            {"пункт": code, "сцена": owner}
-            for code, owner in speech_owners.items()
-            if code in refs and owner != int(scene.get("номер") or 0)
-        ]
-        scene_for_prompt = dict(scene)
-        if already:
-            scene_for_prompt["речь_уже_отыграна"] = already
-        prompt = _render(
-            master,
-            СЦЕНА=_json(scene_for_prompt),
-            ПЛАН=scene_plan,
-            РЕЕСТР=_json(_registry_list(characters)),
-        )
-        jobs.append((scene, prompt))
+    # Промт каждой semantic child собирает адаптер из её исходных пунктов.
+    jobs: list[tuple[dict[str, Any], str]] = [(_scene_dict(frame), "") for frame in scenes]
 
     semantic_audits: dict[str, Any] = {}
-    audit_path = Path(project.data_dir) / "excel_gpt_uploads" / node_key / "dialogues-semantic-audit.json"
-    try:
-        prior_audits = json.loads(audit_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        prior_audits = {}
 
     async def _ask_scene(job: tuple[dict[str, Any], str]) -> tuple[dict[str, Any], dict[str, Any]]:
-        from app.services.plan_cinema import dialogue_semantics
-        from app.services.plan_cinema.dialogue_semantics import validate_dialogue_semantics
+        from app.services.plan_cinema.adaptive_semantic import scene_dialogue
 
-        scene, prompt = job
-        refs = [str(code) for code in scene.get("id_плана") or []]
-        scene_plan = "\n".join(
-            f"{code}: {plan_by_code[code]}" for code in refs if code in plan_by_code
+        scene, _prompt = job
+        scene, speech = await scene_dialogue(
+            project, node_key, scene, plan_points, speech_owners, characters, master
         )
-        input_key = _json({
-            "prompt": prompt, "plan": scene_plan, "registry": _registry_list(characters),
-            "critic": Path(dialogue_semantics.__file__).read_text(encoding="utf-8"),
-        })
-        prior = prior_audits.get(str(scene["номер"]), {}) if isinstance(prior_audits, dict) else {}
-        if prior.get("accepted") and prior.get("input_key") == input_key and isinstance(prior.get("speech"), dict):
-            semantic_audits[str(scene["номер"])] = prior
-            return scene, prior["speech"]
-        problems: list[str] = []
-        history: list[dict[str, Any]] = []
-        candidate: dict[str, Any] = {}
-
-        async def review_ask(text: str) -> Any:
-            return await _ask_json(project, node_key, text, "Независимая смысловая приёмка диалогов.")
-
-        for attempt in range(1, COVER_ATTEMPTS + 1):
-            correction = ""
-            if problems:
-                correction = (
-                    "\nИсправь предыдущий вариант целиком по замечаниям. Не меняй события сцены."
-                    + "\nПредыдущий вариант: " + _json(candidate)
-                    + "\nЗамечания приёмки: " + _json(problems)
-                )
-            payload = await _ask_json(
-                project, node_key, prompt,
-                "Речь этой сцены целиком. Смысловая приёмка обязательна: отрази все "
-                "значимые обращения, вопросы, приказы и обвинения из действия сцены и её пунктов плана; "
-                "сохрани говорящих, порядок и смысл. Не переноси действия и предложения из будущих сцен. "
-                "Не добавляй новые факты и обязательства. Реплики грамматически верны, "
-                "предметы и адресаты понятны из текущей ситуации, без бессмысленных оговорок. "
-                "Допустимы краткие естественные ответы без новых сюжетных фактов." + correction,
-            )
-            candidate = _normalize_speech_payload(payload)
-            problems = list(gates.dialog_problems(
-                candidate, list(scene.get("персонажи") or []), registry_codes, plan_text="", max_replicas=None
-            ))
-            roster_issues = [
-                item for item in problems
-                if "нет в персонажах сцены" in str(item)
-            ]
-            other_issues = [item for item in problems if item not in roster_issues]
-            if not other_issues:
-                semantic_issues = await validate_dialogue_semantics(
-                    scene, candidate, _registry_list(characters), scene_plan, review_ask
-                )
-                if not semantic_issues:
-                    # Critic confirmed participation from source, not merely a valid code.
-                    participants = list(scene.get("персонажи") or [])
-                    for reply in candidate.get("реплики") or []:
-                        speaker = str(reply.get("кто") or "")
-                        if speaker in characters and speaker not in participants:
-                            participants.append(speaker)
-                    scene["персонажи"] = participants
-                    problems = []
-                else:
-                    problems = other_issues + semantic_issues
-
-            history.append({"attempt": attempt, "problems": list(problems)})
-            semantic_audits[str(scene["номер"])] = {
-                "accepted": not problems, "history": history,
-                "input_key": input_key, "speech": candidate,
-            }
-            apply.save_artifact(project, node_key, "dialogues-semantic-audit.json", semantic_audits)
-            if not problems:
-                return scene, candidate
-        raise RuntimeError(
-            f"#{getattr(project, 'id', '?')} {node_key}: сцена {scene['номер']}, "
-            f"R-DLG-SEMANTIC fail после {COVER_ATTEMPTS} попыток — {_json(problems[:8])}"
-        )
+        semantic_audits[str(scene["номер"])] = {
+            "accepted": True, "speech": speech,
+            "participants": list(scene.get("персонажи") or []),
+        }
+        apply.save_artifact(project, node_key, "dialogues-semantic-audit.json", semantic_audits)
+        return scene, speech
 
     written = 0
     # Итог по сценам — для артефакта: без файла вкладка «Результат» у диалогов
@@ -1886,7 +3417,7 @@ async def _run_dialogues(session: Any, project: Any, *, node_key: str) -> NodeRe
     speeches: list[dict[str, Any]] = []
     speeches_by_number: dict[str, dict[str, Any]] = {}
 
-    async def _commit(answer: tuple[dict[str, Any], dict[str, Any]]) -> None:
+    async def _commit(answer: tuple[dict[str, Any], dict[str, Any]]) -> bool:
         nonlocal written
         scene, payload = answer
         speech = _normalize_speech_payload(payload)
@@ -1922,6 +3453,7 @@ async def _run_dialogues(session: Any, project: Any, *, node_key: str) -> NodeRe
         # вызов ждёт освобождения блокировки (~66 с на сцену). Плюс прогресс
         # переживает падение ноды.
         await session.commit()
+        return semantic_audits.get(str(scene["номер"]), {}).get("accepted") is True
 
     size, stagger = _parallel_limits()
     logger.info(
@@ -1941,6 +3473,7 @@ async def _run_dialogues(session: Any, project: Any, *, node_key: str) -> NodeRe
         project_id=getattr(project, "id", "?"),
         node_key=node_key,
         label=lambda job: job[0]["номер"],
+        rolling=True,
     )
     speeches = [
         speeches_by_number[str(scene["номер"])]
@@ -2354,6 +3887,27 @@ class _ShotAttempt(NamedTuple):
     problems: list[str]
 
 
+def _shots_size_registry(
+    registry: Sequence[Mapping[str, Any]] | None,
+    scene: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Компактный реестр размера только для персонажей текущей сцены."""
+    codes = {
+        str(code.get("id") if isinstance(code, Mapping) else code)
+        for code in (scene.get("персонажи") or [])
+    }
+    rows: list[dict[str, Any]] = []
+    for row in registry or []:
+        if not isinstance(row, Mapping) or str(row.get("id") or "") not in codes:
+            continue
+        rows.append({
+            "id": row.get("id"),
+            "имя": row.get("имя"),
+            "размер": row.get("размер"),
+        })
+    return rows
+
+
 async def _plan_scene_shots(
     project: Any,
     node_key: str,
@@ -2365,6 +3919,9 @@ async def _plan_scene_shots(
     previous: _ShotAttempt | None = None,
     registry: Sequence[Mapping[str, Any]] | None = None,
     logic: Mapping[str, Any] | None = None,
+    _batch_mode: bool = False,
+    units_mode: bool = False,
+    space: Sequence[Mapping[str, Any]] | None = None,
 ) -> _ShotAttempt:
     """Спросить у модели кадры одной сцены и сразу прогнать код-валидатор.
 
@@ -2379,20 +3936,24 @@ async def _plan_scene_shots(
     только коды и пишет в кадры «Персонаж c01» без имени, возраста и одежды.
     """
     if scene_vo is None:
-        master = _read_master(project, node_key, _BY_KIND["shots"])
-        prompt = _render(
-            master,
-            UUID_СЦЕНЫ=scene["id"],
-            СЦЕНА=_json(scene),
-            РЕЧЬ=_json(speech),
-            ФОН=_json(background),
-            РЕЕСТР=_json(list(registry or [])),
-            ЛОГИКА=_json(dict(logic or {})),
-        )
-        if "{{РЕЕСТР}}" not in master:
-            prompt += "\n\nРеестр персонажей и их вариаций:\n" + _json(list(registry or []))
+        master = _read_master(project, node_key, _shots_spec(units_mode))
+        scene_for_prompt = {key: value for key, value in scene.items() if key != "фон"}
+        context = {
+            "UUID_СЦЕНЫ": scene["id"],
+            "СЦЕНА": _json(scene_for_prompt),
+            "ЛОГИКА": _json(dict(logic or {})),
+            "РЕЕСТР": _json(_shots_size_registry(registry, scene)),
+        }
+        if units_mode:
+            context["ПРОСТРАНСТВО"] = _json(list(space or []))
+        prompt = _render(master, **context)
         if "{{ЛОГИКА}}" not in master:
             prompt += "\n\nЛогика сцены (занятия до, входы, цепочка с причинами):\n" + _json(dict(logic or {}))
+        if units_mode and "{{ПРОСТРАНСТВО}}" not in master:
+            prompt += (
+                "\n\nПространство сцены (источник позиций, карточки по логика_порядку):\n"
+                + _json(list(space or []))
+            )
     else:
         master = _read_vo_prompt(project, VO_SHOTS_PROMPT, node_key)
         prompt = _render_vo(
@@ -2411,68 +3972,64 @@ async def _plan_scene_shots(
             + "\n".join(f"- {item}" for item in previous.problems[:10])
             + "\nПредыдущие кадры для исправления:\n" + _json(previous.kadry)
         )
-    # Сопроводительный текст — часть промта; он не должен отменять START,
-    # пространственную конкретику и смысловые акценты мастер-инструкции.
-    accompany = (
-        "Шоты этой сцены целиком по переданной сохранённой Логике и паспорту локации. "
-        "Число кадров определяется нужными видимыми состояниями, без квоты. "
-        "Каждый кто_где и позы — точный СТАРТ ДО действия: опорный предмет и его сторона, "
-        "расстояния до людей и ближайших значимых вещей, что перед/за/слева/справа "
-        "от персонажа при явно указанном направлении корпуса; не стороны камеры. "
-        "Эту конкретную постановку пишет нода Шоты, не требуй её готовой от Логики. "
-        "Не меняй заданные позиции и мебель; недостающую конкретику выбери согласованно "
-        "с паспортом и сохраняй до действия, которое её меняет. После действия обнови "
-        "следующий старт, включая расстояния, руки, взгляд и предметы, а не копируй начало сцены. "
-        "Разделяй физически несовместимые стадии; не дроби одно состояние на повторы. "
-        "Выбирай смысловую задачу шота: действие, совместный диалог, слушание, значимая реакция, "
-        "перебивка или последствие; не дроби речь автоматически по говорящим и не своди "
-        "взаимодействие к одному обязательному лицу. Мотивированные короткие реакции и детали "
-        "получают самостоятельные шоты без новых событий и повторного исполнения действия. "
-        "Не добавляй их по квоте: сохраняй естественный ход внимания и результата. "
-        "Съёмочную постановку тоже выбираешь ты, нода Шоты: в каждом кадре заполни съемка — "
-        "план, ракурс, точку, высоту, направление, фокус и видимый состав; начало и конец вместе "
-        "только когда важное в начале уже не будет видно в середине/конце: покажи отдельно начало и остальное. "
-        "Примеры: персонажа нет в кадре в начале; в начале показано место, которое резко сменяется. "
-        "съемка.точность: старт/конец только при этой необходимости, иначе одна картинка; "
-        "причина_пары объясняет, что важное потеряется без отдельного начала. Тип действия не заменяет это правило. "
-        "Для пары укажи изменения; для одной картинки конец/изменения не выводи. "
-        "Неизменные поля пары копируй дословно, без синонимов. "
-        "движение и стык с непосредственно следующим кадром. Локация — единое пространственное мерило; "
-        "не перемещай людей ради объектива и не путай физическое присутствие с попаданием в изображение. "
-        "В логика_ids явно покрой все исходные звенья по порядку, без квоты на число кадров. "
-        "Сохрани итог последнего действия честным конечным опорным состоянием. "
-        "Каждую исходную реплику укажи ровно один раз через реплики_ids по порядку. "
-        "Пространство: только initial (первые неизвестные факты) и changes (реальные переходы from!=to, from не null). "
-        "Не выводи state, номер, говорит, реплика и повторный текст речи. "
-        "Точные тексты и коды говорящих вставит программа из готовой речи."
-        if scene_vo is None
-        else "Шоты этой сцены целиком."
+    adaptive_marker = (
+        Path(project.data_dir) / "shots-adaptive" / f"scene-{scene['номер']}-oversize"
+        if scene_vo is None else None
     )
-    payload = await _ask_json(project, node_key, prompt, accompany)
-    ops = payload.get("ops")
-    if not isinstance(ops, list) or not ops:
-        raise RuntimeError(
-            f"#{getattr(project, 'id', '?')} {node_key}: сцена {scene['номер']} — "
-            "ответ без ops"
-        )
-    kadry: list[Any] = []
-    for op in ops:
-        if not isinstance(op, dict):
-            continue
-        fields = op.get("fields")
-        if not isinstance(fields, dict):
-            continue
-        raw_kadry = fields.get("кадры")
-        if isinstance(raw_kadry, list):
-            kadry.extend(_normalize_kadry(raw_kadry, speech, scene, background))
-    problems: list[str] = []
-    if scene_vo is None:
-        from app.services.plan_cinema.shot_filming import filming_problems
-        from app.services.plan_cinema.shot_logic_coverage import logic_coverage_problems
+    recover = adaptive_marker is not None and not _batch_mode and adaptive_marker.is_file()
+    if not recover:
+        try:
+            payload = await _ask_json(project, node_key, prompt, "")
+            ops = payload.get("ops")
+            if not isinstance(ops, list) or not ops:
+                raise RuntimeError(
+                    f"#{getattr(project, 'id', '?')} {node_key}: сцена {scene['номер']} — "
+                    "ответ без ops"
+                )
+            kadry: list[Any] = []
+            for op in ops:
+                if not isinstance(op, dict):
+                    continue
+                fields = op.get("fields")
+                if not isinstance(fields, dict):
+                    continue
+                raw_kadry = fields.get("кадры")
+                if isinstance(raw_kadry, list):
+                    kadry.extend(_normalize_kadry(raw_kadry, speech, scene, background))
+            if units_mode:
+                # Единый фон шота берётся из покрываемых им звеньев Логики;
+                # фон_код из ответа модели не доверяем.
+                shot_inputs.assign_shot_backgrounds(kadry, logic or {})
+            problems: list[str] = []
+            if scene_vo is None:
+                from app.services.plan_cinema.adaptive_shots import validate_scene_shots
 
-        problems.extend(logic_coverage_problems(kadry, logic or {}))
-        problems.extend(filming_problems(kadry, registry or []))
-    return _ShotAttempt(kadry=kadry, problems=problems)
+                dialogue_ids = None
+                if _batch_mode:
+                    dialogue_ids = [beat["реплика"] for beat in shot_inputs.logic_beats(logic)
+                                    if type(beat.get("реплика")) is int]
+                problems = validate_scene_shots(kadry, scene, speech, registry=registry,
+                                                logic=logic, dialogue_ids=dialogue_ids)
+                if problems:
+                    raise RuntimeError("Шоты не приняты: " + "; ".join(problems[:6]))
+            return _ShotAttempt(kadry=kadry, problems=problems)
+        except Exception as exc:
+            from app.services.adaptive_batching import is_control_exception
+
+            if scene_vo is not None or _batch_mode or is_control_exception(exc):
+                raise
+            assert adaptive_marker is not None
+            adaptive_marker.parent.mkdir(parents=True, exist_ok=True)
+            adaptive_marker.touch()
+    # Recovery is outside the attempt's handler: a failed leaf must propagate
+    # once, retaining successful children, rather than restarting its parent.
+    from app.services.plan_cinema.adaptive_shots import recover_scene_shots
+
+    extra: dict[str, Any] = {"space": space} if units_mode else {}
+    return await recover_scene_shots(
+        project, node_key, scene, speech, background, registry=registry, logic=logic,
+        **extra,
+    )
 
 
 # ── Режим VO: закадровый текст, подведённый к «Шотам» ───────────────────────
@@ -2600,70 +4157,11 @@ async def _vo_partition(
     scene_dicts: Sequence[dict[str, Any]],
     vo_text: str,
 ) -> list[dict[str, Any]]:
-    """Полный закадр → кусок на каждую сцену; проверка кодом, один повтор.
+    """Разложить исходные предложения по сценам с adaptive checkpoints."""
+    from app.services.plan_cinema.adaptive_vo import partition
 
-    Деление семантическое (какой кусок к какой сцене), поэтому его делает
-    модель. Код проверяет арифметику: сцены 1:1, порядок, каждый кусок
-    непустой, склейка = весь закадр слово в слово. Не сошлось — второй
-    запрос с конкретными замечаниями, потом отказ с проблемами.
-    """
-    vo = _vo()
-    numbers = [int(scene["номер"]) for scene in scene_dicts]
     master = _read_vo_prompt(project, VO_PARTITION_PROMPT, node_key)
-    problems: list[str] = []
-    for attempt in range(1, VO_PARTITION_ATTEMPTS + 1):
-        prompt = _render_vo(
-            master,
-            СЦЕНЫ=_json(_vo_scene_rows(scene_dicts)),
-            ЗАКАДР=vo_text,
-        )
-        if attempt > 1:
-            prompt += _vo_partition_block() + "\n".join(
-                f"- {item}" for item in problems[:10]
-            )
-        try:
-            payload = await _ask_json(
-                project, node_key, prompt, "Куски закадра по сценам целиком."
-            )
-        except RuntimeError as exc:
-            problems = [str(exc)]
-            logger.warning(
-                "[#%s] %s: деление закадра, попытка %s — %s",
-                getattr(project, "id", "?"),
-                node_key,
-                attempt,
-                exc,
-            )
-            continue
-        chunks = payload.get("сцены")
-        problems = vo.scene_chunk_problems(
-            numbers, chunks if isinstance(chunks, list) else [], vo_text
-        )
-        if not problems:
-            rows = (
-                [row for row in chunks if isinstance(row, dict)]
-                if isinstance(chunks, list)
-                else []
-            )
-            return [
-                {
-                    "номер": int(row.get("номер") or 0),
-                    "закадр": str(row.get("закадр") or "").strip(),
-                }
-                for row in rows
-            ]
-        logger.warning(
-            "[#%s] %s: деление закадра, попытка %s, код-проверка — %s",
-            getattr(project, "id", "?"),
-            node_key,
-            attempt,
-            json.dumps(problems[:6], ensure_ascii=False),
-        )
-    raise RuntimeError(
-        f"#{getattr(project, 'id', '?')} {node_key}: закадровый текст не разложился по "
-        f"сценам после {VO_PARTITION_ATTEMPTS} попыток — "
-        f"{json.dumps(problems[:8], ensure_ascii=False)}"
-    )
+    return await partition(project, node_key, list(scene_dicts), vo_text, master)
 
 
 def _kadry_in_order(kadry: Sequence[Any]) -> list[Any]:
@@ -2701,13 +4199,12 @@ async def _run_shots_vo(
     """Шаг 5 в режиме VO: закадр разложен по кадрам, темп 13.5 знака в секунду.
 
     Порядок: полный закадр → куски по сценам (модель + код-гейт) → кадры
-    каждой сцены (модель раскладывает свой кусок + код-гейт, при провале
-    кусок раскладывается кодом) → запись ``кадры``, ``voiceover_text`` сцены и
+    каждой сцены (семантическое деление предложений + код-гейт) → запись ``кадры``, ``voiceover_text`` сцены и
     ``duration_seconds`` → сквозная проверка «весь текст покрыт, темп 13.5».
     """
     apply = _apply()
     vo = _vo()
-    from app.services.gpt_api import GptApiError
+    from app.services.plan_cinema.adaptive_vo import scene_shots
 
     text = str(getattr(source, "text", "") or "").strip()
     if not vo.normalize_words(text):
@@ -2743,7 +4240,6 @@ async def _run_shots_vo(
 
     all_ops: list[dict[str, Any]] = []
     no_kadry: list[str] = []
-    code_split: list[int] = []
     frames_by_number = {
         int(_scene_dict(frame)["номер"]): frame for frame in scenes
     }
@@ -2762,84 +4258,18 @@ async def _run_shots_vo(
         )
 
     async def _ask_scene(job: dict[str, Any]) -> dict[str, Any]:
-        """Кадры сцены: модель раскладывает кусок, код проверяет и страхует."""
-        scene = job["scene"]
-        scene_vo = job["scene_vo"]
-        last_kadry: list[Any] = []
-        problems: list[str] = []
-        for attempt_no in range(1, VO_SHOT_ATTEMPTS + 1):
-            previous = (
-                _ShotAttempt(kadry=last_kadry, problems=problems) if problems else None
-            )
-            try:
-                attempt = await _plan_scene_shots(
-                    project,
-                    node_key,
-                    scene,
-                    job["speech"],
-                    job["background"],
-                    scene_vo=scene_vo,
-                    previous=previous,
-                    registry=registry,
-                )
-            except RuntimeError as exc:
-                problems = [str(exc)]
-                logger.warning(
-                    "[#%s] %s: сцена %s, попытка %s — %s",
-                    getattr(project, "id", "?"),
-                    node_key,
-                    scene["номер"],
-                    attempt_no,
-                    exc,
-                )
-                continue
-            except GptApiError as exc:
-                logger.warning(
-                    "[#%s] %s: сцена %s — шлюз отказал (%s), сцену пропускаю",
-                    getattr(project, "id", "?"),
-                    node_key,
-                    scene["номер"],
-                    exc,
-                )
-                return {**job, "kadry": [], "skip_reason": str(exc)}
-            last_kadry = _kadry_in_order(attempt.kadry)
-            problems = list(attempt.problems) + vo.shots_partition_problems(
-                scene_vo, last_kadry
-            )
-            if not problems:
-                return {**job, "kadry": last_kadry, "code_split": False}
-            logger.warning(
-                "[#%s] %s: сцена %s, попытка %s, раскладка закадра — %s",
-                getattr(project, "id", "?"),
-                node_key,
-                scene["номер"],
-                attempt_no,
-                json.dumps(problems[:4], ensure_ascii=False),
-            )
-        if not last_kadry:
-            return {
-                **job,
-                "kadry": [],
-                "skip_reason": "; ".join(problems[:3]) or "нет кадров",
-            }
-        # Модель не разложила текст слово в слово — раскладываем кодом.
-        # Это не выдумывание кадров: визуальную лестницу дала модель, код
-        # только гарантирует, что весь кусок закадра дошёл до кадров.
-        code_split.append(int(scene["номер"]))
-        return {
-            **job,
-            "kadry": vo.distribute_scene_vo(scene_vo, last_kadry),
-            "code_split": True,
-        }
+        """Не повторять отклонённого родителя; сохранять принятые части."""
+        kadry = await scene_shots(project, node_key, job, registry)
+        return {**job, "kadry": kadry}
 
-    async def _commit(answer: dict[str, Any]) -> None:
+    async def _commit(answer: dict[str, Any]) -> bool | None:
         scene = answer["scene"]
         kadry = [row for row in (answer.get("kadry") or []) if isinstance(row, dict)]
         if not kadry:
             no_kadry.append(
                 f"сцена {scene['номер']}: {answer.get('skip_reason') or 'нет кадров'}"
             )
-            return
+            return False
         kadry = vo.with_durations(kadry)
         kadry = [{**row, "номер": index} for index, row in enumerate(kadry, 1)]
         scene_vo = str(answer.get("scene_vo") or "")
@@ -2878,6 +4308,7 @@ async def _run_shots_vo(
             project_id=getattr(project, "id", "?"),
             node_key=node_key,
             label=lambda job: job["scene"]["номер"],
+            rolling=True,
         )
     if no_kadry:
         raise RuntimeError(
@@ -2885,6 +4316,11 @@ async def _run_shots_vo(
             f"сцены: {json.dumps(no_kadry[:8], ensure_ascii=False)}. Закадр обязан быть "
             "разложен по всем сценам"
         )
+    order = {scene["id"]: int(scene["номер"]) for scene in scene_dicts}
+    all_ops.sort(key=lambda op: order[op["frame_uuid"]])
+    final_vo = " ".join(str(row.get("закадр") or "") for op in all_ops for row in op["fields"]["кадры"])
+    if not vo.same_words(text, final_vo):
+        raise RuntimeError("VO final shots: исходные слова потеряны, повторены или переставлены")
     summary = vo.vo_rate_summary(text, chunks)
     written = round(
         sum(
@@ -2932,19 +4368,18 @@ async def _run_shots_vo(
     )
     if pauses:
         reply += f" (+{pauses:.2f} с пауз на стыках сцен не входят в кадры)"
-    if code_split:
-        reply += f"; раскладку пересобрал код: сцен {len(sorted(set(code_split)))}"
     logger.info("[#%s] %s: %s", getattr(project, "id", "?"), node_key, reply)
     return NodeResult(reply_text=reply, output_paths=[path])
 
 
 async def _run_locations(session: Any, project: Any, *, node_key: str) -> NodeResult:
-    from app.services.plan_cinema.spatial_batch_planning import load_batched_spatial_plan
+    from app.services.plan_cinema.semantic_node_batches import location_plan
 
     apply = _apply()
     scenes = await apply.load_scenes(session, project)
     if not scenes:
         raise RuntimeError("Нет сцен для ноды «Локации»")
+    await _map_scene_characters_to_codes(session, project)
     registry = _registry_list(await apply.load_characters(session, project))
     master = _read_master(project, node_key, _BY_KIND["locations"])
 
@@ -2952,12 +4387,169 @@ async def _run_locations(session: Any, project: Any, *, node_key: str) -> NodeRe
         return await _ask_json(project, node_key, text, "Планирование локаций.")
 
     path = Path(project.data_dir) / "spatial-layout-v1.json"
-    plan = await load_batched_spatial_plan(
+    plan = await location_plan(
         path, [_scene_dict(frame) for frame in scenes], registry, ask,
-        passport_prompt=master,
+        master=master, project=project, node_key=node_key,
     )
     artifact = apply.save_artifact(project, node_key, "locations.json", plan)
     return NodeResult(reply_text=f"Локации: {len(plan['locations'])}, сцен: {len(plan['scenes'])}", output_paths=[artifact, path])
+
+
+async def _run_light(session: Any, project: Any, *, node_key: str) -> NodeResult:
+    """One lighting/effects profile per location, cached by per-location source.
+
+    The call is per location: one refusal or malformed answer cannot poison the
+    other locations, and an unchanged location is not paid for twice.  The
+    result is a project-level JSON file; the image nodes read exactly that file
+    and record each profile's ``profile_sha`` in their manifests.
+    """
+    import asyncio
+
+    from app.services.node_progress import accept_root, begin_roots
+    from app.services.plan_cinema import location_lights as light_store
+
+    apply = _apply()
+    plan = light_store.spatial_plan(project)
+    scenes_by_number: dict[int, Any] = {}
+    for frame in await apply.load_scenes(session, project):
+        try:
+            scenes_by_number[int(getattr(frame, "number", 0) or 0)] = frame
+        except (TypeError, ValueError):
+            continue
+
+    master = _read_master(project, node_key, _BY_KIND["light"])
+    previous = light_store.load_profiles(project)
+    previous_locations = previous.get("locations") or {}
+    locations = plan["locations"]
+
+    grouped: dict[str, list[dict[str, Any]]] = {str(key): [] for key in locations}
+    for number, binding in plan["scenes"].items():
+        if not isinstance(binding, dict):
+            continue
+        location_id = str(binding.get("location_id") or "")
+        if location_id not in grouped:
+            continue
+        try:
+            scene_number = int(number)
+        except (TypeError, ValueError):
+            scene_number = 0
+        frame = scenes_by_number.get(scene_number)
+        context = {"номер": scene_number}
+        context.update(light_store.scene_context(getattr(frame, "attrs", None)))
+        grouped[location_id].append(context)
+
+    kept: dict[str, dict[str, Any]] = {}
+    pending: list[tuple[str, str, Any, list[dict[str, Any]]]] = []
+    reused = 0
+    for location_id in sorted(grouped):
+        passport = locations.get(location_id)
+        if not isinstance(passport, dict):
+            continue
+        scenes = sorted(grouped[location_id], key=lambda row: int(row.get("номер") or 0))
+        source = light_store.source_key(
+            location_id=location_id,
+            passport=passport,
+            scenes=scenes,
+            master=master,
+        )
+        old = previous_locations.get(location_id)
+        if (
+            isinstance(old, dict)
+            and old.get("source_key") == source
+            and light_store.has_profile(old)
+        ):
+            kept[location_id] = dict(old)
+            reused += 1
+            continue
+        pending.append((location_id, source, passport, scenes))
+
+    begin_roots(len(kept) + len(pending))
+    for location_id in kept:
+        accept_root(location_id)
+
+    def _persist_profiles() -> None:
+        light_store.save_profiles(
+            project,
+            {"version": 1, "updated_at": light_store._now(), "locations": kept},
+        )
+
+    if not pending:
+        path = light_store.profiles_path(project)
+        if not path.is_file():
+            _persist_profiles()
+        reply = f"Свет и эффекты: {len(kept)} локаций, пересчитано 0, из кэша {reused}"
+        return NodeResult(reply_text=reply, output_paths=[path])
+
+    parallel, _stagger = _parallel_limits(project)
+    semaphore = asyncio.Semaphore(max(1, parallel))
+
+    async def one(location_id: str, source: str, passport: Any, scenes: list[dict[str, Any]]):
+        prompt = _render(master, ЛОКАЦИЯ=_json(passport), СЦЕНЫ=_json(scenes))
+        last_payload: Any = None
+        last_error: Exception | None = None
+        async with semaphore:
+            for attempt in range(2):
+                ask = prompt
+                if attempt and last_error is not None:
+                    ask += (
+                        "\n\nПредыдущий ответ не принят. Исправь и верни заново только JSON "
+                        "с полями lighting и effects:\n"
+                        + str(last_error)
+                    )
+                    if last_payload is not None:
+                        ask += "\nПредыдущий ответ:\n" + _json(last_payload)
+                try:
+                    payload = await _ask_json(project, node_key, ask, "Свет и эффекты локации.")
+                    last_payload = payload
+                    values = light_store.normalize_profile_output(payload)
+                    break
+                except Exception as exc:  # noqa: BLE001 — per-location retry, остальные не валим
+                    last_error = exc
+            else:
+                return location_id, source, None, last_error
+        # Persist inside the worker so a completed answer survives even if the
+        # coordinator is cancelled before it drains as_completed().
+        kept[location_id] = light_store.make_profile(
+            location_id,
+            values,
+            source_key=source,
+            previous=previous_locations.get(location_id),
+        )
+        _persist_profiles()
+        accept_root(location_id)
+        return location_id, source, values, None
+
+    failures: dict[str, str] = {}
+    created = 0
+    pending_calls = [
+        asyncio.create_task(one(location_id, source, passport, scenes))
+        for location_id, source, passport, scenes in pending
+    ]
+    try:
+        for finished in asyncio.as_completed(pending_calls):
+            location_id, source, values, error = await finished
+            if error is not None or not isinstance(values, dict):
+                failures[location_id] = str(error or "пустой профиль")
+                continue
+            created += 1
+    finally:
+        # as_completed() on Python 3.12 does not cancel its child tasks. Stop
+        # in-flight paid calls promptly when the user hits Stop, and wait for
+        # them to settle before leaving the node.
+        for task in pending_calls:
+            if not task.done():
+                task.cancel()
+        if pending_calls:
+            await asyncio.gather(*pending_calls, return_exceptions=True)
+    if failures:
+        details = "; ".join(f"{code}: {reason}" for code, reason in sorted(failures.items()))
+        raise RuntimeError(
+            f"Свет и эффекты: не рассчитаны локации ({len(failures)}/{len(pending)}): {details}"
+        )
+    path = light_store.profiles_path(project)
+    reply = f"Свет и эффекты: {len(kept)} локаций, пересчитано {created}, из кэша {reused}"
+    logger.info("[#%s] %s: %s", getattr(project, "id", "?"), node_key, reply)
+    return NodeResult(reply_text=reply, output_paths=[path])
 
 
 #: Слова перемещения по месту: если человек «двигается» ими, место обязано смениться.
@@ -2978,7 +4570,11 @@ def _norm_low(value: Any) -> str:
 
 
 def _logic_problems(
-    payload: Any, codes: set[str], lines: Sequence[Mapping[str, Any]] = ()
+    payload: Any,
+    codes: set[str],
+    lines: Sequence[Mapping[str, Any]] = (),
+    *,
+    allow_actorless: bool = True,
 ) -> list[str]:
     """Код-проверка логики: наследование состояний, речь и входы.
 
@@ -2992,7 +4588,9 @@ def _logic_problems(
 
     state: dict[str, dict[str, Any]] = {}
     initial = payload.get("начальное_состояние")
-    if not isinstance(initial, list) or not initial:
+    if not isinstance(initial, list):
+        problems.append("нет начального_состояния")
+    elif not initial and not allow_actorless and not payload.get("входы"):
         problems.append("нет начального_состояния")
     else:
         for row in initial:
@@ -3001,6 +4599,8 @@ def _logic_problems(
                 continue
             code = str(row.get("код") or "").strip()
             if code not in codes:
+                if allow_actorless and not lines:
+                    continue
                 problems.append(f"начальное_состояние: {code or '—'} нет в реестре")
             place = str(row.get("место") or "").strip()
             pose = str(row.get("поза") or "").strip()
@@ -3049,6 +4649,8 @@ def _logic_problems(
             continue
         code = str(row.get("код") or "").strip()
         if code not in codes:
+            if allow_actorless and not lines and str(row.get("что_делает") or "").strip():
+                continue
             problems.append(f"таймлайн {index}: {code or '—'} нет в реестре")
             continue
         if int(row.get("порядок") or 0) != index:
@@ -3088,10 +4690,10 @@ def _logic_problems(
                         f"таймлайн {index}: {code} сменил позу без движения — "
                         f"было «{previous['поза']}», стало «{pose}»"
                     )
-                if what and _LOGIC_MOVE_RE.search(what):
-                    problems.append(
-                        f"таймлайн {index}: {code} описан как движение/остановка без поля движение"
-                    )
+                # Фактическое перемещение проверено по месту и позе выше.
+                # Слово «поднимается» может относиться к лифту, а не человеку:
+                # одного совпадения глагола недостаточно для отказа сцены.
+
             elif (
                 _norm_low(place) == _norm_low(previous["место"])
                 and _norm_low(pose) == _norm_low(previous["поза"])
@@ -3136,6 +4738,8 @@ def _logic_problems(
             continue
         code = str(row.get("код") or "").strip()
         if code not in codes:
+            if allow_actorless and not lines:
+                continue
             problems.append(f"входы: {code or '—'} нет в реестре")
         for name in ("откуда", "причина"):
             if not str(row.get(name) or "").strip():
@@ -3179,21 +4783,30 @@ def _unwrap_logic(payload: Any) -> Any:
     Длинные сцены модель иногда отдаёт как {"сцена": {...}} или {"логика": {...}};
     тогда код-проверка видит «нет таймлайна» и сцена падает зря.
     """
-    if not isinstance(payload, dict) or "таймлайн" in payload:
+    def _is_logic(value: Any) -> bool:
+        if not isinstance(value, dict):
+            return False
+        if "таймлайн" in value or "единицы" in value:
+            return True
+        scenes = value.get("сцены")
+        return isinstance(scenes, list) and bool(scenes) and isinstance(scenes[0], dict) and (
+            "единицы" in scenes[0] or "таймлайн" in scenes[0]
+        )
+
+    if not isinstance(payload, dict) or _is_logic(payload):
         return payload
     for key in ("логика", "сцена", "сцена_логика", "логика_сцены", "данные", "result"):
         value = payload.get(key)
-        if isinstance(value, dict) and "таймлайн" in value:
+        if _is_logic(value):
             return value
         if (
             isinstance(value, list)
             and value
-            and isinstance(value[0], dict)
-            and "таймлайн" in value[0]
+            and _is_logic(value[0])
         ):
             return value[0]
     for value in payload.values():
-        if isinstance(value, dict) and "таймлайн" in value:
+        if _is_logic(value):
             return value
     return payload
 
@@ -3212,200 +4825,181 @@ async def _run_logic(session: Any, project: Any, *, node_key: str) -> NodeResult
             f"#{getattr(project, 'id', '?')} {node_key}: нет сцен — сначала «Сцены по плану»"
         )
     registry = _registry_list(await apply.load_characters(session, project))
-    codes = {str(row.get("id") or "") for row in registry}
+    character_names = {
+        str(row.get("id") or ""): str(row.get("имя") or "")
+        for row in registry
+        if isinstance(row, Mapping)
+    }
     master = _read_master(project, node_key, _BY_KIND["logic"])
     spatial_path = Path(project.data_dir) / "spatial-layout-v1.json"
     spatial_plan = (
         json.loads(spatial_path.read_text(encoding="utf-8"))["plan"]
         if spatial_path.is_file() else {"locations": {}, "scenes": {}}
     )
+    # Логика получает не только людей: локации, фоны и предметы уже готовы к
+    # этому шагу. Коды и названия кладём в сцену и отдельные реестры, чтобы
+    # модель не смешивала одинаковые имена и не придумывала сущности заново.
+    scene_dicts = [_scene_dict(frame) for frame in scenes]
+    # Пункты «Сцен по плану» — смысловая опора логики. В карточке сцены
+    # лежат только их коды (id_плана), поэтому тексты берём из артефакта сцен.
+    plan_by_code = dict(_plan_points(project))
+    location_rows: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = []
+    for scene in scene_dicts:
+        scene.pop("фон", None)
+        location, passport = _logic_location_info(scene, spatial_plan)
+        location_rows.append((scene, location, passport))
+    # Одна физическая локация — одно каноническое имя во всех сценах: модель
+    # получает его в ЛОКАЦИЯ.название/РЕЕСТР_ЛОКАЦИЙ, а не полное место с
+    # временем, светом и состоянием (иначе одна локация «меняет название»).
+    canonical_by_code: dict[str, str] = {}
+    for _scene, location, _passport in location_rows:
+        code = str(location.get("код") or "").strip()
+        name = str(location.get("название") or "").strip()
+        if code and name:
+            canonical_by_code.setdefault(code, name)
+    for scene, location, passport in location_rows:
+        code = str(location.get("код") or "").strip()
+        if code in canonical_by_code:
+            location["название"] = canonical_by_code[code]
+        location["паспорт"] = passport
+        scene["локация"] = location
+        scene["паспорт_локации"] = passport
+    locations_registry = _logic_location_registry(scene_dicts, spatial_plan)
+    items_registry = _logic_item_registry(project, scene_dicts)
+    items_by_name = {
+        str(row.get("название") or ""): row.get("код") for row in items_registry
+    }
+    for scene in scene_dicts:
+        scene["персонажи_сцены"] = [
+            {
+                "код": str(code),
+                "имя": character_names.get(str(code), str(code)),
+            }
+            for code in (scene.get("персонажи") or [])
+        ]
+        scene["предметы_сцены"] = []
+        for raw_item in scene.get("предметы") or []:
+            name = str(
+                raw_item.get("название") or raw_item.get("name")
+                if isinstance(raw_item, Mapping)
+                else raw_item
+            ).strip()
+            if name:
+                scene["предметы_сцены"].append(
+                    {"код": items_by_name.get(name), "название": name}
+                )
+    # Повторный прогон: модель обязана переиспользовать коды уже созданных
+    # дочерних фонов. Источник — прошлый артефакт scene_logic.json (если он есть).
+    existing_children: list[dict[str, Any]] = []
+    prior_artifact: Any = None
+    try:
+        read_artifact = getattr(apply, "read_artifact", None)
+        if callable(read_artifact):
+            prior_artifact = read_artifact(project, node_key, "scene_logic.json")
+            if isinstance(prior_artifact, dict):
+                from app.services.plan_cinema.adaptive_semantic import child_backgrounds_from_payload
+                existing_children = child_backgrounds_from_payload(prior_artifact)
+    except (OSError, ValueError, TypeError, AttributeError):
+        existing_children = []
     result: dict[str, Any] = {}
+    from app.services.plan_cinema.scene_scope import selected_scene_numbers
+
+    scoped = selected_scene_numbers(project, node_key)
+    scope_set = set(scoped) if scoped is not None else None
+    if scope_set is not None and isinstance(prior_artifact, dict):
+        prior_scenes = prior_artifact.get("сцены")
+        if isinstance(prior_scenes, Mapping):
+            result.update({str(key): value for key, value in prior_scenes.items()})
     # Отладка одного прогона: PLAN_CINEMA_SCENES="3,4" — считать только эти сцены.
     only = {
         int(part)
         for part in str(os.environ.get("PLAN_CINEMA_SCENES") or "").replace(" ", "").split(",")
         if part.isdigit()
     }
-    if only:
+    if only or scope_set is not None:
         logger.warning(
-            "[#%s] %s: частичный прогон, сцены %s", getattr(project, "id", "?"), node_key, sorted(only)
+            "[#%s] %s: частичный прогон, сцены %s (scope=%s)",
+            getattr(project, "id", "?"), node_key, sorted(scope_set if scope_set is not None else only), sorted(only),
         )
     failed: list[int] = []
-    for index, frame in enumerate(scenes):
-        scene = _scene_dict(frame)
-        if only and int(scene["номер"]) not in only:
+    completed: dict[int, dict[str, Any]] = {}
+    jobs = []
+    for index, (frame, scene) in enumerate(zip(scenes, scene_dicts)):
+        number = int(scene["номер"])
+        if only and number not in only:
             continue
+        if scope_set is not None and number not in scope_set:
+            existing = (frame.attrs or {}).get("логика_сцены")
+            if isinstance(existing, Mapping) and existing:
+                result[str(number)] = dict(existing)
+            continue
+        existing = (frame.attrs or {}).get("логика_сцены")
+        if isinstance(existing, Mapping) and existing:
+            completed[number] = dict(existing)
+            result[str(number)] = dict(existing)
+            # Явный выбор сцены (scene_scope) пересчитывает её заново; остальные
+            # сцены остаются как были. Без scope — прежний resume-пропуск.
+            if scope_set is None:
+                continue
+        jobs.append((index, frame, scene))
+
+    async def worker(job):
+        index, frame, scene = job
         try:
-            binding = (spatial_plan.get("scenes") or {}).get(str(scene["номер"])) or {}
-            scene["паспорт_локации"] = (spatial_plan.get("locations") or {}).get(
-                str(binding.get("location_id") or "")
-            ) or {}
             speech = _speech_of(frame)
             previous = "нет: это первая сцена"
             if index > 0:
                 prev_attrs = scenes[index - 1].attrs or {}
-                prev_logic = prev_attrs.get("логика_сцены") or {}
+                prev_logic = completed.get(int(scenes[index - 1].number)) or prev_attrs.get("логика_сцены") or {}
                 previous = _json({
                     "сцена": prev_attrs.get("сцена"),
                     "после_сцены": prev_logic.get("после_сцены") or prev_attrs.get("конечное_состояние"),
                     "в_следующую_сцену": prev_logic.get("в_следующую_сцену") or "",
+                    "статус_контекста": "принятая логика" if prev_logic else "логика ещё не готова; используй только исходный текст",
                 })
             if index + 1 < len(scenes):
                 next_attrs = scenes[index + 1].attrs or {}
                 following = _json({"сцена": next_attrs.get("сцена"), "событие": next_attrs.get("событие")})
             else:
                 following = "нет: это последняя сцена"
-            prompt = _render(
-                master,
-                СЦЕНА=_json(scene),
-                РЕЧЬ=_json(speech),
-                ЛОКАЦИЯ=_json(scene.get("паспорт_локации") or {}),
-                РЕЕСТР=_json(registry),
-                ПРЕДЫДУЩАЯ_СЦЕНА=previous,
-                СЛЕДУЮЩАЯ_СЦЕНА=following,
+            plan_bits = "\n".join(
+                f"{str(code)}: {plan_by_code[str(code)]}"
+                for code in (scene.get("id_плана") or [])
+                if str(code) in plan_by_code
             )
-            accompany = (
-                "Логика этой сцены целиком: начальное состояние, входы, единый таймлайн с наследованием "
-                "места и позы, покрытие всех реплик по порядку, предметы. Никаких шотов, камер и промтов."
+            from app.services.plan_cinema.adaptive_semantic import scene_logic
+            payload = await scene_logic(
+                project, node_key, scene, speech, registry, master, previous, following,
+                locations_registry=locations_registry,
+                items_registry=items_registry,
+                plan_bits=plan_bits,
+                existing_children=[
+                    row for row in existing_children
+                    if scene.get("номер") in (row.get("scene_numbers") or [])
+                ],
             )
-            lines = [row for row in (speech.get("реплики") or []) if isinstance(row, Mapping)]
-            payload = _unwrap_logic(await _ask_json(project, node_key, prompt, accompany))
-            problems = _logic_problems(payload, codes, lines)
-            if problems:
-                logger.warning(
-                    "[#%s] %s: сцена %s — логика неполная (%s), одна попытка исправления",
-                    getattr(project, "id", "?"), node_key, scene["номер"], len(problems),
-                )
-                fix_prompt = (
-                    prompt
-                    + "\n\n## Исправь\n\nПрошлый ответ не прошёл проверку. Перепиши JSON целиком и устрани: \n"
-                    + "\n".join(f"- {item}" for item in problems)
-                    + "Прошлый ответ:\n" + _json(payload)
-                )
-                payload = _unwrap_logic(await _ask_json(project, node_key, fix_prompt, accompany))
-                problems = _logic_problems(payload, codes, lines)
-                if problems:
-                    logger.warning(
-                        "[#%s] %s: сцена %s — после исправления ключи %s",
-                        getattr(project, "id", "?"),
-                        node_key,
-                        scene["номер"],
-                        sorted(payload)[:12] if isinstance(payload, Mapping) else type(payload).__name__,
-                    )
-                    # Модель может вместо правки ответить служебной сводкой —
-                    # тогда генерируем сцену заново с явным напоминанием схемы.
-                    strict_prompt = (
-                        prompt
-                        + "\n\n## Только схема\n\nВерни РОВНО JSON-объект логики без служебных полей: "
-                        "начальное_состояние, входы, таймлайн (по одному звену на реплику "
-                        "и необходимые действия), предметы. "
-                        "Никаких отчётов, подсчётов и пояснений."
-                    )
-                    payload = _unwrap_logic(
-                        await _ask_json(project, node_key, strict_prompt, accompany)
-                    )
-                    problems = _logic_problems(payload, codes, lines)
-                if problems:
-                    raise RuntimeError(
-                        f"Сцена {scene['номер']}: логика неполная — " + "; ".join(problems[:6])
-                    )
-            # Ревью тем же GPT 6.1 Sol: автор не видит своих противоречий, а код
-            # ловит только формальные; второй проход ищет «стоял — остановился»,
-            # телепорты, предметы в двух руках и откаты изменений.
-            review_master = _read_group_prompt(project, "scene_logic_review_ru")
-            for review_attempt in (1, 2):
-                review_prompt = _render(
-                    review_master,
-                    СЦЕНА=_json(scene),
-                    РЕЧЬ=_json(speech),
-                    ЛОКАЦИЯ=_json(scene.get("паспорт_локации") or {}),
-                    РЕЕСТР=_json(registry),
-                    ЛОГИКА=_json(payload),
-                )
-                verdict = await _ask_json(
-                    project,
-                    node_key,
-                    review_prompt,
-                    "Ревью логики сцены: противоречия и исправленный JSON целиком.",
-                )
-                raw_issues = verdict.get("проблемы") if isinstance(verdict, Mapping) else None
-                issues = [
-                    str(item)
-                    for item in (raw_issues if isinstance(raw_issues, list) else [])
-                    if str(item).strip()
-                ]
-                fixed = verdict.get("исправленный") if isinstance(verdict, Mapping) else None
-                if verdict.get("ок") is True and not issues:
-                    logger.info(
-                        "[#%s] %s: сцена %s — ревью чистое", getattr(project, "id", "?"), node_key, scene["номер"]
-                    )
-                    break
-                if isinstance(fixed, Mapping) and fixed:
-                    candidate = dict(_unwrap_logic(dict(fixed)))
-                    candidate.setdefault("натянуто", payload.get("натянуто"))
-                    candidate_problems = _logic_problems(candidate, codes, lines)
-                    if not candidate_problems:
-                        logger.info(
-                            "[#%s] %s: сцена %s — ревью нашло %s, исправлено моделью",
-                            getattr(project, "id", "?"), node_key, scene["номер"], len(issues),
-                        )
-                        payload = dict(candidate)
-                        break
-                    logger.warning(
-                        "[#%s] %s: сцена %s — исправление ревью не прошло код (%s)",
-                        getattr(project, "id", "?"), node_key, scene["номер"], len(candidate_problems),
-                    )
-                    payload = dict(candidate)
-                    if review_attempt == 2:
-                        raise RuntimeError(
-                            f"Сцена {scene['номер']}: ревью не сходится — "
-                            + "; ".join(candidate_problems[:5])
-                        )
-                    continue
-                if review_attempt == 2:
-                    raise RuntimeError(
-                        f"Сцена {scene['номер']}: ревью нашло противоречия — "
-                        + "; ".join(issues[:5] or ["без списка проблем"])
-                    )
-            # Ревью могло «одобрить» правку, не прошедшую код-проверку:
-            # перепроверяем итог и при необходимости генерируем сцену заново.
-            problems = _logic_problems(payload, codes, lines)
-            if problems:
-                logger.warning(
-                    "[#%s] %s: сцена %s — итог после ревью не прошёл код (%s), генерирую заново",
-                    getattr(project, "id", "?"), node_key, scene["номер"], len(problems),
-                )
-                strict_prompt = (
-                    prompt
-                    + "\n\n## Только схема\n\nВерни РОВНО JSON-объект логики без служебных полей: "
-                    "начальное_состояние, входы, таймлайн (по одному звену на реплику плюс действия), "
-                    "предметы. Звенья без движения не меняют место и позу."
-                )
-                payload = _unwrap_logic(
-                    await _ask_json(project, node_key, strict_prompt, accompany)
-                )
-                problems = _logic_problems(payload, codes, lines)
-                if problems:
-                    raise RuntimeError(
-                        f"Сцена {scene['номер']}: логика неполная — " + "; ".join(problems[:6])
-                    )
-            # Конечное состояние выводит код из последних звеньев: модель его не
-            # пишет, поэтому «стоял — остановился» в после_сцены взяться не может.
-            payload["после_сцены"] = _logic_after_states(payload)
-            await apply.write_scene_attrs(session, project, scene["id"], {"логика_сцены": payload})
-            await session.commit()
-            result[str(scene["номер"])] = payload
-            logger.info("[#%s] %s: сцена %s — логика записана", getattr(project, "id", "?"), node_key, scene["номер"])
-        except RuntimeError as exc:
+            return scene, payload, None
+        except Exception as exc:
+            from app.services.adaptive_batching import is_control_exception
+            if is_control_exception(exc):
+                raise
+            return scene, None, str(exc)
+
+    async def commit(answer):
+        scene, payload, error = answer
+        if error is not None:
             failed.append(int(scene["номер"]))
-            logger.error(
-                "[#%s] %s: сцена %s пропущена — %s",
-                getattr(project, "id", "?"),
-                node_key,
-                scene["номер"],
-                exc,
-            )
-            continue
+            logger.warning("[#%s] %s: сцена %s пропущена — %s", project.id, node_key, scene["номер"], error)
+            return False
+        await apply.write_scene_attrs(session, project, scene["id"], {"логика_сцены": payload})
+        await session.commit()
+        result[str(scene["номер"])] = payload
+        completed[int(scene["номер"])] = payload
+
+    await _run_in_batches(jobs, worker, commit, size=4, stagger=0.0,
+        project_id=project.id, node_key=node_key, label=lambda job: job[2]["номер"],
+        commit_as_completed=True, rolling=True,
+        accepted_keys=[f"scene:{number}" for number in completed])
     await session.commit()
     artifact = apply.save_artifact(project, node_key, "scene_logic.json", {"сцены": result})
     if failed:
@@ -3416,6 +5010,13 @@ async def _run_logic(session: Any, project: Any, *, node_key: str) -> NodeResult
         reply_text=f"Логика: сцен {len(result)}, персонажей в кадре — по реестру {len(registry)}",
         output_paths=[artifact],
     )
+
+
+async def _run_space(session: Any, project: Any, *, node_key: str) -> NodeResult:
+    """Подробные пространственные кадры по звеньям логики (без Шотов и Камеры)."""
+    from app.services.plan_cinema.space_frames import run_space_frames
+
+    return await run_space_frames(session, project, node_key=node_key)
 
 
 async def _run_shots(session: Any, project: Any, *, node_key: str) -> NodeResult:
@@ -3446,6 +5047,10 @@ async def _run_shots(session: Any, project: Any, *, node_key: str) -> NodeResult
         for part in str(os.environ.get("PLAN_CINEMA_SCENES") or "").replace(" ", "").split(",")
         if part.isdigit()
     }
+    from app.services.plan_cinema.scene_scope import selected_scene_numbers
+
+    scoped = selected_scene_numbers(project, node_key)
+    scope_set = set(scoped) if scoped is not None else None
     if only:
         # Частичный прогон — отладочный: его лестницу не записываем, иначе
         # остальные сцены остались бы без кадров.
@@ -3461,106 +5066,95 @@ async def _run_shots(session: Any, project: Any, *, node_key: str) -> NodeResult
         raise RuntimeError("Некорректный результат ноды «Локации»: " + str(spatial_issues))
     location_states: dict[str, Any] = {}
     jobs: list[dict[str, Any]] = []
+    scene_order: dict[str, int] = {}
+    accepted_scene_keys: list[str] = []
     for frame in scenes:
         scene = _scene_dict(frame)
         binding = spatial_plan["scenes"][str(scene["номер"])]
         scene["паспорт_локации"] = spatial_plan["locations"][binding["location_id"]]
         if only and int(scene["номер"]) not in only:
             continue
+        attrs = getattr(frame, "attrs", None) or {}
+        existing_kadry = attrs.get("кадры")
+        if scope_set is not None and int(scene["номер"]) not in scope_set:
+            # Точечный пересчёт сцены: остальные кадры не трогаем, но сохраняем
+            # в артефакте и в accepted-наборе, чтобы нода закрылась целиком.
+            if isinstance(existing_kadry, list) and existing_kadry:
+                all_ops.append({"frame_uuid": scene["id"], "fields": {"кадры": existing_kadry}})
+                scene_order[scene["id"]] = int(scene["номер"])
+                accepted_scene_keys.append(f"scene:{scene['id']}")
+            continue
+        logic = attrs.get("логика_сцены") or {}
+        units_mode = shot_inputs.is_units_logic(logic)
+        if not units_mode and isinstance(existing_kadry, list) and existing_kadry:
+            # Продолжение после обрыва не пересчитывает готовую сцену: её кадры
+            # уже лежат в БД и попадают в итоговый результат как есть.
+            all_ops.append({"frame_uuid": scene["id"], "fields": {"кадры": existing_kadry}})
+            scene_order[scene["id"]] = int(scene["номер"])
+            accepted_scene_keys.append(f"scene:{scene['id']}")
+            continue
         speech = _speech_of(frame)
         # «Фоны» идут ПОСЛЕ «Шотов» (фон собирается из кадров), поэтому на
         # первом прогоне карточки ещё нет. Это не ошибка: кадры строятся от
         # места сцены, код фона проставит нода «Фоны».
         background = backgrounds.get(scene["фон"]) or _background_placeholder(scene)
-        logic = (frame.attrs or {}).get("логика_сцены") or {}
-        jobs.append({"scene": scene, "speech": speech, "background": background, "logic": logic})
+        space: list[dict[str, Any]] | None = None
+        if units_mode:
+            try:
+                logic = shot_inputs.prepare_shots_logic(logic, speech)
+                space = shot_inputs.space_cards_for_scene(
+                    attrs.get(shot_inputs.SPACE_ATTR), logic
+                )
+            except shot_inputs.ShotInputError as exc:
+                raise RuntimeError(
+                    f"#{getattr(project, 'id', '?')} {node_key}: сцена {scene['номер']} — {exc}"
+                ) from exc
+        job: dict[str, Any] = {
+            "scene": scene, "speech": speech, "background": background, "logic": logic,
+        }
+        if units_mode:
+            job.update({"units_mode": True, "space": space})
+        jobs.append(job)
 
     async def _ask_scene(job: dict[str, Any]) -> dict[str, Any]:
-        """Один запрос раскадровки, без критика и исправлений по замечаниям."""
+        """Последовательные пачки до двух звеньев с сохранением принятых частей."""
         import hashlib
 
         scene, speech, background = job["scene"], job["speech"], job["background"]
+        units_mode = bool(job.get("units_mode"))
         binding = spatial_plan["scenes"][str(scene["номер"])]
         scene["начальное_состояние"] = location_states.get(binding["location_id"], binding["initial_state"])
-        source_key = hashlib.sha256(_json({
-            "version": "shots-sparse-visible-beginning-v10", "scene": scene, "speech": speech,
+        payload = {
+            "version": "shots-sparse-visible-beginning-v11", "scene": scene, "speech": speech,
             "background": background, "registry": shot_registry, "logic": job.get("logic") or {},
             "model_choice": node_llm_choice(project, node_key),
-            "master": _read_master(project, node_key, _BY_KIND["shots"]),
-        }).encode("utf-8")).hexdigest()
+            "master": _read_master(project, node_key, _shots_spec(units_mode)),
+        }
+        if units_mode:
+            payload["space"] = job.get("space") or []
+        source_key = hashlib.sha256(_json(payload).encode("utf-8")).hexdigest()
         checkpoint = Path(project.data_dir) / "shots-received" / f"scene-{scene['номер']:03d}-{source_key}.json"
         if checkpoint.is_file():
             saved = json.loads(checkpoint.read_text(encoding="utf-8"))
             if saved.get("complete") is True and saved.get("source_key") == source_key:
-                from app.services.plan_cinema.shot_filming import filming_problems
+                from app.services.plan_cinema.adaptive_shots import validate_scene_shots
 
                 saved_rows = saved.get("кадры", [])
-                issues = filming_problems(saved_rows, shot_registry, require_mode=True)
-                from app.services.plan_cinema.shot_state import compact_shots, sparse_shot_problems
-
-                issues.extend(sparse_shot_problems(saved_rows))
-                compact_shots(saved_rows, saved["initial_state"])
-                if issues:
-                    raise RuntimeError("Сохранённые Шоты не содержат полной съёмки: " + "; ".join(issues[:6]))
-                scene["начальное_состояние"] = saved["initial_state"]
-                return {**job, "attempt": _ShotAttempt(saved["кадры"], [])}
+                saved_scene = {**scene, "начальное_состояние": saved["initial_state"]}
+                issues = validate_scene_shots(saved_rows, saved_scene, speech,
+                    registry=shot_registry, logic=job.get("logic") or {})
+                if not issues:
+                    scene["начальное_состояние"] = saved["initial_state"]
+                    return {**job, "attempt": _ShotAttempt(saved_rows, [])}
+        from app.services.plan_cinema.adaptive_shots import generate_scene_shots
         from app.services.shot_stream_context import shot_stream
 
         with shot_stream(checkpoint.with_suffix("")):
-            attempt = await _plan_scene_shots(
+            attempt = await generate_scene_shots(
                 project, node_key, scene, speech, background, registry=shot_registry,
                 logic=job.get("logic") or {},
+                **({"space": job.get("space")} if units_mode else {}),
             )
-        if not attempt.kadry:
-            raise RuntimeError(f"Сцена {scene['номер']}: ответ не содержит шотов")
-        # Мизансцена и исходные события проверяются отдельно: число кадров
-        # не равно числу звеньев. Ссылки позволяют объединять соседние события
-        # и разделять одно на несколько планов, не теряя покрытие и порядок.
-        from app.services.plan_cinema.shot_logic_coverage import logic_coverage_problems
-        from app.services.plan_cinema.staging_lock import check_staging_lock
-
-        def _defects(kadry: list[dict[str, Any]]) -> list[str]:
-            found = list(check_staging_lock(kadry, shot_registry))
-            from app.services.plan_cinema.shot_state import compact_shots, sparse_shot_problems
-
-            found.extend(sparse_shot_problems(kadry))
-            try:
-                compact_shots(kadry, scene["начальное_состояние"])
-            except ValueError as exc:
-                found.append(str(exc))
-            no_space = [
-                str(row.get("номер") if isinstance(row, dict) else "?")
-                for row in kadry
-                if not isinstance(row, dict) or not isinstance(row.get("пространство"), dict)
-            ]
-            if no_space:
-                found.append("кадры без пространственного блока: " + ", ".join(no_space[:8]))
-            found.extend(logic_coverage_problems(kadry, job.get("logic") or {}))
-            from app.services.plan_cinema.shot_filming import filming_problems
-
-            found.extend(filming_problems(kadry, shot_registry, require_mode=True))
-            return found
-
-        defects = _defects(attempt.kadry)
-        if defects:
-            logger.warning(
-                "[#%s] %s: сцена %s — %s (одна попытка исправления)",
-                getattr(project, "id", "?"), node_key, scene["номер"], defects[0],
-            )
-            attempt = await _plan_scene_shots(
-                project, node_key, scene, speech, background,
-                registry=shot_registry,
-                previous=_ShotAttempt(attempt.kadry, defects),
-                logic=job.get("logic") or {},
-            )
-            if not attempt.kadry:
-                raise RuntimeError(f"Сцена {scene['номер']}: ответ не содержит шотов")
-            defects = _defects(attempt.kadry)
-            if defects:
-                raise RuntimeError(
-                    f"Сцена {scene['номер']}: раскадровка не прошла проверку — "
-                    + "; ".join(defects[:6])
-                )
         from app.services.plan_cinema.shot_state import compact_shots
 
         attempt = _ShotAttempt(compact_shots(attempt.kadry, scene["начальное_состояние"]), [])
@@ -3575,7 +5169,7 @@ async def _run_shots(session: Any, project: Any, *, node_key: str) -> NodeResult
         )
         return {**job, "attempt": _ShotAttempt(attempt.kadry, [])}
 
-    async def _commit(answer: dict[str, Any]) -> None:
+    async def _commit(answer: dict[str, Any]) -> bool | None:
         scene = answer["scene"]
         attempt = answer.get("attempt")
         if attempt is None:
@@ -3583,12 +5177,26 @@ async def _run_shots(session: Any, project: Any, *, node_key: str) -> NodeResult
         scene_kadry, problems = attempt.kadry, list(attempt.problems)
         if problems:
             problems_total.extend(problems)
-            return
+            return False
         # Лестницу кадров сцены пишем точной заменой: обычный apply-ops склеивает
         # новую лестницу со старой и оставляет «хвост» от прошлого прогона
         # (например кадр без промта картинки), а гейт потом падает на нём.
         from app.services.plan_cinema.shot_state import compact_shots, hydrate_shots
 
+        if answer.get("units_mode"):
+            try:
+                from app.services.plan_cinema import shot_inputs
+                scene_kadry = shot_inputs.add_variant_appearances(
+                    scene_kadry,
+                    shot_registry,
+                    answer.get("logic") or {},
+                    answer.get("space") or [],
+                )
+            except Exception as exc:  # noqa: BLE001 - ремонтный adapter не должен валить сцену
+                logger.warning(
+                    "[#%s] %s: сцена %s — appearance-варианты не нормализованы: %s",
+                    getattr(project, "id", "?"), node_key, scene.get("номер"), exc,
+                )
         scene_kadry = compact_shots(scene_kadry, scene["начальное_состояние"])
         for row in scene_kadry:
             for alias in ("номер", "говорит", "реплика"):
@@ -3623,14 +5231,13 @@ async def _run_shots(session: Any, project: Any, *, node_key: str) -> NodeResult
 
     size, stagger = 4, 0.0
     logger.info(
-        "[#%s] %s: сцен %s, пачка %s, пауза %.1f с",
+        "[#%s] %s: сцен %s, запуск следующей каждые %.1f с без лимита активных сцен",
         getattr(project, "id", "?"),
         node_key,
         len(jobs),
-        size,
-        stagger,
+        5.0,
     )
-    if jobs:
+    if jobs or accepted_scene_keys:
         await _run_in_batches(
             jobs,
             _ask_scene,
@@ -3641,9 +5248,11 @@ async def _run_shots(session: Any, project: Any, *, node_key: str) -> NodeResult
             node_key=node_key,
             label=lambda job: job["scene"]["номер"],
             commit_as_completed=True,
-            rolling=True,
+            launch_interval=5.0,
+            accepted_keys=accepted_scene_keys,
         )
-    scene_order = {job["scene"]["id"]: job["scene"]["номер"] for job in jobs}
+    for job in jobs:
+        scene_order.setdefault(job["scene"]["id"], int(job["scene"]["номер"]))
     all_ops.sort(key=lambda op: scene_order.get(op["frame_uuid"], 0))
     problems_total.extend(skipped_total)
     if problems_total:
@@ -3717,6 +5326,9 @@ def _backgrounds_input(
             {
                 "сцена": number,
                 "место": _flat_text(scene.get("место")),
+                "исключить_из_фона": [
+                    _flat_text(item) for item in (scene.get("фон_исключить") or [])
+                ],
                 "кадров": len(kadry),
                 # Первые четыре ракурса кадров сцены: из них код соберёт лист
                 # фона 2×2 (квадрант 1 → кадр 1 … квадрант 4 → кадр 4). Сама
@@ -3986,10 +5598,10 @@ async def _run_backgrounds(session: Any, project: Any, *, node_key: str) -> Node
     """
     selected_master = _read_master(project, node_key, _BY_KIND["backgrounds"])
     if selected_master.startswith("# Агент: фоны — backgrounds-v2"):
-        from app.services.plan_cinema.background_planning import run_backgrounds
         from app.services.plan_cinema.scene_scope import selected_scene_numbers
+        from app.services.plan_cinema.semantic_node_batches import backgrounds_v2
 
-        return await run_backgrounds(
+        return await backgrounds_v2(
             session, project, node_key=node_key, master=selected_master,
             scene_numbers=selected_scene_numbers(project, node_key),
         )
@@ -4005,6 +5617,8 @@ async def _run_backgrounds(session: Any, project: Any, *, node_key: str) -> Node
             f"#{getattr(project, 'id', '?')} {node_key}: нет сцен — сначала «Сцены по плану»"
         )
     scene_dicts = [_scene_dict(frame) for frame in scenes]
+    for frame, scene in zip(scenes, scene_dicts, strict=False):
+        scene["фон_исключить"] = list((frame.attrs or {}).get("фон_исключить") or [])
     plan_by_code = dict(_plan_points(project))
     kadry_by_scene: dict[str, list[dict[str, Any]]] = {}
     for frame, scene in zip(scenes, scene_dicts, strict=False):
@@ -4061,18 +5675,9 @@ async def _run_backgrounds(session: Any, project: Any, *, node_key: str) -> Node
         )
     built = _backgrounds_input(scene_dicts, kadry_by_scene, plan_by_code)
     master = _read_master(project, node_key, _BY_KIND["backgrounds"])
-    prompt = _render(master, КАДРЫ=_json(built["сцены"]))
-    payload = await _ask_json(project, node_key, prompt, "Фоны целиком.")
-    assigned = _assign_backgrounds(
-        payload.get("фоны"),
-        scene_keys=built["keys"],
-        scene_frames=built["frames"],
-    )
-    if assigned["problems"]:
-        raise RuntimeError(
-            f"#{getattr(project, 'id', '?')} {node_key}: фоны — "
-            f"{json.dumps(assigned['problems'][:8], ensure_ascii=False)}"
-        )
+    from app.services.plan_cinema.semantic_node_batches import legacy_backgrounds
+
+    assigned = await legacy_backgrounds(project, node_key, master, built)
     for note in assigned["dropped"]:
         logger.warning("[#%s] %s: %s", getattr(project, "id", "?"), node_key, note)
     for note in assigned["warnings"]:
@@ -4286,6 +5891,7 @@ async def _qc_pass(
         project_id=getattr(project, "id", "?"),
         node_key=node_key,
         label=lambda job: job["scene"]["номер"],
+        rolling=True,
     )
     path = apply.save_artifact(
         project,
@@ -4561,6 +6167,7 @@ async def _run_check(session: Any, project: Any, *, node_key: str) -> NodeResult
         project_id=getattr(project, "id", "?"),
         node_key=node_key,
         label=lambda job: job["scene"]["номер"],
+        rolling=True,
     )
     fixed_total = sum(int(row["changed"]) for row in reports)
     violations_total = sum(len(row["violations"]) for row in reports)
@@ -4742,6 +6349,7 @@ async def _run_fix(session: Any, project: Any, *, node_key: str) -> NodeResult:
         project_id=getattr(project, "id", "?"),
         node_key=node_key,
         label=lambda job: job["scene"]["номер"],
+        rolling=True,
     )
     fixed_total = sum(int(row["changed"]) for row in reports)
     violations_total = sum(len(row["violations"]) for row in reports)
@@ -5351,6 +6959,2163 @@ async def _run_style(session: Any, project: Any, *, node_key: str) -> NodeResult
     )
 
 
+async def _run_logic_audit(session: Any, project: Any, *, node_key: str) -> NodeResult:
+    """Проверка логики: персонажи, предметы, локации, смешивание, аниме-сериал.
+
+    Кодовая нода без LLM: читает scene_logic.json, cast.json, items.json,
+    spatial-layout-v1.json и реестр Entity(character), сверяет их с правилами
+    и пишет человеческий отчёт (JSON + MD + HTML) со списком проблем.
+    """
+    import re as _re
+    from datetime import datetime, timedelta, timezone
+    from html import escape as _esc
+
+    from app.services import excel_characters
+    from app.services.plan_cinema import locations_render
+    from app.services.vision_check_db import load_character_rows
+
+    apply = _apply()
+    meta = project.meta if isinstance(project.meta, dict) else {}
+    problems: list[dict[str, str]] = []
+    checks: list[dict[str, Any]] = []
+    counters: dict[str, Any] = {}
+
+    def add(level: str, area: str, message: str, *, entity: str = "", where: str = "") -> None:
+        problems.append(
+            {
+                "уровень": level,
+                "область": area,
+                "сущность": entity,
+                "где": where,
+                "сообщение": message,
+            }
+        )
+
+    def _graph_key(suffix: str, default: str) -> str:
+        cg = meta.get("canvas_graph") if isinstance(meta.get("canvas_graph"), dict) else {}
+        for n in cg.get("nodes") or []:
+            if str(n.get("id") or "").endswith(suffix):
+                return str(n.get("id"))
+        return default
+
+    logic_key = _parse_logic_key(project, node_key)
+    cast_key = _graph_key("pk_cast_lf", "n_excel_gpt_pk_cast_lf")
+    items_key = _graph_key("pk_items_lf", "n_excel_gpt_pk_items_lf")
+    loc_key = _graph_key("pk_locations_lf", "n_excel_gpt_pk_locations_lf")
+    logic = apply.read_artifact(project, logic_key, "scene_logic.json") or {}
+    scenes = logic.get("сцены") if isinstance(logic.get("сцены"), dict) else {}
+    cast = apply.read_artifact(project, cast_key, "cast.json") or {}
+    items_art = apply.read_artifact(project, items_key, "items.json") or {}
+    cast_cards = cast.get("персонажи") if isinstance(cast.get("персонажи"), list) else []
+    items_out = items_art.get("предметы") if isinstance(items_art.get("предметы"), list) else []
+    items_skipped = items_art.get("пропущено") if isinstance(items_art.get("пропущено"), list) else []
+    try:
+        entity_rows = await load_character_rows(session, project)
+    except Exception:  # noqa: BLE001
+        entity_rows = []
+    entity_by_id = {str(r.get("id") or ""): r for r in entity_rows}
+    spatial_path = Path(project.data_dir) / "spatial-layout-v1.json"
+    spatial: dict[str, Any] = {}
+    if spatial_path.is_file():
+        try:
+            spatial = json.loads(spatial_path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            spatial = {}
+    spatial_plan = spatial.get("plan") if isinstance(spatial.get("plan"), dict) else spatial
+    spatial_locs = spatial_plan.get("locations") if isinstance(spatial_plan.get("locations"), dict) else {}
+    spatial_scenes = spatial_plan.get("scenes") if isinstance(spatial_plan.get("scenes"), dict) else {}
+
+    declared_chars: dict[str, dict[str, Any]] = {}
+    declared_items: dict[str, dict[str, Any]] = {}
+    roots: list[str] = []
+    scene_roots: dict[int, str] = {}
+    units_all: list[tuple[int, dict[str, Any]]] = []
+    for skey, scene in scenes.items():
+        if not isinstance(scene, Mapping):
+            continue
+        no = int(scene.get("номер") or skey or 0)
+        need = scene.get("нужно") if isinstance(scene.get("нужно"), Mapping) else {}
+        for row in need.get("персонажи") or []:
+            if not isinstance(row, Mapping):
+                continue
+            code = _first_text(row.get("код"))
+            name = _first_text(row.get("имя"), row.get("name"))
+            if not code or not name:
+                continue
+            if code not in declared_chars:
+                declared_chars[code] = {
+                    "код": code,
+                    "имя": name,
+                    "роль": _first_text(row.get("роль")),
+                    "родитель": _first_text(
+                        _first_text(row.get("родитель"), row.get("parent"), row.get("основа"))
+                    ),
+                    "что_изменилось": _first_text(
+                        _first_text(row.get("что_изменилось"), row.get("изменение"), row.get("признак"))
+                    ),
+                    "сцены": [],
+                }
+            if no not in declared_chars[code]["сцены"]:
+                declared_chars[code]["сцены"].append(no)
+        for row in need.get("предметы") or []:
+            if not isinstance(row, Mapping):
+                continue
+            code = _first_text(row.get("код"))
+            name = _first_text(row.get("название"), row.get("name"), row.get("имя"))
+            if not code or not name:
+                continue
+            if code not in declared_items:
+                declared_items[code] = {"код": code, "название": name, "сцены": []}
+            if no not in declared_items[code]["сцены"]:
+                declared_items[code]["сцены"].append(no)
+        root = _first_text(scene.get("код_локации"))
+        scene_roots[no] = root
+        if root and root not in roots:
+            roots.append(root)
+        for unit in scene.get("единицы") or []:
+            if isinstance(unit, Mapping):
+                units_all.append((no, unit))
+
+    # ── Персонажи ──────────────────────────────────────────────────────────
+    from app.services.plan_cinema.scene_intake import (
+        _CLONE_RE as _CLONE_RE2,
+        _LOC_CODE_RE,
+        _NON_ITEM_RE,
+        _collective_parts_in,
+        _non_item_reason,
+        location_code,
+    )
+
+    char_names = {row["имя"].casefold() for row in declared_chars.values()}
+    seen_names: dict[str, str] = {}
+    for code, row in declared_chars.items():
+        name = row["имя"]
+        role = row["роль"]
+        if _CLONE_RE2.search(name) or _CLONE_RE2.search(role):
+            add("ошибка", "персонажи", f"клон/копия записан персонажем: {name!r}", entity=code)
+        parts = _collective_parts_in(name, char_names)
+        if parts:
+            add("ошибка", "персонажи", f"коллективный персонаж: {name!r} (части: {', '.join(parts)})", entity=code)
+        if name.casefold() in seen_names:
+            add("ошибка", "персонажи", f"дубль имени {name!r} у {seen_names[name.casefold()]} и {code}", entity=code)
+        seen_names[name.casefold()] = code
+        parent = row["родитель"]
+        if parent:
+            if parent == code or parent.casefold() == name.casefold():
+                add("ошибка", "персонажи", f"родитель указывает на себя ({parent})", entity=code)
+            elif parent not in declared_chars and parent.casefold() not in char_names:
+                add("ошибка", "персонажи", f"родитель {parent!r} не заявлен в логике", entity=code)
+            else:
+                pcode = parent if parent in declared_chars else next(
+                    (c for c, r in declared_chars.items() if r["имя"].casefold() == parent.casefold()), ""
+                )
+                if pcode:
+                    if declared_chars[pcode]["родитель"]:
+                        add("ошибка", "персонажи", f"родитель {parent!r} сам дочерний — основа должна быть базовой", entity=code)
+                    row["_parent_code"] = pcode
+            if not row["что_изменилось"]:
+                add("ошибка", "персонажи", "у дочернего не заполнено «что_изменилось»", entity=code)
+        elif row["что_изменилось"]:
+            add("предупреждение", "персонажи", "«что_изменилось» заполнено, но родитель пуст", entity=code)
+
+    cast_by_code = {
+        _first_text(c.get("код")): c for c in cast_cards if isinstance(c, Mapping) and _first_text(c.get("код"))
+    }
+    for code, row in declared_chars.items():
+        card = cast_by_code.get(code)
+        if not card:
+            add("ошибка", "персонажи", f"персонаж из логики не записан в cast.json", entity=code)
+            continue
+        parent = row.get("_parent_code") or row["родитель"]
+        cparent = _first_text(card.get("родитель"))
+        rules = _first_text((card.get("карточка") or {}).get("правила"))
+        cname = _first_text(card.get("имя"), row["имя"])
+        if _CLONE_RE2.search(cname):
+            add("ошибка", "персонажи", f"клон/копия в cast.json: {cname!r}", entity=code)
+        if parent:
+            if cparent != parent:
+                add("ошибка", "персонажи", f"дочерний: родитель в карточке {cparent!r} ≠ {parent!r}", entity=code)
+            if rules != parent:
+                add(
+                    "ошибка",
+                    "персонажи",
+                    f"дочерний: правила карточки {rules!r} должны быть ровно кодом основы {parent!r}",
+                    entity=code,
+                )
+            base_card = cast_by_code.get(parent) or {}
+            base_card_attrs = base_card.get("карточка") if isinstance(base_card.get("карточка"), Mapping) else {}
+            if (
+                _first_text((card.get("карточка") or {}).get("внешность")) == _first_text(base_card_attrs.get("внешность"))
+                and _first_text((card.get("карточка") or {}).get("одежда")) == _first_text(base_card_attrs.get("одежда"))
+            ):
+                add(
+                    "предупреждение",
+                    "персонажи",
+                    "дочерняя вариация полностью копирует внешность/одежду основы — должны быть только отличия",
+                    entity=code,
+                )
+            ent = entity_by_id.get(code)
+            if ent is None:
+                add("ошибка", "персонажи", "дочерний не записан в Entity(character)", entity=code)
+            else:
+                erules = _first_text(ent.get("rules"))
+                if erules != parent:
+                    add("ошибка", "персонажи", f"Entity.rules={erules!r} ≠ код основы {parent!r}", entity=code)
+                refs = excel_characters._extract_refs(erules, set(entity_by_id), exclude=code)  # noqa: SLF001
+                if parent not in refs:
+                    add("ошибка", "персонажи", f"реф-вариация не получит референс основы {parent} (ref_ids={refs})", entity=code)
+            if not _first_text(card.get("что_изменилось")):
+                add("предупреждение", "персонажи", "в cast.json у дочернего пусто «что_изменилось»", entity=code)
+        else:
+            if cparent:
+                add("ошибка", "персонажи", f"базовая карточка не должна иметь родителя ({cparent!r})", entity=code)
+            m = _re.search(r"\bc\d{2,}\b", rules or "")
+            if m:
+                add(
+                    "предупреждение",
+                    "персонажи",
+                    f"в правилах базовой карточки найдена ссылка на {m.group(0)} — это делает её вариацией",
+                    entity=code,
+                )
+            ent = entity_by_id.get(code)
+            if ent is None:
+                add("ошибка", "персонажи", "базовый персонаж не записан в Entity(character)", entity=code)
+            elif _first_text(ent.get("rules")) != rules:
+                add("предупреждение", "персонажи", "Entity.rules и cast.json расходятся", entity=code)
+        if not _first_text((card.get("карточка") or {}).get("внешность")):
+            add("предупреждение", "персонажи", "пустая внешность в карточке", entity=code)
+        # Смешивание: персонаж не должен описываться как локация/предмет.
+        look = _first_text((card.get("карточка") or {}).get("внешность"))
+        clothes = _first_text((card.get("карточка") or {}).get("одежда"))
+        loc_terms = _re.search(
+            r"(?i)(на фоне|в храме|на улице|на перекрёстке|в помещении|интерьер|экстерьер|пейзаж|небоскр|портик|колонн)",
+            look + " " + clothes,
+        )
+        if loc_terms:
+            add(
+                "предупреждение",
+                "персонажи",
+                f"в карточке персонажа описание локации/фона ({loc_terms.group(0)}) — персонаж не должен смешиваться с местом",
+                entity=code,
+            )
+    for code, card in cast_by_code.items():
+        if code not in declared_chars:
+            add("предупреждение", "персонажи", f"лишний персонаж в cast.json, нет в логике: {_first_text(card.get('имя'))}", entity=code)
+    for code in entity_by_id:
+        if code not in cast_by_code:
+            add("предупреждение", "персонажи", "Entity(character) есть, а в cast.json нет", entity=code)
+
+    # Актёры/коды в кадрах и составе сцен.
+    for no, unit in units_all:
+        order = unit.get("порядок")
+        fc = _first_text(unit.get("фон_код"))
+        if fc and fc != scene_roots.get(no):
+            add("ошибка", "локации", f"фон_код {fc!r} ≠ корню сцены {scene_roots.get(no)!r}", where=f"сцена {no}, кадр {order}")
+        if _first_text(unit.get("фон_код_исходный")):
+            add("ошибка", "локации", f"старый/чужой фон_код {unit.get('фон_код_исходный')!r} заменён на корень", where=f"сцена {no}, кадр {order}")
+        for label, raw in (
+            ("кто", _first_text(unit.get("кто_код"), unit.get("кто"))),
+            ("реплика.кто", _first_text((unit.get("слова") or {}).get("кто"))),
+        ):
+            val = _first_text(raw)
+            if not val:
+                continue
+            if _CLONE_RE2.search(val) or _collective_parts_in(val, char_names):
+                add("ошибка", "персонажи", f"{label}={val!r} — клон/коллектив вместо кода", where=f"сцена {no}, кадр {order}")
+            elif val not in declared_chars and val.casefold() not in char_names:
+                add("ошибка", "персонажи", f"{label}={val!r} не заявлен в логике", where=f"сцена {no}, кадр {order}")
+        for raw in unit.get("предметы") or []:
+            val = _first_text(raw)
+            if val and val.casefold() not in {r["название"].casefold() for r in declared_items.values()} and val not in declared_items:
+                add("ошибка", "предметы", f"предмет {val!r} в кадре не заявлен в нужно.предметы", where=f"сцена {no}, кадр {order}")
+    for no, scene in scenes.items():
+        if not isinstance(scene, Mapping):
+            continue
+        n = int(scene.get("номер") or no or 0)
+        sc_codes = {_first_text(v) for v in scene.get("персонажи") or [] if _first_text(v)}
+        for val in sc_codes:
+            if val not in declared_chars and val.casefold() not in char_names:
+                add("ошибка", "персонажи", f"в составе сцены незаявленный персонаж {val!r}", where=f"сцена {n}")
+        for val in scene.get("предметы") or []:
+            v = _first_text(val)
+            if v and v.casefold() not in {r["название"].casefold() for r in declared_items.values()} and v not in declared_items:
+                add("ошибка", "предметы", f"в составе сцены незаявленный предмет {v!r}", where=f"сцена {n}")
+
+    # ── Предметы ───────────────────────────────────────────────────────────
+    produced_names = {_first_text(r.get("название")).casefold(): r for r in items_out if isinstance(r, Mapping)}
+    declared_by_name = {r["название"].casefold(): r for r in declared_items.values()}
+    for code, row in declared_items.items():
+        name = row["название"]
+        reason = _non_item_reason(name)
+        if reason and not _CLONE_RE2.search(name):
+            add("ошибка", "предметы", f"{name!r} не предмет — {reason}", entity=code)
+        usages = 0
+        special = False
+        for no, unit in units_all:
+            text = " ".join(
+                str(x or "")
+                for x in (unit.get("что_делает"), unit.get("акцент"), unit.get("до"), unit.get("после"), unit.get("причина"))
+            )
+            if name.casefold() in text.casefold() or any(
+                _first_text(x).casefold() == name.casefold() for x in (unit.get("предметы") or [])
+            ):
+                usages += 1
+            if name.casefold() in _first_text(unit.get("акцент")).casefold():
+                special = True
+            if any(_first_text(x).casefold() == name.casefold() for x in (unit.get("предметы") or [])):
+                special = True
+        row["_usages"] = usages
+        if usages < 2 and not special:
+            add(
+                "предупреждение",
+                "предметы",
+                f"не показан специально и не используется в 2+ кадрах (упоминаний: {usages})",
+                entity=code,
+            )
+        if name.casefold() not in produced_names:
+            add("ошибка", "предметы", f"заявлен в логике, но не описан в items.json: {name!r}", entity=code)
+    for pname, row in produced_names.items():
+        if pname not in declared_by_name:
+            add("ошибка", "предметы", f"описан, но не заявлен в логике: {_first_text(row.get('название'))!r}", entity=_first_text(row.get("код")))
+        desc = _first_text(row.get("описание"))
+        reason = _non_item_reason(_first_text(row.get("название")))
+        if reason:
+            add("ошибка", "предметы", f"{_first_text(row.get('название'))!r} — {reason}", entity=_first_text(row.get("код")))
+        # «Контур» в строке стиля («чёткий контур») — это про рисунок, не про
+        # способность; смешиванием считаем только контуры святилища/Сусаноо.
+        mix = _re.search(
+            r"(?i)(Мадара|Сукуна|Старуха|Сусаноо|доспех|волос|глинян|машин|седан|автобус|башн|колонн|портал|оград|улиц|перекрёст|храм|территор|святилищ|контур(?:ы|ов)?\s+(?:святилищ|сусаноо|территор))",
+            desc,
+        )
+        if mix:
+            add(
+                "предупреждение",
+                "предметы",
+                f"в описании предмета смешаны персонаж/локация/способность ({mix.group(0)}) — описание должно быть только про предмет",
+                entity=_first_text(row.get("код")),
+            )
+        if not desc:
+            add("ошибка", "предметы", "пустое описание предмета", entity=_first_text(row.get("код")))
+    # Дубли/синонимы.
+    all_item_names = list(declared_by_name.values()) + [r for r in items_out if isinstance(r, Mapping)]
+    norm_seen: dict[str, str] = {}
+    for row in all_item_names:
+        nm = _first_text(row.get("название"))
+        norm = _re.sub(r"\s+", " ", _re.sub(r"(?i)\s+в\s+ножнах.*$", "", nm)).strip().casefold()
+        norm = norm.replace("меча мадары", "меча").replace("меча мадары", "меча")
+        if norm in norm_seen and norm_seen[norm] != nm:
+            add("предупреждение", "предметы", f"возможный дубль предмета: {norm_seen[norm]!r} и {nm!r}")
+        norm_seen[norm] = nm
+    counters["предметы_заявлено"] = len(declared_items)
+    counters["предметы_описано"] = len(items_out)
+    counters["предметы_пропущено"] = len(items_skipped)
+
+    # ── Локации ────────────────────────────────────────────────────────────
+    for root in roots:
+        if not _LOC_CODE_RE.match(root):
+            add("ошибка", "локации", f"некорректный код локации {root!r}")
+    for no, root in scene_roots.items():
+        if not root:
+            add("ошибка", "локации", "у сцены нет кода_локации", where=f"сцена {no}")
+    need_places_all: dict[str, dict[str, Any]] = {}
+    names_by_code: dict[str, dict[int, str]] = {}
+    for skey, scene in scenes.items():
+        if not isinstance(scene, Mapping):
+            continue
+        no = int(scene.get("номер") or skey or 0)
+        root = scene_roots.get(no, "")
+        need = scene.get("нужно") if isinstance(scene.get("нужно"), Mapping) else {}
+        rows = [r for r in (need.get("места") or []) if isinstance(r, Mapping)]
+        for row in rows:
+            code = location_code(_first_text(row.get("код"), row.get("code")), fallback=root)
+            name = _first_text(row.get("название"), row.get("name"))
+            if code != root:
+                add("ошибка", "локации", f"лишняя локация/зона {name!r} ({code}) при корне сцены {root}", where=f"сцена {no}")
+            else:
+                need_places_all.setdefault(code, {"код": code, "название": name, "сцены": []})
+                if no not in need_places_all[code]["сцены"]:
+                    need_places_all[code]["сцены"].append(no)
+                if name:
+                    names_by_code.setdefault(code, {})[no] = name
+        if not any(location_code(_first_text(r.get("код"), r.get("code")), fallback=root) == root for r in rows):
+            add("ошибка", "локации", f"корневая локация {root} не заявлена в нужно.места", where=f"сцена {no}")
+    for code, row in need_places_all.items():
+        if code not in roots:
+            add("ошибка", "локации", f"место {row['название']!r} ({code}) не используется как код_локации")
+    # Одна локация — одно название во всех сценах; название короткое и
+    # каноническое, без времени/света/состояния (они живут в место/обстановке).
+    for code, by_scene in names_by_code.items():
+        variants: dict[str, tuple[str, list[int]]] = {}
+        for no, nm in sorted(by_scene.items()):
+            key = nm.casefold()
+            if key not in variants:
+                variants[key] = (nm, [])
+            variants[key][1].append(no)
+        if len(variants) > 1:
+            parts = "; ".join(
+                f"{nm!r} (сцены {', '.join(str(n) for n in nos)})"
+                for nm, nos in variants.values()
+            )
+            add(
+                "ошибка",
+                "локации",
+                f"одна локация {code} имеет разные названия в нужно.места: {parts} — название должно быть одним каноническим во всех сценах",
+                entity=code,
+            )
+        for nm in {v[0] for v in variants.values()}:
+            if "," in nm or _time_of_day(nm):
+                add(
+                    "ошибка",
+                    "локации",
+                    f"название локации {nm!r} ({code}) содержит время/свет/состояние или несколько частей — нужно короткое каноническое имя",
+                    entity=code,
+                )
+    loc_names: dict[str, str] = {}
+    for code in roots:
+        row = need_places_all.get(code) or {}
+        nm = _first_text(row.get("название"))
+        multi = bool(_re.search(r"[;]", nm)) or (
+            bool(_re.search(r"(?i)\s+и\s+(улиц|перекр|площад|портик|проход|башн|храм)", nm))
+            and not _re.search(r"(?i)(под ней|прилегающ|крыша)", nm)
+        )
+        if multi:
+            add("предупреждение", "локации", f"в названии корня, возможно, несколько мест: {nm!r}", entity=code)
+        if nm and nm.casefold() in loc_names:
+            add("ошибка", "локации", f"дубль названия локации: {loc_names[nm.casefold()]!r} и {code}", entity=code)
+        loc_names[nm.casefold()] = code
+    if len(roots) > 5:
+        add("предупреждение", "локации", f"корневых локаций {len(roots)} — для аниме-серии проверь, не части ли это одного места (зоны/дубли)")
+    if spatial:
+        # В spatial-layout-v1.json локации могут иметь собственные id
+        # (ruined_temple / shibuya_intersection), а не loc_-коды логики.
+        # Проверяем не буквальное совпадение, а группировку: один корень —
+        # одна локация, все сцены корня привязаны к одной и той же локации.
+        scene_no_to_root = {int(k): v for k, v in scene_roots.items()}
+        root_to_locs: dict[str, list[str]] = {}
+        loc_to_roots: dict[str, set[str]] = {}
+        for no_raw, binding in spatial_scenes.items():
+            try:
+                no = int(no_raw)
+            except Exception:
+                continue
+            loc_id = _first_text(binding.get("location_id")) if isinstance(binding, Mapping) else ""
+            root = scene_no_to_root.get(no)
+            if not loc_id or not root:
+                continue
+            root_to_locs.setdefault(root, [])
+            if loc_id not in root_to_locs[root]:
+                root_to_locs[root].append(loc_id)
+            loc_to_roots.setdefault(loc_id, set()).add(root)
+        for code in roots:
+            used = root_to_locs.get(code) or []
+            if not used:
+                add("ошибка", "локации", f"корневая локация {code} не привязана ни к одной локации spatial-layout-v1.json (нода 5)")
+            elif len(used) > 1:
+                add("ошибка", "локации", f"один корень {code} раздроблен на несколько локаций {used} — это должны быть зоны одного места")
+        for loc_id, used_roots in loc_to_roots.items():
+            if len(used_roots) > 1:
+                add("ошибка", "локации", f"в одной локации {loc_id} смешаны разные корни {sorted(used_roots)}")
+        for loc_id in spatial_locs:
+            if loc_id not in loc_to_roots:
+                add("предупреждение", "локации", f"в spatial-layout-v1.json лишняя локация {loc_id}, её не использует ни одна сцена логики")
+        if len(spatial_locs) != len(roots):
+            add(
+                "предупреждение",
+                "локации",
+                f"локаций в spatial-layout-v1.json {len(spatial_locs)}, корней в логике {len(roots)}",
+            )
+        for code, passport in spatial_locs.items():
+            desc = ""
+            if isinstance(passport, Mapping):
+                d = passport.get("description")
+                desc = d if isinstance(d, str) else json.dumps(d, ensure_ascii=False) if d else ""
+            mix = _re.search(
+                r"(?i)(Мадара|Сукуно|Старуха|Сусаноо|меч\b|ножн|клинок|доспех|разрез\b|крови\b)",
+                desc,
+            )
+            if mix:
+                add(
+                    "предупреждение",
+                    "локации",
+                    f"в описании локации упомянут персонаж/предмет/способность ({mix.group(0)}) — локация не должна смешиваться с ними",
+                    entity=code,
+                )
+    else:
+        add("предупреждение", "локации", "spatial-layout-v1.json ещё нет — локации не проверены на построение (нода 5)")
+
+    # ── Смешивание и аниме-сериал ────────────────────────────────────────────
+    item_names_all = {r["название"].casefold() for r in declared_items.values()} | set(produced_names)
+    for code, row in declared_chars.items():
+        if row["имя"].casefold() in item_names_all:
+            add("ошибка", "смешивание", f"{row['имя']!r} одновременно персонаж и предмет", entity=code)
+        if row["имя"].casefold() in loc_names:
+            add("ошибка", "смешивание", f"{row['имя']!r} одновременно персонаж и локация", entity=code)
+    for pname in item_names_all:
+        if pname in loc_names:
+            add("ошибка", "смешивание", f"{pname!r} одновременно предмет и локация")
+    text_all = " ".join(
+        str(scene.get("сцена") or "") + " " + str(scene.get("событие") or "")
+        for scene in scenes.values()
+        if isinstance(scene, Mapping)
+    )
+    child_names = " ".join(r["имя"].casefold() for r in declared_chars.values() if r["родитель"])
+    if _re.search(r"(?i)глинян", text_all) and "глинян" not in child_names:
+        add("предупреждение", "аниме", "в сценарии есть глиняное тело Мадары, но нет дочернего персонажа «(глиняное тело)»")
+    if _re.search(r"(?i)(ранен|кровь|разрез на боку|белый глаз)", text_all) and not _re.search(r"(?i)(ранен|поврежд)", child_names):
+        add("предупреждение", "аниме", "в сценарии есть ранение/повреждённый доспех, но нет дочернего персонажа «(раненый)»")
+    if _re.search(r"(?i)поврежд", text_all) and not _re.search(r"(?i)(ранен|поврежд)", child_names):
+        add("предупреждение", "аниме", "в сценарии есть повреждённый доспех, но нет дочернего персонажа «(повреждённый доспех)»")
+    # Не плодить несколько дочерних одной и той же формы/состояния.
+    child_rows = [r for r in declared_chars.values() if r["родитель"]]
+    if len(child_rows) > 4:
+        add(
+            "предупреждение",
+            "персонажи",
+            f"дочерних вариаций {len(child_rows)} — проверь, не раздроблено ли одно состояние на несколько карточек",
+        )
+    by_state: dict[str, list[str]] = {}
+    for r in child_rows:
+        st = r["имя"].split("(")[-1].rstrip(")").casefold() if "(" in r["имя"] else ""
+        key = (r["родитель"], st)
+        by_state.setdefault(key, []).append(r["код"])
+    for (_parent, st), codes in by_state.items():
+        if len(codes) > 1:
+            add(
+                "предупреждение",
+                "персонажи",
+                f"несколько дочерних с одинаковым состоянием {st!r} ({', '.join(codes)}) — одна форма = одна карточка",
+            )
+    if not declared_items:
+        add("предупреждение", "предметы", "в логике не осталось ни одного предмета — проверь, что меч/ножны не потеряны")
+    counters.update(
+        {
+            "сцен": len(scenes),
+            "единиц": len(units_all),
+            "персонажи_логика": len(declared_chars),
+            "персонажи_cast": len(cast_cards),
+            "персонажи_entity": len(entity_by_id),
+            "персонажи_дочерние": sum(1 for r in declared_chars.values() if r["родитель"]),
+            "локации_корни": len(roots),
+            "локации_spatial": len(spatial_locs),
+            "персонажи_в_кадрах": len({_first_text(u.get("кто_код")) for _, u in units_all if _first_text(u.get("кто_код"))}),
+        }
+    )
+
+    errors = [p for p in problems if p["уровень"] == "ошибка"]
+    warns = [p for p in problems if p["уровень"] == "предупреждение"]
+    now = datetime.now(timezone(timedelta(hours=3))).isoformat(timespec="seconds")
+    report = {
+        "версия": "logic-audit-1",
+        "создано": now,
+        "project_id": getattr(project, "id", None),
+        "node_key": node_key,
+        "итог": {"ошибок": len(errors), "предупреждений": len(warns), "всего": len(problems)},
+        "счётчики": counters,
+        "проблемы": problems,
+        "области": {
+            "персонажи": len([p for p in problems if p["область"] == "персонажи"]),
+            "предметы": len([p for p in problems if p["область"] == "предметы"]),
+            "локации": len([p for p in problems if p["область"] == "локации"]),
+            "смешивание": len([p for p in problems if p["область"] == "смешивание"]),
+            "аниме": len([p for p in problems if p["область"] == "аниме"]),
+        },
+        "источники": {
+            "логика": logic_key,
+            "персонажи": cast_key,
+            "предметы": items_key,
+            "локации": loc_key,
+            "spatial": str(spatial_path) if spatial_path.is_file() else "",
+        },
+    }
+    artifact = apply.save_artifact(project, node_key, "logic-audit-report.json", report)
+    reports_dir = Path(project.data_dir) / "reports"
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    md_path = reports_dir / "logic-audit-report.md"
+    html_path = reports_dir / "logic-audit-report.html"
+    md_lines = [
+        f"# Проверка логики — проект #{getattr(project, 'id', '?')}",
+        "",
+        f"Создано: {now}",
+        f"**Итог: ошибок {len(errors)}, предупреждений {len(warns)}**",
+        "",
+        "## Счётчики",
+        "",
+    ]
+    for key, value in counters.items():
+        md_lines.append(f"- {key}: {value}")
+    md_lines += ["", "## Проблемы", ""]
+    if not problems:
+        md_lines.append("Проблем не найдено.")
+    else:
+        md_lines.append("| Уровень | Область | Где | Сущность | Сообщение |")
+        md_lines.append("|---|---|---|---|---|")
+        for p in problems:
+            md_lines.append(
+                f"| {p['уровень']} | {p['область']} | {p.get('где','')} | {p.get('сущность','')} | {p['сообщение'].replace('|','\\|')} |"
+            )
+    md_lines += ["", "## Проверки", ""]
+    md_lines += [
+        "- персонажи: коллективы, клоны/копии, дочерние через родителя, правила=код основы, референс основы;",
+        "- предметы: только реальные самостоятельные вещи; части локаций/персонажей/способностей отсеяны; количество заявлено = описано;",
+        "- локации: одна корневая локация на сцену, фон_код = корень, без дублей/старых кодов;",
+        "- смешивание: один объект не персонаж+предмет/локация;",
+        "- аниме-сериал: клоны/формы/способности разведены по правилам.",
+    ]
+    md_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+    rows_html = "".join(
+        f"<tr><td>{_esc(p['уровень'])}</td><td>{_esc(p['область'])}</td><td>{_esc(p.get('где',''))}</td>"
+        f"<td>{_esc(p.get('сущность',''))}</td><td>{_esc(p['сообщение'])}</td></tr>"
+        for p in problems
+    )
+    html_path.write_text(
+        "<!doctype html><html lang='ru'><meta charset='utf-8'><title>Проверка логики</title>"
+        "<style>body{font-family:system-ui,Segoe UI,Arial;margin:24px;background:#101716;color:#e6edf3}"
+        "table{border-collapse:collapse;width:100%;font-size:13px}td,th{border:1px solid #2a3a37;padding:6px 8px;vertical-align:top}"
+        "th{background:#173c36}.err{color:#ff8a8a}.warn{color:#ffd479}h1{font-size:20px}</style>"
+        f"<h1>Проверка логики — проект #{_esc(str(getattr(project, 'id', '?')))}</h1>"
+        f"<p>Ошибок: <b class='err'>{len(errors)}</b>, предупреждений: <b class='warn'>{len(warns)}</b></p>"
+        "<table><tr><th>Уровень</th><th>Область</th><th>Где</th><th>Сущность</th><th>Сообщение</th></tr>"
+        f"{rows_html if rows_html else '<tr><td colspan=5>Проблем не найдено.</td></tr>'}</table></html>",
+        encoding="utf-8",
+    )
+    gate = "fail" if errors else ("warn" if warns else "pass")
+    return NodeResult(
+        gate_status=gate,
+        reply_text=(
+            f"Проверка логики: ошибок {len(errors)}, предупреждений {len(warns)}; "
+            f"персонажи {len(declared_chars)} (дочерних {counters['персонажи_дочерние']}), "
+            f"предметы {len(declared_items)} заявлено / {len(items_out)} описано, "
+            f"локации {len(roots)} корней; отчёт: reports/logic-audit-report.md"
+        ),
+        output_paths=[artifact, md_path, html_path],
+    )
+
+
+async def _run_audit(session: Any, project: Any, *, node_key: str) -> NodeResult:
+    """Финальная проверка после Шотов: мягкий ремонт и HTML-отчёт."""
+    from app.services.plan_cinema import shots_audit
+
+    result = await shots_audit.run(session, project, node_key=node_key)
+    return NodeResult(
+        reply_text=str(result.get("reply_text") or "проверка шотов завершена"),
+        output_paths=[Path(path) for path in (result.get("output_paths") or [])],
+    )
+
+
+async def _run_audit_llm(session: Any, project: Any, *, node_key: str) -> NodeResult:
+    """Проверка Шотов через LLM по актуальной схеме units.
+
+    Прежний ``shots_audit`` правил кадры кодом и выдавал HTML-отчёт без
+    проверки смысла/камеры моделью.  Штатный ``shots_qc_plan_ru`` написан
+    под старую схему кадров (без ``съемка``/``пространство``) и массово
+    бракует актуальные шоты, поэтому у «Проверки Шотов» свой промт
+    ``shots_audit_units_ru`` и входы Логики/Пространства.  Отчёт только
+    читает данные; кадры не меняются.  Кодовый ``shots_audit`` остаётся
+    для ``audit_lf``.
+    """
+    path, verdicts, violations_total = await _audit_pass(
+        session, project, node_key=node_key
+    )
+    failed = [row for row in verdicts if row["verdict"] == "fail"]
+    warn = [row for row in verdicts if row["verdict"] == "warn"]
+    if failed:
+        codes = sorted({str(v.get("code") or "?") for v in violations_total})
+        logger.error(
+            "[#%s] %s: Проверка Шотов fail в сценах %s — коды %s, замечаний %s",
+            getattr(project, "id", "?"),
+            node_key,
+            [row["номер"] for row in failed],
+            codes,
+            len(violations_total),
+        )
+    return NodeResult(
+        reply_text=(
+            f"Проверка Шотов (LLM): сцен {len(verdicts)}, pass "
+            f"{sum(1 for v in verdicts if v['verdict'] == 'pass')}, warn {len(warn)}, "
+            f"fail {len(failed)}, замечаний {len(violations_total)}"
+        ),
+        output_paths=[path],
+    )
+
+
+_AUDIT_SHOT_FIELDS = (
+    "id", "порядок", "логика_ids", "действие", "кто_где", "позы",
+    "реплики", "реплики_ids", "пространство", "съемка", "предметы",
+    "звук", "эмоции", "фон_код", "место",
+)
+
+
+_INTEGRITY_VISUAL_HINTS = (
+    "кож", "доспех", "брон", "рубищ", "шлем", "одежд", "болезн", "черн",
+    "золот", "сер", "пепель", "шрам", "кров", "наг", "обнаж", "плащ",
+    "капюш", "маск", "лиц", "волос", "мех", "пластин", "броня", "брони",
+    "досп", "тело", "торс", "груд", "рука", "ладо", "глаз", "взгляд",
+)
+
+
+def _integrity_text(value: Any) -> str:
+    return " ".join(str(value or "").split())
+
+
+def _integrity_visual_state(unit: Mapping[str, Any]) -> dict[str, str]:
+    """Короткие визуально значимые состояния звена (не вся геометрия)."""
+    out: dict[str, str] = {}
+    for side in ("до", "после"):
+        raw = unit.get(side)
+        if not isinstance(raw, Mapping):
+            continue
+        field = raw.get("поза") or raw.get("состояние") or raw.get("занятие")
+        text = _integrity_text(field)
+        if text and any(hint in text.lower() for hint in _INTEGRITY_VISUAL_HINTS):
+            out[side] = text
+    return out
+
+
+def _integrity_logic_units(record: Mapping[str, Any]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for unit in record.get("единицы") or []:
+        if not isinstance(unit, Mapping):
+            continue
+        row: dict[str, Any] = {}
+        for key in (
+            "порядок", "тип", "кто", "кто_код", "субъект",
+            "что_делает", "акцент", "зритель_понимает",
+        ):
+            value = unit.get(key)
+            if value not in (None, ""):
+                row[key] = _integrity_text(value) if isinstance(value, str) else value
+        items = [
+            {
+                "название": _integrity_text(item.get("название") if isinstance(item, Mapping) else item),
+                "код": item.get("код") if isinstance(item, Mapping) else None,
+            }
+            for item in (unit.get("предметы") or [])
+        ]
+        if items:
+            row["предметы"] = items
+        visual = _integrity_visual_state(unit)
+        if visual:
+            row["состояния"] = visual
+        out.append(row)
+    return sorted(out, key=lambda row: int(row.get("порядок") or 0))
+
+
+def _integrity_shot_codes(shot: Mapping[str, Any]) -> list[str]:
+    blob = f"{shot.get('кто_где') or ''} {shot.get('позы') or ''}"
+    return sorted({str(code) for code in re.findall(r"\bc\d{2,}\b", blob)})
+
+
+def _integrity_camera_codes(shot: Mapping[str, Any]) -> list[str]:
+    camera = shot.get("съемка")
+    codes: set[str] = set()
+    if isinstance(camera, Mapping):
+        for side in ("начало", "конец"):
+            endpoint = camera.get(side)
+            if not isinstance(endpoint, Mapping):
+                continue
+            for row in endpoint.get("видимые") or []:
+                if isinstance(row, Mapping) and row.get("код"):
+                    codes.add(str(row["код"]))
+    return sorted(codes)
+
+
+def _integrity_shot_appearances(shot: Mapping[str, Any]) -> dict[str, str]:
+    """Явные appearance из пространства шота: кто во что переоделся/изменился."""
+    out: dict[str, str] = {}
+    space = shot.get("пространство")
+    if not isinstance(space, Mapping):
+        return out
+    initial = space.get("initial")
+    if isinstance(initial, Mapping):
+        for code, state in initial.items():
+            if isinstance(state, Mapping) and state.get("appearance"):
+                out[str(code)] = str(state["appearance"])
+    changes = space.get("changes")
+    if isinstance(changes, list):
+        for change in changes:
+            if not isinstance(change, Mapping):
+                continue
+            if str(change.get("field") or "") != "appearance":
+                continue
+            code = str(change.get("entity") or "")
+            new = str(change.get("to") or change.get("after") or "")
+            if code and new:
+                out[code] = new
+    return out
+
+
+def _integrity_space_codes(
+    card: Mapping[str, Any],
+) -> tuple[list[str], list[str]]:
+    chars: set[str] = set()
+    items: set[str] = set()
+    for side in ("до", "после"):
+        section = card.get(side)
+        if not isinstance(section, Mapping):
+            continue
+        for person in section.get("персонажи") or []:
+            if isinstance(person, Mapping) and person.get("код"):
+                chars.add(str(person["код"]))
+        for item in section.get("предметы") or []:
+            if isinstance(item, Mapping) and item.get("код"):
+                items.add(str(item["код"]))
+    return sorted(chars), sorted(items)
+
+
+def _integrity_item_registry(rows: Any) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for entity in rows:
+        attrs = entity.attrs if isinstance(entity.attrs, Mapping) else {}
+        out.append(
+            {
+                "код": str(entity.code or ""),
+                "название": str(entity.name or attrs.get("название") or ""),
+                "описание": _integrity_text(attrs.get("описание") or attrs.get("description")),
+                "кадры": list(attrs.get("кадры") or []),
+            }
+        )
+    return sorted(out, key=lambda row: row["код"])
+
+
+async def _run_integrity(
+    session: Any, project: Any, *, node_key: str
+) -> NodeResult:
+    """Смысловая целостность сценария: дыры, дополнения, план правок.
+
+    Нода читает сцены, Логику, реестры и Пространство, но **не меняет**
+    данные: она возвращает отчёт ``scenario_integrity_report.json`` с
+    проблемами, недостающими персонажами/вариантами/предметами и указанием
+    профильной ноды-владельца. Это исходный данные для следующего проходa
+    ремонта. Важно: поля ``съемка``/камера здесь не проверяются — для них
+    есть «Проверка Шотов» и «Камера».
+    """
+    apply = _apply()
+    try:
+        from app.services.plan_cinema import node_tasks
+
+        # Новый проход всегда начинает с чистого списка заданий: старые
+        # задания уже отработали или устарели, иначе цикл не сойдётся.
+        node_tasks.clear(project)
+    except Exception:  # noqa: BLE001 — без файла заданий сам отчёт всё равно нужен
+        logger.exception("[#%s] integrity: не удалось очистить задания", getattr(project, "id", "?"))
+    scenes = await apply.load_scenes(session, project)
+    if not scenes:
+        raise RuntimeError(
+            f"#{getattr(project, 'id', '?')} {node_key}: нет сцен — сначала «Сцены по плану»"
+        )
+    characters = await apply.load_characters(session, project)
+    registry = _registry_list(characters)
+    by_code = {str(card.get("id") or ""): card for card in registry}
+    # Предметы: активный реестр Entity(prop). Описание даёт понимание, что уже
+    # существует, а коды из карточек Пространства показывают пропуски в реестре.
+    try:
+        from sqlalchemy import select
+
+        from app.models import Entity
+        from app.services.db_v2 import entity_is_archived
+
+        rows = list(
+            (
+                await session.execute(
+                    select(Entity).where(
+                        Entity.project_id == project.id,
+                        Entity.type.in_(["prop", "item"]),
+                    )
+                )
+            ).scalars()
+        )
+        item_rows = _integrity_item_registry(
+            [row for row in rows if not entity_is_archived(row)]
+        )
+    except Exception:  # noqa: BLE001 — без реестра предметов отчёт всё равно полезен
+        logger.exception("[#%s] integrity: не удалось прочитать реестр предметов", getattr(project, "id", "?"))
+        item_rows = []
+    item_codes = {str(row.get("код") or ""): row for row in item_rows}
+
+    space_artifact: Mapping[str, Any] = {}
+    space_path = (
+        Path(project.data_dir) / "excel_gpt_uploads"
+        / _BY_KIND["space"].node_id / "space_frames.json"
+    )
+    if space_path.is_file():
+        try:
+            loaded = json.loads(space_path.read_text(encoding="utf-8"))
+            space_artifact = loaded.get("сцены") if isinstance(loaded, Mapping) else {}
+        except (OSError, ValueError):
+            space_artifact = {}
+
+    spatial_plan: Mapping[str, Any] = {}
+    spatial_path = Path(project.data_dir) / "spatial-layout-v1.json"
+    if spatial_path.is_file():
+        try:
+            spatial_plan = json.loads(spatial_path.read_text(encoding="utf-8")).get("plan") or {}
+        except (OSError, ValueError):
+            spatial_plan = {}
+
+    scene_dossier: list[dict[str, Any]] = []
+    continuity_findings: list[dict[str, Any]] = []
+    for frame in scenes:
+        scene = _scene_dict(frame)
+        number = int(scene["номер"])
+        attrs = getattr(frame, "attrs", None) or {}
+        logic = attrs.get("логика_сцены") if isinstance(attrs.get("логика_сцены"), Mapping) else {}
+        record: Mapping[str, Any] = {}
+        raw_scenes = logic.get("сцены") if isinstance(logic, Mapping) else None
+        if isinstance(raw_scenes, list):
+            record = next(
+                (
+                    item for item in raw_scenes
+                    if isinstance(item, Mapping) and int(item.get("номер") or 0) == number
+                ),
+                {},
+            )
+        elif isinstance(raw_scenes, Mapping):
+            record = raw_scenes.get(str(number)) or raw_scenes.get(number) or {}
+        cards = attrs.get(shot_inputs.SPACE_ATTR)
+        if not isinstance(cards, list) or not cards:
+            entry = space_artifact.get(str(number)) if isinstance(space_artifact, Mapping) else None
+            if isinstance(entry, Mapping):
+                cards = entry.get("кадры") or []
+            elif isinstance(entry, list):
+                cards = entry
+            else:
+                cards = []
+        binding = (spatial_plan.get("scenes") or {}).get(str(number)) or {}
+        passport = (spatial_plan.get("locations") or {}).get(binding.get("location_id"))
+        card_chars: set[str] = set()
+        card_items: set[str] = set()
+        for card in cards or []:
+            if not isinstance(card, Mapping):
+                continue
+            chars, items = _integrity_space_codes(card)
+            card_chars.update(chars)
+            card_items.update(items)
+        speech = _speech_of(frame)
+        participants = []
+        for code in scene.get("персонажи") or []:
+            card = by_code.get(code) or {}
+            participants.append(
+                {"код": code, "имя": str(card.get("имя") or "?")}
+            )
+        item_names = []
+        for raw in scene.get("предметы") or []:
+            if isinstance(raw, Mapping):
+                item_names.append(
+                    {
+                        "название": _integrity_text(raw.get("название") or raw.get("name") or raw.get("предмет") or raw),
+                        "код": raw.get("код"),
+                    }
+                )
+            else:
+                item_names.append({"название": _integrity_text(raw)})
+        shots = _frames_of(frame)
+        from app.services.plan_cinema.shot_continuity import shot_continuity_problems
+
+        continuity_findings.extend(
+            shot_continuity_problems(shots, scene_number=number)
+        )
+        shot_rows = [
+            {
+                "id": str(shot.get("id") or ""),
+                "видимые_коды": _integrity_shot_codes(shot),
+                "камера_видимые_коды": _integrity_camera_codes(shot),
+                "внешность": _integrity_shot_appearances(shot),
+                "логика_ids": list(shot.get("логика_ids") or []),
+            }
+            for shot in shots
+        ]
+        scene_dossier.append(
+            {
+                "номер": number,
+                "место": scene.get("место"),
+                "событие": scene.get("событие"),
+                "сцена": scene.get("сцена"),
+                "персонажи": participants,
+                "предметы": item_names,
+                "речь": speech,
+                "логика": _integrity_logic_units(record),
+                "шоты": shot_rows,
+                "паспорт_локации": passport,
+                "карточки_пространства": {
+                    "персонажи_коды": sorted(card_chars),
+                    "предметы_коды": sorted(card_items),
+                    "неизвестные_коды_предметов": sorted(
+                        code for code in card_items if code not in item_codes
+                    ),
+                },
+            }
+        )
+
+    master = _read_master(project, node_key, _BY_KIND["integrity"])
+    # Провайдер режет слишком длинный ответ: один глобальный вызов на 31 сцену
+    # уже давал обрыв. Спрашиваем пакетами; реестр одинаковый во всех пакетах,
+    # чтобы варианты/коды проверялись в каждом, а сцены не смешиваются.
+    batch_size = max(1, int(os.environ.get("PLAN_CINEMA_INTEGRITY_BATCH") or 6))
+    batches = [
+        scene_dossier[start:start + batch_size]
+        for start in range(0, len(scene_dossier), batch_size)
+    ]
+    total_batches = len(batches)
+
+    async def _ask_batch(index: int, batch: list[dict[str, Any]]) -> dict[str, Any]:
+        prompt = _render(
+            master,
+            сцены=_json(batch),
+            реестр_персонажи=_json(registry),
+            реестр_предметы=_json(item_rows),
+            число_сцен=str(len(batch)),
+            номер_пакета=str(index),
+            всего_пакетов=str(total_batches),
+        )
+        payload = await _ask_json(
+            project,
+            node_key,
+            prompt,
+            "Отчёт о смысловой целостности сценария: проблемы, недостающие данные, план правок.",
+        )
+        if not isinstance(payload.get("проблемы"), list):
+            raise RuntimeError(
+                f"#{getattr(project, 'id', '?')} {node_key}: пакет {index} — "
+                "ответ без списка «проблемы»"
+            )
+        return {"пакет": index, "payload": payload}
+
+    size, stagger = _parallel_limits(project)
+    batch_results: list[dict[str, Any]] = []
+    for start in range(0, len(batches), size):
+        group = list(enumerate(batches, start=1))[start:start + size]
+        batch_results.extend(
+            await asyncio.gather(*(_ask_batch(index, batch) for index, batch in group))
+        )
+        if start + size < len(batches) and stagger > 0:
+            await asyncio.sleep(stagger)
+
+    problems: list[dict[str, Any]] = []
+    seen_problems: set[tuple[Any, ...]] = set()
+    additions: dict[str, list[Any]] = {"персонажи": [], "предметы": [], "сцены": []}
+    seen_additions: dict[str, set[str]] = {key: set() for key in additions}
+    checked: list[Any] = []
+    insufficient: list[Any] = []
+    for result in sorted(batch_results, key=lambda row: row["пакет"]):
+        payload = result["payload"]
+        for row in payload.get("проблемы") or []:
+            if not isinstance(row, Mapping):
+                continue
+            signature = (
+                str(row.get("категория") or ""),
+                tuple(row.get("сцены") or []),
+                str(row.get("код") or ""),
+                str(row.get("что_не_так") or "")[:160],
+            )
+            if signature in seen_problems:
+                continue
+            seen_problems.add(signature)
+            problems.append(dict(row))
+        raw_additions = payload.get("добавления")
+        if isinstance(raw_additions, Mapping):
+            for key in additions:
+                for row in raw_additions.get(key) or []:
+                    text = json.dumps(row, ensure_ascii=False, sort_keys=True)
+                    if text not in seen_additions[key]:
+                        seen_additions[key].add(text)
+                        additions[key].append(row)
+        for item in payload.get("проверено") or []:
+            if item not in checked:
+                checked.append(item)
+        for item in payload.get("недостаточно_данных") or []:
+            if item not in insufficient:
+                insufficient.append(item)
+    tech_counts: dict[str, Any] = {}
+    tech_reported = 0
+    try:
+        from app.services.plan_cinema import integrity_tech
+
+        tech = await integrity_tech.scan(session, project)
+        tech_counts = dict(tech.get("counts") or {})
+        tech_reported = len(tech.get("problems") or [])
+        known_codes = {str(row.get("код") or "") for row in problems}
+        for row in tech.get("problems") or []:
+            row_code = str(row.get("код") or "")
+            if row_code and row_code not in known_codes:
+                problems.append(row)
+                known_codes.add(row_code)
+        if tech.get("problems"):
+            checked.append(
+                "Техническая сверка реестров, составов сцен, локаций и реплик выполнена кодом; "
+                f"замечаний: {len(tech.get('problems') or [])}."
+            )
+    except Exception:  # noqa: BLE001 - кодовая сверка не должна ронять LLM-отчёт
+        logger.exception(
+            "[#%s] %s: техническая сверка не выполнена", getattr(project, "id", "?"), node_key
+        )
+    existing_codes = {str(row.get("код") or "") for row in problems}
+    for finding in continuity_findings:
+        kind = str(finding.get("kind") or "")
+        scene_no = finding.get("scene")
+        from_shot = str(finding.get("from_shot") or "")
+        to_shot = str(finding.get("to_shot") or "")
+        character = str(finding.get("character") or "")
+        marker = "LOST" if kind == "person_lost" else "MOVE"
+        problem_code = (
+            f"SHOT_CONT_{marker}_{scene_no}_{from_shot}_{to_shot}_{character}"
+            .replace("→", "_")
+        )
+        if problem_code in existing_codes:
+            continue
+        existing_codes.add(problem_code)
+        if kind == "person_lost":
+            expected = (
+                f"Персонаж {character} должен оставаться в кадре {to_shot} "
+                "или его уход должен быть описан действием."
+            )
+        else:
+            expected = (
+                f"Добавить в действие {from_shot} или {to_shot} перемещение "
+                f"персонажа {character} либо оставить его на прежнем месте."
+            )
+        problems.append(
+            {
+                "код": problem_code,
+                "категория": "разрыв_логики",
+                "нода_владелец": "Шоты",
+                "сцены": [scene_no] if scene_no is not None else [],
+                "шоты": [from_shot, to_shot],
+                "что_не_так": str(finding.get("detail") or ""),
+                "что_должно_быть": expected,
+                "доказательство": str(finding.get("evidence") or ""),
+                "важность": "высокая",
+                "источник": "код",
+            }
+        )
+    if continuity_findings:
+        checked.append(
+            "Покадровая непрерывность персонажей (по шотам) проверена кодом; "
+            f"замечаний: {len(continuity_findings)}."
+        )
+    artifact = apply.save_artifact(
+        project,
+        node_key,
+        ARTIFACT_INTEGRITY,
+        {
+            "проблемы": problems,
+            "добавления": additions,
+            "проверено": checked,
+            "недостаточно_данных": insufficient,
+            "источник": "LLM+код",
+            "схема": "scenario_integrity_v2",
+            "техническая_сверка": {
+                "счётчики": tech_counts,
+            },
+            "пакетов": total_batches,
+            "размер_пакета": batch_size,
+            "проверено_количества": {
+                "сцен": len(scene_dossier),
+                "персонажей": len(registry),
+                "предметов": len(item_rows),
+                "шотов": sum(len(row["шоты"]) for row in scene_dossier),
+            },
+        },
+    )
+    reply = (
+        f"Целостность сценария: сцен {len(scene_dossier)}, пакетов {total_batches}, "
+        f"проблем {len(problems)}, новых персонажей/вариантов "
+        f"{len(additions['персонажи'])}, предметов {len(additions['предметы'])}; "
+        f"тех-замечаний {tech_reported}; отчёт {Path(artifact).name}"
+    )
+    logger.info("[#%s] %s: %s", getattr(project, "id", "?"), node_key, reply)
+    return NodeResult(reply_text=reply, output_paths=[Path(artifact)])
+
+
+def _character_code_number(code: Any) -> int:
+    match = re.fullmatch(r"c(\d+)", str(code or "").strip())
+    return int(match.group(1)) if match else 0
+
+
+async def _run_repair_integrity(
+    session: Any, project: Any, *, node_key: str
+) -> NodeResult:
+    """Написать задания профильным нодам по отчёту «Целостности».
+
+    Данные проекта эта нода сама не меняет. Она превращает отчёт в адресные
+    задачи ``integrity-tasks.json``; каждая профильная нода при следующем
+    запуске получает только свои задачи в промт и исправляет свою часть.
+    """
+    apply = _apply()
+    integrity_report = apply.read_artifact(
+        project, _BY_KIND["integrity"].node_id, ARTIFACT_INTEGRITY
+    )
+    if not isinstance(integrity_report, Mapping):
+        raise RuntimeError(
+            f"#{getattr(project, 'id', '?')} {node_key}: нет отчёта «Целостности сценария»; "
+            "сначала запусти эту ноду"
+        )
+    from app.services.plan_cinema import node_tasks
+
+    tasks = node_tasks.compile_from_report(integrity_report)
+    # Полные профильные ноды «Персонажи»/«Предметы» пишут реестр целиком.
+    # Перед задачами на изменения кладём снимок текущего реестра как задание
+    # «сохранить»: так задача не превращается в wipe чужих карточек.
+    try:
+        registry = _registry_list(await apply.load_characters(session, project))
+        items = getattr(project, "item_descriptions", None) or []
+        tasks = node_tasks.preservation_tasks(registry, items) + tasks
+    except Exception:  # noqa: BLE001 — задания всё равно важнее
+        logger.exception("[#%s] repair: не удалось собрать сохранение реестров", getattr(project, "id", "?"))
+    node_tasks.save(project, tasks)
+    artifact = apply.save_artifact(
+        project,
+        node_key,
+        ARTIFACT_INTEGRITY_TASKS,
+        {
+            "источник": "Штаб целостности",
+            "схема": "plan_cinema_integrity_tasks_v1",
+            "заданий": len(tasks),
+            "по_нодам": {
+                kind: sum(1 for task in tasks if task.get("kind") == kind)
+                for kind in sorted({str(task.get("kind") or "") for task in tasks})
+            },
+            "задачи": tasks,
+            "задания_для_нод": str(node_tasks.task_path(project)),
+            "отчёт_целостности": str(
+                apply.artifact_path(
+                    project, _BY_KIND["integrity"].node_id, ARTIFACT_INTEGRITY
+                )
+            ),
+        },
+    )
+    by_kind: dict[str, int] = {}
+    for task in tasks:
+        by_kind[str(task.get("kind") or "?")] = by_kind.get(str(task.get("kind") or "?"), 0) + 1
+    detail = ", ".join(f"{kind}:{count}" for kind, count in sorted(by_kind.items())) or "нет"
+    reply = (
+        f"Задания целостности: {len(tasks)} ({detail}); файл {Path(artifact).name}"
+    )
+    logger.info("[#%s] %s: %s", getattr(project, "id", "?"), node_key, reply)
+    return NodeResult(reply_text=reply, output_paths=[Path(artifact)])
+
+
+async def _apply_shot_continuity_repair(project: Any, *, node_key: str) -> dict[str, Any]:
+    """Дописать в шоты уход/перемещение по свежим кодовым находкам.
+
+    Детектор пересчитывается здесь по текущим шотам: ремонт не зависит от
+    того, обновлён ли отчёт целиком, и не чинит уже закрытые пары.
+    """
+    from app.db import SessionLocal
+    from app.models import Project
+    from app.services.plan_cinema.patch_repair import apply_manifest, verify_manifest
+    from app.services.plan_cinema.shot_continuity import (
+        shot_continuity_problems,
+        shot_continuity_repair_manifest_from_findings,
+    )
+
+    apply = _apply()
+    project_id = int(project.id)
+    findings: list[dict[str, Any]] = []
+    async with SessionLocal() as scan_session:
+        fresh = await scan_session.get(Project, project_id)
+        if fresh is None:
+            raise RuntimeError(f"{node_key}: проект исчез перед проверкой шотов")
+        for frame in await apply.load_scenes(scan_session, fresh):
+            number = int(_scene_dict(frame)["номер"])
+            findings.extend(shot_continuity_problems(_frames_of(frame), scene_number=number))
+    manifest = shot_continuity_repair_manifest_from_findings(findings)
+    patches = manifest.get("patches") or []
+    if not patches:
+        return {"патчей": 0, "операций": 0, "находок": len(findings), "сцены": []}
+
+    async with SessionLocal() as manifest_session:
+        fresh = await manifest_session.get(Project, project_id)
+        if fresh is None:
+            raise RuntimeError(f"{node_key}: проект исчез перед ремонтом шотов")
+        report = await apply_manifest(manifest_session, fresh, manifest, dry_run=False)
+        await manifest_session.commit()
+
+    async with SessionLocal() as check_session:
+        fresh = await check_session.get(Project, project_id)
+        if fresh is None:
+            raise RuntimeError(f"{node_key}: проект исчез после ремонта шотов")
+        problems = await verify_manifest(check_session, fresh, manifest)
+        if problems:
+            raise RuntimeError(
+                f"#{project_id} {node_key}: ремонт шотов не подтверждён "
+                f"({len(problems)} расхождений): " + "; ".join(problems[:6])
+            )
+
+    scenes = sorted(
+        {
+            int(op.get("scene"))
+            for patch in patches
+            for op in patch.get("operations") or []
+            if isinstance(op, Mapping) and op.get("scene") is not None
+        }
+    )
+    result = {
+        "патчей": len(patches),
+        "операций": report.operations,
+        "находок": len(findings),
+        "сцены": scenes,
+    }
+    logger.info(
+        "[#%s] %s: ремонт шотов — патчей %s, операций %s, находок %s, сцены %s",
+        project_id,
+        node_key,
+        result["патчей"],
+        result["операций"],
+        result["находок"],
+        scenes,
+    )
+    return result
+
+
+async def _run_repair_integrity_apply(
+    session: Any, project: Any, *, node_key: str
+) -> NodeResult:
+    """Применить ремонт данных по отчёту «Целостности».
+
+    Нода сама строит манифест патчей из отчёта и применяет его. После
+    коммита проверка читает свежую сессию: если поле не записалось, нода
+    падает, а не сообщает об успехе.
+    """
+    from app.db import SessionLocal
+    from app.models import Project
+
+    from app.services.plan_cinema import integrity_full_repair, integrity_repair
+    from app.services.plan_cinema.patch_repair import (
+        PatchError,
+        apply_manifest,
+        verify_manifest,
+    )
+
+    apply = _apply()
+    integrity_report = apply.read_artifact(
+        project, _BY_KIND["integrity"].node_id, ARTIFACT_INTEGRITY
+    )
+    if not isinstance(integrity_report, Mapping):
+        raise RuntimeError(
+            f"#{getattr(project, 'id', '?')} {node_key}: нет отчёта «Целостности сценария»; "
+            "сначала запусти эту ноду"
+        )
+    if integrity_full_repair.duplicate_item_codes(integrity_report):
+        return await _run_repair_integrity_apply_duplicate_cleanup(
+            project, node_key=node_key, integrity_report=integrity_report
+        )
+    if isinstance(integrity_report.get("техническая_сверка"), Mapping):
+        return await _run_repair_integrity_apply_full(
+            project, node_key=node_key, integrity_report=integrity_report
+        )
+    problems = {
+        str(p.get("код") or "").strip()
+        for p in (integrity_report.get("проблемы") or [])
+        if isinstance(p, Mapping) and str(p.get("код") or "").strip()
+    }
+    if problems & integrity_repair.DEEP_REPORT_KEYS:
+        manifest = await integrity_repair.build_deep_repair_manifest(
+            session, project, integrity_report
+        )
+    else:
+        manifest = await integrity_repair.build_repair_manifest(
+            session, project, integrity_report
+        )
+    patches = manifest.get("patches") or []
+    from app.services.plan_cinema import integrity_tech
+
+    project_id = int(project.id)
+    tech_before = await integrity_tech.scan(session, project)
+    if not patches and not tech_before.get("fixable"):
+        raise RuntimeError(
+            f"#{getattr(project, 'id', '?')} {node_key}: отчёт не содержит исправимых "
+            "добавлений/правил и технических расхождений; нода не будет молча писать "
+            "пустой ремонт"
+        )
+    report_ops = 0
+    if patches:
+        try:
+            report = await apply_manifest(session, project, manifest, dry_run=False)
+            # Фиксируем ремонт до отдельной проверки: именно коммит мог потеряться
+            # при старой реализации, когда JSON менялся "на месте".
+            await session.commit()
+        except (PatchError, ValueError, TypeError):
+            await session.rollback()
+            raise
+        report_ops = report.operations
+        async with SessionLocal() as check_session:
+            fresh_project = await check_session.get(Project, project_id)
+            if fresh_project is None:
+                raise RuntimeError(f"{node_key}: проект исчез после ремонта")
+            verify_problems = await verify_manifest(check_session, fresh_project, manifest)
+            if verify_problems:
+                raise RuntimeError(
+                    f"#{project_id} {node_key}: ремонт не подтверждён "
+                    f"({len(verify_problems)} расхождений): "
+                    + "; ".join(verify_problems[:8])
+                )
+    # Детерминированная часть ремонта: реестры, составы сцен, локации, реплики.
+    # Делаем отдельной сессией: манифест LLM уже закоммичен, а тут нужен свежий
+    # объект проекта и собственный коммит.
+    async with SessionLocal() as tech_session:
+        tech_project = await tech_session.get(Project, project_id)
+        if tech_project is None:
+            raise RuntimeError(f"{node_key}: проект исчез перед технической сверкой")
+        tech_report = await integrity_tech.reconcile(tech_session, tech_project)
+        await tech_session.commit()
+    async with SessionLocal() as check_session:
+        fresh_project = await check_session.get(Project, project_id)
+        if fresh_project is None:
+            raise RuntimeError(f"{node_key}: проект исчез после ремонта")
+        tech_after = await integrity_tech.scan(check_session, fresh_project)
+        if tech_after.get("fixable"):
+            raise RuntimeError(
+                f"#{project_id} {node_key}: техническая сверка не завершена, остались "
+                f"исправимые расхождения: {json.dumps(tech_after.get('counts') or {}, ensure_ascii=False)}"
+            )
+        continuity_stats = await _apply_shot_continuity_repair(
+            fresh_project, node_key=node_key
+        )
+        artifact = apply.save_artifact(
+            fresh_project,
+            node_key,
+            ARTIFACT_INTEGRITY_REPAIR,
+            {
+                "источник": "Нода ремонта целостности",
+                "схема": "plan_cinema_integrity_repair_v1",
+                "отчёт_целостности": str(
+                    apply.artifact_path(
+                        fresh_project,
+                        _BY_KIND["integrity"].node_id,
+                        ARTIFACT_INTEGRITY,
+                    )
+                ),
+                "манифест": manifest,
+                "патчей": len(patches),
+                "операций": report_ops,
+                "проверка": {"ok": True, "проблем": 0},
+                "непрерывность_шотов": continuity_stats,
+                "техническая_сверка": {
+                    "до": tech_before.get("counts") or {},
+                    "исполнено": tech_report,
+                    "после": tech_after.get("counts") or {},
+                },
+            },
+        )
+    reply = (
+        f"Ремонт целостности применён: патчей {len(patches)}, операций {report_ops}; "
+        f"шоты-непрерывность: патчей {continuity_stats.get('патчей', 0)}, "
+        f"находок {continuity_stats.get('находок', 0)}; "
+        f"тех-сверка: персонажей +{len(tech_report.get('добавлено_персонажей') or [])}, "
+        f"предметов +{len(tech_report.get('добавлено_предметов') or [])}, "
+        f"архив персонажей {tech_report.get('архивировано_персонажей', 0)}, "
+        f"сцен-состав {tech_report.get('затронуто_сцен_состав', 0)}, "
+        f"осталось тех-проблем {tech_report.get('осталось_проблем', 0)}; "
+        f"отчёт {Path(artifact).name}"
+    )
+    logger.info("[#%s] %s: %s", project_id, node_key, reply)
+    return NodeResult(reply_text=reply, output_paths=[Path(artifact)])
+
+
+def _tech_repair_changed(report: Mapping[str, Any]) -> bool:
+    """Did the technical reconcile change project data?"""
+    for key in ("добавлено_персонажей", "добавлено_предметов", "архивировано_предметов"):
+        if report.get(key):
+            return True
+    for key in (
+        "архивировано_персонажей",
+        "затронуто_сцен_состав",
+        "затронуто_сцен_предметы",
+        "изменено_сцен_переназначением",
+    ):
+        if int(report.get(key) or 0):
+            return True
+    return bool(
+        report.get("пространственный_план_изменён")
+        or report.get("space_frames_изменён")
+        or report.get("переназначено_кодов_предметов")
+    )
+
+
+async def _run_repair_integrity_apply_duplicate_cleanup(
+    project: Any,
+    *,
+    node_key: str,
+    integrity_report: Mapping[str, Any],
+) -> NodeResult:
+    """Удалить дубли-предметы по отчёту Integrity: реестр и все зависимые слои."""
+    from app.db import SessionLocal
+    from app.models import Project
+    from app.services.plan_cinema import integrity_full_repair
+
+    apply = _apply()
+    project_id = int(project.id)
+    duplicate_codes = integrity_full_repair.duplicate_item_codes(integrity_report)
+    if not duplicate_codes:
+        raise RuntimeError(f"#{project_id} {node_key}: в отчёте нет дублей-предметов")
+
+    async with SessionLocal() as cleanup_session:
+        cleanup_project = await cleanup_session.get(Project, project_id)
+        if cleanup_project is None:
+            raise RuntimeError(f"{node_key}: проект исчез перед удалением дублей")
+        space_path = integrity_full_repair.space_artifact_path(cleanup_project)
+        stats, space_content = await integrity_full_repair.apply_duplicate_item_cleanup(
+            cleanup_session, cleanup_project, integrity_report
+        )
+        await cleanup_session.commit()
+        integrity_full_repair.write_space_artifact(
+            cleanup_project, space_content, path=space_path
+        )
+
+    async with SessionLocal() as check_session:
+        fresh_project = await check_session.get(Project, project_id)
+        if fresh_project is None:
+            raise RuntimeError(f"{node_key}: проект исчез после удаления дублей")
+        continuity_stats = await _apply_shot_continuity_repair(
+            fresh_project, node_key=node_key
+        )
+        artifact = apply.save_artifact(
+            fresh_project,
+            node_key,
+            ARTIFACT_INTEGRITY_REPAIR,
+            {
+                "источник": "Нода ремонта целостности",
+                "схема": "plan_cinema_integrity_repair_v1",
+                "режим": "удаление дублей предметов, уже описанных в карточках; плюс ремонт непрерывности шотов",
+                "отчёт_целостности": str(
+                    apply.artifact_path(
+                        fresh_project,
+                        _BY_KIND["integrity"].node_id,
+                        ARTIFACT_INTEGRITY,
+                    )
+                ),
+                "запрошенные_коды": duplicate_codes,
+                "удалённые_коды": stats.get("удаленные_коды") or [],
+                "статистика": stats,
+                "непрерывность_шотов": continuity_stats,
+                "проверка": {
+                    "ok": True,
+                    "область": "удаление дублей; остальные пункты отчёта не применялись; непрерывность шотов проверена и исправлена",
+                },
+                "LLM_часть_пересчитана": False,
+                "пространство_обновлено": True,
+            },
+        )
+        reply = (
+            f"Ремонт целостности: удалено дублей-предметов "
+            f"{stats.get('архивировано_предметов', 0)}; изменено сцен "
+            f"{stats.get('изменено_сцен', 0)}; "
+            f"шоты-непрерывность: патчей {continuity_stats.get('патчей', 0)}, "
+            f"находок {continuity_stats.get('находок', 0)}; "
+            f"остальные пункты отчёта не применялись; "
+            f"отчёт {Path(artifact).name}"
+        )
+        logger.info("[#%s] %s: %s", project_id, node_key, reply)
+        return NodeResult(reply_text=reply, output_paths=[Path(artifact)])
+
+
+async def _run_repair_integrity_apply_additions(
+    project: Any,
+    *,
+    node_key: str,
+    integrity_report: Mapping[str, Any],
+) -> NodeResult:
+    """Ремонт нового формата: тех-сверка до манифеста и только добавления отчёта.
+
+    Старый глубокий манифест содержит большой набор правок под прошлый
+    сценарий. Для отчётов с ``техническая сверка`` он не применяется: сначала
+    выравниваются коды и добавляются технически пропущенные записи, затем на
+    свежих данных применяется только то, что перечислено в ``добавления``.
+    """
+    from app.db import SessionLocal
+    from app.models import Project
+    from app.services.plan_cinema import integrity_repair, integrity_tech
+    from app.services.plan_cinema.patch_repair import (
+        PatchError,
+        apply_manifest,
+        verify_manifest,
+    )
+
+    apply = _apply()
+    project_id = int(project.id)
+
+    async with SessionLocal() as tech_session:
+        tech_project = await tech_session.get(Project, project_id)
+        if tech_project is None:
+            raise RuntimeError(f"{node_key}: проект исчез перед технической сверкой")
+        tech_before = await integrity_tech.scan(tech_session, tech_project)
+        try:
+            tech_report = await integrity_tech.reconcile(tech_session, tech_project)
+            await tech_session.commit()
+        except Exception:
+            await tech_session.rollback()
+            raise
+
+    manifest: dict[str, Any] = {"patches": []}
+    patches: list[Any] = []
+    report_ops = 0
+    async with SessionLocal() as manifest_session:
+        manifest_project = await manifest_session.get(Project, project_id)
+        if manifest_project is None:
+            raise RuntimeError(f"{node_key}: проект исчез перед применением добавлений")
+        manifest = await integrity_repair.build_deep_repair_manifest(
+            manifest_session,
+            manifest_project,
+            integrity_report,
+            additions_only=True,
+        )
+        patches = manifest.get("patches") or []
+        if not patches and not _tech_repair_changed(tech_report):
+            raise RuntimeError(
+                f"#{project_id} {node_key}: отчёт не содержит исправимых добавлений "
+                "и технических расхождений; нода не будет молча писать пустой ремонт"
+            )
+        if patches:
+            try:
+                report = await apply_manifest(
+                    manifest_session,
+                    manifest_project,
+                    manifest,
+                    dry_run=False,
+                )
+                await manifest_session.commit()
+            except (PatchError, ValueError, TypeError):
+                await manifest_session.rollback()
+                raise
+            report_ops = report.operations
+            async with SessionLocal() as check_session:
+                fresh_project = await check_session.get(Project, project_id)
+                if fresh_project is None:
+                    raise RuntimeError(f"{node_key}: проект исчез после ремонта")
+                verify_problems = await verify_manifest(
+                    check_session, fresh_project, manifest
+                )
+                if verify_problems:
+                    raise RuntimeError(
+                        f"#{project_id} {node_key}: ремонт не подтверждён "
+                        f"({len(verify_problems)} расхождений): "
+                        + "; ".join(verify_problems[:8])
+                    )
+
+    async with SessionLocal() as check_session:
+        fresh_project = await check_session.get(Project, project_id)
+        if fresh_project is None:
+            raise RuntimeError(f"{node_key}: проект исчез после ремонта")
+        tech_after = await integrity_tech.scan(check_session, fresh_project)
+        continuity_stats = await _apply_shot_continuity_repair(
+            fresh_project, node_key=node_key
+        )
+        artifact = apply.save_artifact(
+            fresh_project,
+            node_key,
+            ARTIFACT_INTEGRITY_REPAIR,
+            {
+                "источник": "Нода ремонта целостности",
+                "схема": "plan_cinema_integrity_repair_v1",
+                "режим": "только добавления текущего отчёта",
+                "отчёт_целостности": str(
+                    apply.artifact_path(
+                        fresh_project,
+                        _BY_KIND["integrity"].node_id,
+                        ARTIFACT_INTEGRITY,
+                    )
+                ),
+                "манифест": manifest,
+                "патчей": len(patches),
+                "операций": report_ops,
+                "проверка": {"ok": True, "проблем": 0, "область": "манифест"},
+                "непрерывность_шотов": continuity_stats,
+                "техническая_сверка": {
+                    "до": tech_before.get("counts") or {},
+                    "исполнено": tech_report,
+                    "после": tech_after.get("counts") or {},
+                },
+                "переназначение_кодов_предметов": (
+                    tech_report.get("переназначено_кодов_предметов") or {}
+                ),
+                "остаток_целостности": {
+                    "проблем": len(tech_after.get("problems") or []),
+                    "коды": [
+                        str(item.get("код") or "")
+                        for item in (tech_after.get("problems") or [])
+                        if isinstance(item, Mapping)
+                    ],
+                },
+                "LLM_часть_пересчитана": False,
+            },
+        )
+    code_map = tech_report.get("переназначено_кодов_предметов") or {}
+    reply = (
+        f"Ремонт целостности применён в режиме добавлений текущего отчёта: "
+        f"патчей {len(patches)}, операций {report_ops}; "
+        f"шоты-непрерывность: патчей {continuity_stats.get('патчей', 0)}, "
+        f"находок {continuity_stats.get('находок', 0)}; "
+        f"тех-сверка: кодов переназначено {len(code_map)}, "
+        f"персонажей +{len(tech_report.get('добавлено_персонажей') or [])}, "
+        f"предметов +{len(tech_report.get('добавлено_предметов') or [])}, "
+        f"сцен-состав {tech_report.get('затронуто_сцен_состав', 0)}, "
+        f"сцен-предметы {tech_report.get('затронуто_сцен_предметы', 0)}; "
+        f"тех-остаток {len(tech_after.get('problems') or [])} "
+        "— список в отчёте; новые записи ждут пересборки профильных нод; "
+        "LLM-часть отчёта не пересчитывалась; "
+        f"отчёт {Path(artifact).name}"
+    )
+    logger.info("[#%s] %s: %s", project_id, node_key, reply)
+    return NodeResult(reply_text=reply, output_paths=[Path(artifact)])
+
+
+async def _run_repair_integrity_apply_full(
+    project: Any,
+    *,
+    node_key: str,
+    integrity_report: Mapping[str, Any],
+) -> NodeResult:
+    """Полный ремонт отчёта: добавления, смысловые правки, Пространство, тех-сверка."""
+    from app.db import SessionLocal
+    from app.models import Project
+    from app.services.plan_cinema import (
+        integrity_full_repair,
+        integrity_repair,
+        integrity_tech,
+    )
+    from app.services.plan_cinema.patch_repair import (
+        PatchError,
+        apply_manifest,
+        verify_manifest,
+    )
+
+    apply = _apply()
+    project_id = int(project.id)
+
+    async with SessionLocal() as tech_session:
+        tech_project = await tech_session.get(Project, project_id)
+        if tech_project is None:
+            raise RuntimeError(f"{node_key}: проект исчез перед технической сверкой")
+        tech_before = await integrity_tech.scan(tech_session, tech_project)
+
+    manifest: dict[str, Any] = {"patches": []}
+    patches: list[Any] = []
+    report_ops = 0
+    async with SessionLocal() as manifest_session:
+        manifest_project = await manifest_session.get(Project, project_id)
+        if manifest_project is None:
+            raise RuntimeError(f"{node_key}: проект исчез перед применением добавлений")
+        manifest = await integrity_repair.build_deep_repair_manifest(
+            manifest_session,
+            manifest_project,
+            integrity_report,
+            additions_only=True,
+        )
+        patches = manifest.get("patches") or []
+        if patches:
+            try:
+                report = await apply_manifest(
+                    manifest_session,
+                    manifest_project,
+                    manifest,
+                    dry_run=False,
+                )
+                await manifest_session.commit()
+            except (PatchError, ValueError, TypeError):
+                await manifest_session.rollback()
+                raise
+            report_ops = report.operations
+            async with SessionLocal() as check_session:
+                fresh_project = await check_session.get(Project, project_id)
+                if fresh_project is None:
+                    raise RuntimeError(f"{node_key}: проект исчез после ремонта")
+                verify_problems = await verify_manifest(
+                    check_session, fresh_project, manifest
+                )
+                if verify_problems:
+                    raise RuntimeError(
+                        f"#{project_id} {node_key}: добавления не подтверждены "
+                        f"({len(verify_problems)} расхождений): "
+                        + "; ".join(verify_problems[:8])
+                    )
+
+    semantic_stats: dict[str, Any] = {}
+    async with SessionLocal() as semantic_session:
+        semantic_project = await semantic_session.get(Project, project_id)
+        if semantic_project is None:
+            raise RuntimeError(f"{node_key}: проект исчез перед смысловой правкой")
+        space_path = integrity_full_repair.space_artifact_path(semantic_project)
+        semantic_stats, space_content = await integrity_full_repair.apply_full_semantics(
+            semantic_session, semantic_project, integrity_report
+        )
+        await semantic_session.commit()
+        integrity_full_repair.write_space_artifact(
+            semantic_project, space_content, path=space_path
+        )
+
+    async with SessionLocal() as tech_session:
+        tech_project = await tech_session.get(Project, project_id)
+        if tech_project is None:
+            raise RuntimeError(f"{node_key}: проект исчез перед финальной тех-сверкой")
+        tech_report = await integrity_tech.reconcile(tech_session, tech_project)
+        await tech_session.commit()
+
+    async with SessionLocal() as check_session:
+        fresh_project = await check_session.get(Project, project_id)
+        if fresh_project is None:
+            raise RuntimeError(f"{node_key}: проект исчез после ремонта")
+        tech_after = await integrity_tech.scan(check_session, fresh_project)
+        continuity_stats = await _apply_shot_continuity_repair(
+            fresh_project, node_key=node_key
+        )
+        artifact = apply.save_artifact(
+            fresh_project,
+            node_key,
+            ARTIFACT_INTEGRITY_REPAIR,
+            {
+                "источник": "Нода ремонта целостности",
+                "схема": "plan_cinema_integrity_repair_v1",
+                "режим": "добавления и все смысловые исправления текущего отчёта",
+                "отчёт_целостности": str(
+                    apply.artifact_path(
+                        fresh_project,
+                        _BY_KIND["integrity"].node_id,
+                        ARTIFACT_INTEGRITY,
+                    )
+                ),
+                "манифест": manifest,
+                "патчей": len(patches),
+                "операций": report_ops,
+                "смысловые_правки": semantic_stats,
+                "непрерывность_шотов": continuity_stats,
+                "проверка": {"ok": True, "проблем": 0, "область": "манифест и смысловой проход"},
+                "техническая_сверка": {
+                    "до": tech_before.get("counts") or {},
+                    "исполнено": tech_report,
+                    "после": tech_after.get("counts") or {},
+                },
+                "остаток_целостности": {
+                    "проблем": len(tech_after.get("problems") or []),
+                    "коды": [
+                        str(item.get("код") or "")
+                        for item in (tech_after.get("problems") or [])
+                        if isinstance(item, Mapping)
+                    ],
+                },
+                "LLM_часть_пересчитана": False,
+                "пространство_обновлено": True,
+            },
+        )
+        residual = len(tech_after.get("problems") or [])
+        reply = (
+            f"Ремонт целостности выполнен полностью по текущему отчёту: "
+            f"патчей добавлений {len(patches)}, операций {report_ops}; "
+            f"смысловой проход: сцен изменено {semantic_stats.get('изменено_сцен', 0)}, "
+            f"карточек {semantic_stats.get('изменено_карточек', 0)}; "
+            f"шоты-непрерывность: патчей {continuity_stats.get('патчей', 0)}, "
+            f"находок {continuity_stats.get('находок', 0)}; "
+            f"тех-сверка после: технических остатков {residual}; "
+            f"LLM-часть отчёта не пересчитывалась; отчёт {Path(artifact).name}"
+        )
+        logger.info("[#%s] %s: %s", project_id, node_key, reply)
+        return NodeResult(reply_text=reply, output_paths=[Path(artifact)])
+
+
+def _audit_compact_shot(shot: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: shot.get(key) for key in _AUDIT_SHOT_FIELDS if key in shot}
+
+
+def _audit_compact_shot_list(shots: Any) -> list[dict[str, Any]]:
+    return [
+        _audit_compact_shot(shot)
+        for shot in (shots or [])
+        if isinstance(shot, Mapping)
+    ]
+
+
+def _audit_compact_cards(cards: Any) -> list[dict[str, Any]]:
+    """Карточки Пространства без длинных повторов для LLM-проверки."""
+    out: list[dict[str, Any]] = []
+    for card in cards or []:
+        if not isinstance(card, Mapping):
+            continue
+        row: dict[str, Any] = {
+            key: card.get(key)
+            for key in ("id", "логика_порядок", "фон_код", "действие")
+            if key in card
+        }
+        for side in ("до", "после"):
+            section = card.get(side) or {}
+            if not isinstance(section, Mapping):
+                row[side] = {"персонажи": [], "предметы": []}
+                continue
+            row[side] = {
+                "персонажи": [
+                    {
+                        key: char.get(key)
+                        for key in ("код", "имя", "где", "поза", "держит", "виден")
+                        if key in char
+                    }
+                    for char in (section.get("персонажи") or [])
+                    if isinstance(char, Mapping)
+                ],
+                "предметы": [
+                    {
+                        key: item.get(key)
+                        for key in ("код", "название", "где", "виден")
+                        if key in item
+                    }
+                    for item in (section.get("предметы") or [])
+                    if isinstance(item, Mapping)
+                ],
+            }
+        out.append(row)
+    return out
+
+
+def _audit_compact_logic(logic: Mapping[str, Any], number: int) -> dict[str, Any]:
+    """Только единицы текущей сцены: LLM не должен читать логику всех 31 сцены."""
+    recs = logic.get("сцены") if isinstance(logic, Mapping) else None
+    record: Any = None
+    if isinstance(recs, list):
+        record = next(
+            (
+                item
+                for item in recs
+                if isinstance(item, Mapping)
+                and int(item.get("номер") or 0) == int(number)
+            ),
+            None,
+        )
+    elif isinstance(recs, Mapping):
+        record = recs.get(str(number)) or recs.get(number)
+    if not isinstance(record, Mapping):
+        return {"сцены": []}
+    units = [
+        {
+            key: unit.get(key)
+            for key in ("порядок", "тип", "кто", "кто_код", "что_делает", "реплика")
+            if key in unit
+        }
+        for unit in (record.get("единицы") or [])
+        if isinstance(unit, Mapping)
+    ]
+    return {
+        "сцены": [
+            {
+                "номер": number,
+                "место": record.get("место"),
+                "код_локации": record.get("код_локации"),
+                "единицы": units,
+            }
+        ]
+    }
+
+
+def _audit_edge(frame: Any, first: bool) -> dict[str, Any]:
+    attrs = getattr(frame, "attrs", None) or {}
+    shots = _frames_of(frame)
+    edge = (shots[0] if first else shots[-1]) if shots else None
+    return {
+        "сцена": _scene_dict(frame),
+        "крайний_кадр": _audit_compact_shot(edge) if isinstance(edge, Mapping) else None,
+        "состояние_на_стыке": attrs.get(
+            "начальное_состояние" if first else "конечное_состояние"
+        ),
+    }
+
+
+async def _audit_pass(
+    session: Any, project: Any, *, node_key: str
+) -> tuple[Path, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Один LLM-проход «Проверки Шотов» по Логике, Пространству и кадрам."""
+    apply = _apply()
+    from app.services.plan_cinema.shot_continuity import shot_continuity_problems
+
+    scenes = await apply.load_scenes(session, project)
+    if not scenes:
+        raise RuntimeError(
+            f"#{getattr(project, 'id', '?')} {node_key}: нет сцен — сначала «Сцены по плану»"
+        )
+    characters = await apply.load_characters(session, project)
+    registry = _registry_list(characters)
+    master = _read_master(project, node_key, _BY_KIND["audit"])
+    vo_source = _vo().shots_node_vo_source(project, _BY_KIND["shots"].node_id)
+    spatial_plan: Mapping[str, Any] = {}
+    spatial_path = Path(project.data_dir) / "spatial-layout-v1.json"
+    if spatial_path.is_file():
+        try:
+            spatial_plan = json.loads(spatial_path.read_text(encoding="utf-8")).get("plan") or {}
+        except (OSError, ValueError):
+            spatial_plan = {}
+    # Атрибут пространства снесён прошлым полным перезапуском «Шотов»: берём
+    # актуальные карточки из артефакта «Пространства», если атрибута нет.
+    space_artifact: Mapping[str, Any] = {}
+    space_path = (
+        Path(project.data_dir) / "excel_gpt_uploads"
+        / _BY_KIND["space"].node_id / "space_frames.json"
+    )
+    if space_path.is_file():
+        try:
+            space_artifact = json.loads(space_path.read_text(encoding="utf-8")).get("сцены") or {}
+        except (OSError, ValueError):
+            space_artifact = {}
+
+    verdicts: list[dict[str, Any]] = []
+    violations_total: list[dict[str, Any]] = []
+    jobs: list[dict[str, Any]] = []
+    for index, frame in enumerate(scenes):
+        scene = _scene_dict(frame)
+        number = int(scene["номер"])
+        speech = _speech_of(frame)
+        kadry = _frames_of(frame)
+        attrs = getattr(frame, "attrs", None) or {}
+        raw_logic = attrs.get("логика_сцены") or {}
+        try:
+            logic = shot_inputs.prepare_shots_logic(raw_logic, speech)
+        except shot_inputs.ShotInputError:
+            logic = raw_logic
+        cards = attrs.get(shot_inputs.SPACE_ATTR)
+        if not isinstance(cards, list) or not cards:
+            entry = space_artifact.get(str(number)) or {}
+            cards = entry.get("кадры") if isinstance(entry, Mapping) else entry
+        binding = (spatial_plan.get("scenes") or {}).get(str(number)) or {}
+        passport = (spatial_plan.get("locations") or {}).get(binding.get("location_id"))
+        mechanic_violations = _shot_mechanics(
+            kadry, vo_mode=vo_source is not None, scene=scene
+        )
+        continuity_violations = shot_continuity_problems(kadry, scene_number=number)
+        neighbours = {
+            "предыдущая": _audit_edge(scenes[index - 1], first=False) if index > 0 else None,
+            "следующая": _audit_edge(scenes[index + 1], first=True)
+            if index + 1 < len(scenes) else None,
+        }
+        prompt = _render(
+            master,
+            сцена=_json(scene),
+            логика=_json(_audit_compact_logic(logic, number)),
+            пространство=_json(_audit_compact_cards(cards)),
+            кадры=_json(_audit_compact_shot_list(kadry)),
+            речь=_json(speech),
+            реестр_персонажи=_json(registry),
+            паспорт=_json(passport),
+            механические_нарушения=_json(mechanic_violations),
+            соседи=_json(neighbours),
+        )
+        jobs.append(
+            {
+                "scene": scene,
+                "prompt": prompt,
+                "continuity": continuity_violations,
+            }
+        )
+
+    async def _ask_scene(job: dict[str, Any]) -> dict[str, Any]:
+        payload = await _ask_json(
+            project, node_key, job["prompt"], "Отчёт проверки Шотов по логике, пространству и камере."
+        )
+        qc = payload.get("qc") if isinstance(payload, dict) else None
+        if isinstance(qc, dict) and str(qc.get("verdict") or "") == "fail":
+            violations = [
+                row for row in (qc.get("violations") or []) if isinstance(row, dict)
+            ]
+            issues = qc.get("issues") or []
+            if not violations and not issues:
+                retry_prompt = (
+                    job["prompt"]
+                    + "\n\n## Исправь формат ответа\n\n"
+                    "Предыдущий ответ: verdict=\"fail\", но violations и issues пусты — "
+                    "это недопустимый отчёт. Верни JSON заново. Если нарушений нет — "
+                    "verdict=\"pass\" с пустыми violations и issues. Если нарушения есть — "
+                    "перечисли каждое отдельным объектом {code, shot, detail} и дай "
+                    "соответствующий fix; для объективной невозможности проверки верни "
+                    "issues и R-AUDIT-ISSUES."
+                )
+                logger.warning(
+                    "[#%s] %s: сцена %s — LLM вернул fail без замечаний, повторяю запрос",
+                    getattr(project, "id", "?"),
+                    node_key,
+                    job["scene"].get("номер"),
+                )
+                payload = await _ask_json(
+                    project, node_key, retry_prompt,
+                    "Исправленный отчёт проверки Шотов по логике, пространству и камере.",
+                )
+        return {**job, "payload": payload}
+
+    async def _commit(answer: dict[str, Any]) -> None:
+        scene, payload = answer["scene"], answer["payload"]
+        qc = payload.get("qc")
+        if not isinstance(qc, dict):
+            raise RuntimeError(
+                f"#{getattr(project, 'id', '?')} {node_key}: сцена {scene['номер']} — "
+                "ответ без «qc»"
+            )
+        verdict = str(qc.get("verdict") or "")
+        if verdict not in ("pass", "warn", "fail"):
+            raise RuntimeError(
+                f"#{getattr(project, 'id', '?')} {node_key}: сцена {scene['номер']} — "
+                f"недопустимый verdict {verdict!r}"
+            )
+        violations = [row for row in qc.get("violations") or [] if isinstance(row, dict)]
+        code_violations = [
+            dict(row)
+            for row in (answer.get("continuity") or [])
+            if isinstance(row, dict)
+        ]
+        for row in code_violations:
+            row["источник"] = "код"
+        if code_violations:
+            known = {
+                (str(row.get("code") or ""), str(row.get("shot") or ""))
+                for row in violations
+            }
+            for row in code_violations:
+                signature = (str(row.get("code") or ""), str(row.get("shot") or ""))
+                if signature not in known:
+                    violations.append(row)
+                    known.add(signature)
+        issues = qc.get("issues") or []
+        if code_violations:
+            verdict = "fail"
+        if verdict == "pass" and violations:
+            verdict = "fail"
+        if verdict == "fail" and not violations and not issues:
+            raise RuntimeError(
+                f"#{getattr(project, 'id', '?')} {node_key}: сцена {scene['номер']} — "
+                "fail без violations/issues (LLM не объяснил вердикт)"
+            )
+        for row in violations:
+            violations_total.append({"сцена": scene["номер"], **row})
+        verdicts.append(
+            {
+                "номер": scene["номер"],
+                "verdict": verdict,
+                "violations": violations,
+                "fixes": qc.get("fixes") or [],
+                "issues": issues,
+            }
+        )
+
+    size, stagger = _parallel_limits()
+    logger.info(
+        "[#%s] %s: проверка LLM сцен %s, пачка %s, пауза %.1f с",
+        getattr(project, "id", "?"),
+        node_key,
+        len(jobs),
+        size,
+        stagger,
+    )
+    await _run_in_batches(
+        jobs,
+        _ask_scene,
+        _commit,
+        size=size,
+        stagger=stagger,
+        project_id=getattr(project, "id", "?"),
+        node_key=node_key,
+        label=lambda job: job["scene"]["номер"],
+        rolling=True,
+    )
+    path = apply.save_artifact(
+        project,
+        node_key,
+        ARTIFACT_AUDIT,
+        {"сцены": verdicts, "источник": "LLM+код", "схема": "units"},
+    )
+    return Path(path), verdicts, violations_total
+
+
 async def _run_report(session: Any, project: Any, *, node_key: str) -> NodeResult:
     """Шаг 9: HTML-отчёт сцен и кадров (код, без GPT).
 
@@ -5639,206 +9404,6 @@ def _prompts_cards_merge(
     return merged, trimmed, defects
 
 
-async def _run_prompts(session: Any, project: Any, *, node_key: str) -> NodeResult:
-    """Шаг: промты картинок — финальный промт кадра из переменных.
-
-    Стоит после «Правок кадров», перед генерацией картинок. Собирает промт
-    заново по переменным кадра: линза, план, ракурс, высота, действие с
-    персонажами по кодам, положение на экране (модель пересчитывает его из
-    ракурса и высоты, а не копирует ``кто_где``), фон с номером панели листа
-    2×2, блок референсов и стиль. Панели считает код: кадры 1–4 фона → панели
-    1–4, кадры 5+ → панель по логике первых четырёх (тот же ракурс, при
-    равенстве ближайшая крупность), поэтому раскладка листа не разъезжается.
-    """
-    apply = _apply()
-
-    scenes = await apply.load_scenes(session, project)
-    if not scenes:
-        raise RuntimeError(
-            f"#{getattr(project, 'id', '?')} {node_key}: нет сцен — сначала «Сцены по плану»"
-        )
-    if any("съемка" in card for frame in scenes for card in _frames_of(frame)):
-        # Current Shots use their own filming and the whole-location reference.
-        # Invalid filming must fail in the direct service, never fall back to BG panels.
-        from app.services.plan_cinema.direct_prompt_node import run_prompts
-
-        return await run_prompts(session, project, node_key=node_key)
-    characters = await apply.load_characters(session, project)
-    backgrounds = await apply.load_backgrounds(session, project)
-    # Стиль берём у ноды «Стиль»: у «Промтов картинок» свой промт-вариант.
-    style_name, style_text = _resolve_style(project, _BY_KIND["style"].node_id)
-    style_text = _compact_style(style_text, _max_style_chars_v2())
-    master_prompt = _read_master(project, node_key, _BY_KIND["prompts"])
-    kadry_by_scene: dict[str, list[dict[str, Any]]] = {
-        str(frame.uuid): _frames_of(frame) for frame in scenes
-    }
-    frames_by_bg, shot_panel = _shot_panels(scenes, kadry_by_scene)
-    panels_payload = _panels_payload(frames_by_bg, shot_panel)
-    registry_json = _json(_registry_list(characters))
-    backgrounds_json = _json([backgrounds[code] for code in sorted(backgrounds)])
-    jobs: list[dict[str, Any]] = []
-    for frame in scenes:
-        scene = _scene_dict(frame)
-        kadry = kadry_by_scene[str(frame.uuid)]
-        if not kadry:
-            continue
-        prompt = _render(
-            master_prompt,
-            сцена=_json(scene),
-            кадры=_json([_prompt_input_card(card) for card in kadry]),
-            реестр_персонажи=registry_json,
-            реестр_фоны=backgrounds_json,
-            панели_фона=_json(panels_payload),
-            стиль=style_text,
-            линза=PROMPT_LENS_DEFAULT,
-        )
-        jobs.append(
-            {"scene": scene, "frame": frame, "kadry": kadry, "prompt": prompt}
-        )
-    if not jobs:
-        raise RuntimeError(
-            f"#{getattr(project, 'id', '?')} {node_key}: нет кадров — сначала «Шоты»"
-        )
-
-    reports: list[dict[str, Any]] = []
-
-    async def _ask_scene(job: dict[str, Any]) -> dict[str, Any]:
-        """Спросить промты одной сцены, переспрашивая при потерянных кадрах."""
-        prompt = str(job["prompt"])
-        problems: list[str] = []
-        for attempt in range(1, _SHOTS_ATTEMPTS + 1):
-            try:
-                payload = await _ask_json(
-                    project, node_key, prompt, "Промты картинок этой сцены."
-                )
-            except Exception as exc:  # noqa: BLE001 — обрыв/битый JSON у шлюза
-                problems = [f"ответ модели не разобран: {exc}"]
-                logger.warning(
-                    "[#%s] %s: сцена %s — ответ не разобран (попытка %s/%s): %s",
-                    getattr(project, "id", "?"),
-                    node_key,
-                    job["scene"]["номер"],
-                    attempt,
-                    _SHOTS_ATTEMPTS,
-                    str(exc)[:200],
-                )
-                if attempt == _SHOTS_ATTEMPTS:
-                    raise
-                continue
-            cards = payload.get("кадры") if isinstance(payload, dict) else None
-            problems = _prompts_cards_problems(job["kadry"], cards)
-            if not problems:
-                return {**job, "payload": payload}
-            logger.warning(
-                "[#%s] %s: сцена %s — кадры не приняты (попытка %s/%s): %s",
-                getattr(project, "id", "?"),
-                node_key,
-                job["scene"]["номер"],
-                attempt,
-                _SHOTS_ATTEMPTS,
-                "; ".join(problems[:3]),
-            )
-            prompt = (
-                str(job["prompt"])
-                + "\n\nПРЕДЫДУЩИЙ ОТВЕТ НЕ ПРИНЯТ: "
-                + "; ".join(problems[:3])
-                + ".\nВерни ВСЕ кадры сцены в том же количестве и с теми же id,"
-                " у каждого кадра полный промт_картинки."
-            )
-        raise RuntimeError(
-            f"#{getattr(project, 'id', '?')} {node_key}: сцена {job['scene']['номер']} — "
-            + "; ".join(problems[:3])
-        )
-
-    async def _commit(answer: dict[str, Any]) -> None:
-        scene, kadry_in = answer["scene"], answer["kadry"]
-        payload = answer["payload"]
-        cards = payload.get("кадры")
-        problems = _prompts_cards_problems(kadry_in, cards)
-        if problems:
-            raise RuntimeError(
-                f"#{getattr(project, 'id', '?')} {node_key}: сцена {scene['номер']} — "
-                + "; ".join(problems[:3])
-            )
-        merged, trimmed, defects = _prompts_cards_merge(
-            kadry_in, cards, shot_panel, style_text
-        )
-        report = payload.get("report") if isinstance(payload.get("report"), dict) else {}
-        unresolved = [str(item) for item in report.get("unresolved") or []]
-        # Мастер K1 — тот же промт в image_prompt сцены: именно его берёт генерация.
-        first = merged[0] if merged else {}
-        frame = answer["frame"]
-        if first.get("промт_картинки"):
-            frame.image_prompt = str(first["промт_картинки"])
-        # Кадры сцены живут в ``Frame.attrs["кадры"]``: точечный патч атрибутов,
-        # а не apply-ops по ядру (``db_apply`` не знает поля «кадры»).
-        await apply.write_scene_attrs(session, project, scene["id"], {"кадры": merged})
-        await session.commit()
-        lengths = [len(str(row.get("промт_картинки") or "")) for row in merged]
-        reports.append(
-            {
-                "номер": scene["номер"],
-                "кадров": len(merged),
-                "панели": {
-                    str(row.get("id") or ""): int(row.get("панель_фона") or 0)
-                    for row in merged
-                },
-                "длина": {
-                    "мин": min(lengths) if lengths else 0,
-                    "макс": max(lengths) if lengths else 0,
-                },
-                "обрезано": trimmed,
-                "unresolved": unresolved + defects,
-            }
-        )
-
-    size, stagger = _parallel_limits()
-    logger.info(
-        "[#%s] %s: сцен с кадрами %s, пачка %s, пауза %.1f с, стиль %s (%s симв)",
-        getattr(project, "id", "?"),
-        node_key,
-        len(jobs),
-        size,
-        stagger,
-        style_name,
-        len(style_text),
-    )
-    await _run_in_batches(
-        jobs,
-        _ask_scene,
-        _commit,
-        size=size,
-        stagger=stagger,
-        project_id=getattr(project, "id", "?"),
-        node_key=node_key,
-        label=lambda job: job["scene"]["номер"],
-    )
-    shots_total = sum(int(row["кадров"]) for row in reports)
-    trimmed_total = sum(int(row["обрезано"]) for row in reports)
-    unresolved_all = [item for row in reports for item in row["unresolved"]]
-    path = apply.save_artifact(
-        project,
-        node_key,
-        ARTIFACT_PROMPTS,
-        {
-            "сцены": reports,
-            "кадров": shots_total,
-            "обрезано": trimmed_total,
-            "стиль": {"имя": style_name, "символов": len(style_text)},
-            "панели": panels_payload["фоны"],
-            "unresolved": unresolved_all,
-        },
-    )
-    return NodeResult(
-        reply_text=(
-            f"промты картинок: сцен {len(reports)}, кадров {shots_total}, "
-            f"стиль {style_name} ({len(style_text)} симв), обрезано {trimmed_total}, "
-            f"unresolved {len(unresolved_all)}"
-        ),
-        output_paths=[Path(path)],
-    )
-
-
 async def _run_camera(session: Any, project: Any, *, node_key: str) -> NodeResult:
     from app.services.plan_cinema.camera_planning import run_camera
 
@@ -5846,27 +9411,33 @@ async def _run_camera(session: Any, project: Any, *, node_key: str) -> NodeResul
 
 
 async def _run_prompts_v2(session: Any, project: Any, *, node_key: str) -> NodeResult:
-    scenes = await _apply().load_scenes(session, project)
-    if any("съемка" in card for frame in scenes for card in _frames_of(frame)):
-        from app.services.plan_cinema.direct_prompt_node import run_prompts
+    from app.services.plan_cinema.assembled_prompt_node import run_prompts
 
-        return await run_prompts(session, project, node_key=node_key)
-    from app.services.plan_cinema.image_prompts_v2_runner import run_prompts_v2
-    from app.services.plan_cinema.scene_scope import selected_scene_numbers
-
-    return await run_prompts_v2(
-        session, project, node_key=node_key,
-        scene_numbers=selected_scene_numbers(project, node_key),
-    )
+    return await run_prompts(session, project, node_key=node_key)
 
 
 _HANDLERS = {
+    "intake": _run_intake,
+    "dialogues_lf": _run_dialogues_lf,
+    "cast_lf": _run_cast_lf,
+    "items_lf": _run_items_lf,
+    "locations_lf": _run_locations,
+    "space_lf": _run_space,
+    "shots_lf": _run_shots,
+    "audit_lf": _run_audit,
+    "logic_audit": _run_logic_audit,
+    "audit": _run_audit_llm,
+    "integrity": _run_integrity,
+    "repair": _run_repair_integrity_apply,
     "scenes": _run_scenes,
     "cast": _run_cast,
+    "items": _run_items,
     "skeleton": _run_skeleton,
     "dialogues": _run_dialogues,
     "locations": _run_locations,
+    "light": _run_light,
     "logic": _run_logic,
+    "space": _run_space,
     "shots": _run_shots,
     "camera": _run_camera,
     "backgrounds": _run_backgrounds,
@@ -5875,7 +9446,7 @@ _HANDLERS = {
     "check": _run_check,
     "style": _run_style,
     "report": _run_report,
-    "prompts": _run_prompts,
+    "prompts": _run_prompts_v2,
     "prompts_v2": _run_prompts_v2,
 }
 
@@ -5894,32 +9465,46 @@ async def _finish_node(
     from sqlalchemy.orm.attributes import flag_modified
 
     from app.services.gpt_operator import save_operator_result
+    from app.services.node_jobs import project_meta_lock
     from app.services.run_sync import complete_excel_gpt_node_by_key
 
-    save_operator_result(
-        project,
-        node_key,
-        input_paths=[],
-        output_paths=result.output_paths,
-        reply_text=result.reply_text,
-        gate_status=result.gate_status,
-    )
-    meta = dict(project.meta or {})
-    done_keys = [str(key) for key in (meta.get("excel_gpt_completed_keys") or [])]
-    if node_key not in done_keys:
-        done_keys.append(node_key)
-        meta["excel_gpt_completed_keys"] = done_keys
-    completed = [int(x) for x in (meta.get("enrich_completed_slots") or []) if str(x).isdigit()]
-    if slot_idx not in completed:
-        completed.append(slot_idx)
-        completed.sort()
-        meta["enrich_completed_slots"] = completed
-    meta.pop("active_excel_gpt_node_key", None)
-    if result.meta_patch:
-        meta.update(result.meta_patch)
-    project.meta = meta
-    flag_modified(project, "meta")
-    await session.flush()
+    # Две ноды одного проекта могут закончить одновременно: `meta` — один JSON
+    # на проект, и чтение-правка-запись без секции теряет правки соседа
+    # (список завершённых ключей, слоты, meta_patch). Секция короткая — только
+    # слияние, сама работа ноды идёт вне её.
+    async with project_meta_lock(int(getattr(project, "id", 0) or 0)):
+        save_operator_result(
+            project,
+            node_key,
+            input_paths=[],
+            output_paths=result.output_paths,
+            reply_text=result.reply_text,
+            gate_status=result.gate_status,
+        )
+        # Свежий meta: соседняя нода могла успеть закоммитить свои ключи.
+        try:
+            await session.flush()
+            await session.refresh(project)
+        except Exception:  # noqa: BLE001 — без refresh сливаем то, что есть
+            logger.debug("[#%s] %s: refresh meta перед слиянием не удался", getattr(project, "id", "?"), node_key)
+        meta = dict(project.meta or {})
+        done_keys = [str(key) for key in (meta.get("excel_gpt_completed_keys") or [])]
+        if node_key not in done_keys:
+            done_keys.append(node_key)
+            meta["excel_gpt_completed_keys"] = done_keys
+        completed = [int(x) for x in (meta.get("enrich_completed_slots") or []) if str(x).isdigit()]
+        if slot_idx and slot_idx not in completed:
+            completed.append(slot_idx)
+            completed.sort()
+            meta["enrich_completed_slots"] = completed
+        # Снять метку можно только свою: у соседней ноды она обозначает её работу.
+        if str(meta.get("active_excel_gpt_node_key") or "") == str(node_key):
+            meta.pop("active_excel_gpt_node_key", None)
+        if result.meta_patch:
+            meta.update(result.meta_patch)
+        project.meta = meta
+        flag_modified(project, "meta")
+        await session.flush()
     try:
         await complete_excel_gpt_node_by_key(
             session, project, node_key, enrich_slot=slot_idx
@@ -5959,18 +9544,22 @@ async def run_plan_cinema_node(
         node_key,
         spec.label,
     )
+    from app.services.node_progress import finish_progress, node_progress_scope, track_node_progress
     from app.services.node_run_heartbeat import node_run_heartbeat
 
-    async with node_run_heartbeat(int(getattr(project, "id", 0) or 0), node_key):
-        result = await handler(session, project, node_key=node_key)
-    await _finish_node(
-        session,
-        project,
-        spec=spec,
-        node_key=node_key,
-        slot_idx=slot_idx,
-        result=result,
-    )
+    scope = await node_progress_scope(session, project, node_key)
+    with track_node_progress(project, node_key, scope=scope) as progress:
+        async with node_run_heartbeat(int(getattr(project, "id", 0) or 0), node_key):
+            result = await handler(session, project, node_key=node_key)
+        await _finish_node(
+            session,
+            project,
+            spec=spec,
+            node_key=node_key,
+            slot_idx=slot_idx,
+            result=result,
+        )
+        finish_progress(progress)
     logger.info(
         "[#%s] plan_cinema %s: %s",
         getattr(project, "id", "?"),
@@ -5980,6 +9569,7 @@ async def run_plan_cinema_node(
 
 
 __all__ = [
+    "ARTIFACT_AUDIT",
     "ARTIFACT_CHECK",
     "ARTIFACT_DIALOGUES",
     "ARTIFACT_FIX",

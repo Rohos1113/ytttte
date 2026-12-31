@@ -25,10 +25,9 @@ import { api } from "@/lib/api";
 import { Copy as CopyIcon, Play as PlayIcon, X as XIcon, Loader2 as SpinIcon, Maximize2 as OpenIcon } from "lucide-react";
 
 import { isTextNodeType } from "@/lib/node-model-catalog";
-import { getNodeSpec } from "@/lib/node-catalog";
+import { getNodeSpec, isLightImageNodeType } from "@/lib/node-catalog";
 import { getNodeIcon } from "@/lib/node-icons";
 import { nodeTypeFromKey } from "@/lib/node-key";
-import { planCinemaPromptStepFor, PLAN_CINEMA_GROUP_ID } from "@/lib/plan-cinema-nodes";
 import { stepCodeForNodeType, stepHasPromptVariants } from "@/lib/node-step-map";
 import {
   defaultPromptSlots,
@@ -56,7 +55,6 @@ import { NodeLlmJsonPanel } from "@/components/canvas/node-llm-json-dialog";
 import { nodeLlmJson } from "@/lib/node-llm-json";
 import { NodeResultTable, type NodeTableState } from "@/components/canvas/node-result-table";
 import { isLlmNodeType } from "@/lib/node-llm-json";
-import { ItemsConfigPanel } from "@/components/canvas/items-config-panel";
 import { Nii67CardPanel } from "@/components/canvas/nii67-card-panel";
 import { projectUsesNii67Script } from "@/lib/nii67";
 /** Steps that never call a text LLM (pure FFmpeg / TTS / SFX / upload) or have no model (topic). */
@@ -83,7 +81,7 @@ import {
 } from "@/lib/xlsx-sheets";
 import { StudioExcelGrid } from "@/components/studio/studio-excel-grid";
 import { FramePromptsPanel } from "@/components/studio/frame-prompts-panel";
-import { NodeResultViewBody } from "@/components/canvas/node-result-views";
+import { NodeResultViewBody, ShotPromptResultsView } from "@/components/canvas/node-result-views";
 import { resolveNodeResult } from "@/lib/node-result-resolver";
 import type { FrameDTO } from "@/lib/types";
 import { NodeStepParamsPanel } from "@/components/studio/node-step-params-panel";
@@ -96,6 +94,7 @@ import { TopicEditor } from "@/components/inspector/topic-editor";
 import { GptTextPanel } from "@/components/studio/gpt-text-panel";
 import { ResultAudioCard } from "@/components/canvas/custom-audio-player";
 import { shouldShowStopBar } from "@/lib/project-running";
+import { useT } from "@/i18n/provider";
 
 type StudioTab = "settings" | "prompts" | "results" | "excel";
 
@@ -128,6 +127,7 @@ export function NodeStudio({
   promptSlots?: NodePromptSlot[];
   inlineTargetId?: string | null;
 }) {
+  const t = useT("studio");
   const nodeType = nodeTypeFromKey(nodeKey);
   const spec = getNodeSpec(nodeType);
   const stepCode = stepCodeForNodeType(nodeType);
@@ -236,8 +236,7 @@ export function NodeStudio({
     queryKey: ["artifacts", projectId, nodeType],
     queryFn: () => api.listArtifacts({ project_id: projectId! }),
     enabled: open && projectId != null,
-    refetchInterval: open && nodeType === "backgrounds" ? 5000 : open && generationRunning ? 2500 : false,
-    refetchIntervalInBackground: nodeType === "backgrounds",
+    refetchInterval: open && generationRunning ? 2500 : false,
   });
   const allSlots = useMemo(() => {
     if (promptSlotsProp?.length) return resolvePromptSlots(nodeType, promptSlotsProp, nodeKey ?? undefined);
@@ -379,38 +378,29 @@ export function NodeStudio({
     const current = activeSlot?.id ?? tabs[0].id;
     return tabs.map((s) => ({ id: s.id, title: s.title, active: s.id === current }));
   }, [pipelineSlots, activeSlot?.id]);
-  const promptStepCode =
+  const libraryStepCode =
     isExcelGptNode(nodeType) && activeSlot?.kind === "gpt"
       ? EXCEL_GPT_STEP_CODE
       : activeStepCode;
-  // Ноды группы plan_cinema: мастер-промт живёт в templates/node_groups/plan_cinema/,
-  // и приоритеты «свой текст → слот ноды → шаблон группы» знает только бэкенд.
-  // Спрашиваем его, чтобы подпись активного промта была настоящей, а не «default».
-  const planCinemaStep = planCinemaPromptStepFor(nodeKey);
-  const planCinemaResolve = useQuery({
-    queryKey: ["plan-cinema-prompt", planCinemaStep, projectId, nodeKey, activeSlot?.id],
-    queryFn: () =>
-      api.resolvePromptFile(planCinemaStep!, {
-        projectId: projectId ?? undefined,
-        nodeKey: nodeKey ?? undefined,
-        slotId: activeSlot?.id,
-      }),
-    enabled: Boolean(planCinemaStep && projectId && nodeKey && open),
-    staleTime: 5000,
+  // Group nodes execute their own templates, never the global Excel default.
+  const groupStepCode = nodeKey?.startsWith("n_excel_gpt_pk_")
+    ? "group:plan_cinema" : undefined;
+  const resolvedPrompt = useQuery({
+    queryKey: ["node-active-prompt", groupStepCode, projectId, nodeKey, activeSlot?.id],
+    queryFn: () => api.resolvePromptFile(groupStepCode!, {
+      projectId: projectId ?? undefined, nodeKey: nodeKey ?? undefined, slotId: activeSlot?.id,
+    }),
+    enabled: open && Boolean(groupStepCode) && projectId != null && Boolean(nodeKey),
   });
-  // Панель файлов открывает ту папку, где файл реально лежит: библиотеку Excel
-  // или папку группы. Остальные блоки студии остаются на прежнем шаге.
-  const planCinemaFolder = planCinemaResolve.data?.folder;
-  const planCinemaFileStep =
-    planCinemaStep && planCinemaFolder !== "library" ? planCinemaStep : promptStepCode;
+  const codeOnlyPrompt = resolvedPrompt.data?.source === "code";
+  const promptStepCode = groupStepCode
+    ? codeOnlyPrompt ? undefined : resolvedPrompt.data?.folder === "library"
+      ? EXCEL_GPT_STEP_CODE : groupStepCode
+    : libraryStepCode;
   const promptPaths = promptPathsForNode(nodeType);
-  const promptFolderHint =
-    planCinemaStep && planCinemaFolder !== "library"
-      ? `templates/node_groups/${PLAN_CINEMA_GROUP_ID}`
-      : (legacyPromptFolder(promptStepCode ?? "") ?? promptPaths.legacyDir ?? promptStepCode);
   const metaRecord = (project.data?.meta || {}) as Record<string, unknown>;
   const promptOverrides = (project.data?.prompt_overrides || {}) as Record<string, unknown>;
-  const slotActiveVariant =
+  const storedActiveVariant =
     activeSlot && nodeKey
       ? isExcelGptNode(nodeType) && activeSlot.kind === "gpt"
         ? activeVariantForExcelGpt(
@@ -430,6 +420,7 @@ export function NodeStudio({
             globalActivePrompts.data,
           )
       : "default";
+  const activeVariant = groupStepCode ? resolvedPrompt.data?.name : storedActiveVariant;
   const activeVariantSource =
     activeSlot && nodeKey
       ? isExcelGptNode(nodeType) && activeSlot.kind === "gpt"
@@ -450,11 +441,7 @@ export function NodeStudio({
             globalActivePrompts.data,
           )
       : "default";
-  // У нод группы реальный активный промт приходит от бэкенда.
-  const activeVariant = planCinemaStep ? (planCinemaResolve.data?.name ?? "") : slotActiveVariant;
-  const activeVariantSourceLabel = planCinemaStep
-    ? (planCinemaResolve.data?.source_label ?? "промт группы")
-    : promptSourceLabel(activeVariantSource);
+  const activeVariantSourceLabel = resolvedPrompt.data?.source_label ?? promptSourceLabel(activeVariantSource);
   const sdAgentFromKey = sceneAgentFromNodeKey(nodeKey);
   const preferredFile =
     preferredPromptFileName(activeSlot) ??
@@ -482,8 +469,9 @@ export function NodeStudio({
       await api.patchProject(projectId, { meta, prompt_overrides });
     },
     onSuccess: () => {
-      toast.success("Активный промт обновлён");
+      toast.success(t("Активный промт обновлён"));
       qc.invalidateQueries({ queryKey: ["project", projectId] });
+      qc.invalidateQueries({ queryKey: ["node-active-prompt"] });
       qc.invalidateQueries({ queryKey: ["prompt-global-active"] });
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
@@ -500,8 +488,8 @@ export function NodeStudio({
       const isFull = vars?.mode === "full";
       toast.success(
         isFull
-          ? `Шаг «${spec.label}» запущен начисто`
-          : `Шаг «${spec.label}» запущен`,
+          ? t("Шаг «{label}» запущен начисто", { label: spec.label })
+          : t("Шаг «{label}» запущен", { label: spec.label }),
       );
       qc.invalidateQueries({ queryKey: ["project", projectId] });
       qc.invalidateQueries({ queryKey: ["project-run", projectId] });
@@ -513,7 +501,7 @@ export function NodeStudio({
   const reloadXlsx = useMutation({
     mutationFn: () => api.reloadProjectXlsx(projectId!),
     onSuccess: () => {
-      toast.success("Таблица перечитана из файла");
+      toast.success(t("Таблица перечитана из файла"));
       qc.invalidateQueries({ queryKey: ["xlsx-preview", projectId] });
       qc.invalidateQueries({ queryKey: ["xlsx-sheets", projectId] });
       qc.invalidateQueries({ queryKey: ["xlsx-general-plan", projectId] });
@@ -538,8 +526,8 @@ export function NodeStudio({
           : "";
       toast.success(
         isExcelGptNode(nodeType) && name
-          ? `Файл подменён: ${name} (вход только этот файл)`
-          : "Таблица загружена",
+          ? t("Файл подменён: {name} (вход только этот файл)", { name })
+          : t("Таблица загружена"),
       );
       qc.invalidateQueries({ queryKey: ["xlsx-preview", projectId] });
       qc.invalidateQueries({ queryKey: ["xlsx-sheets", projectId] });
@@ -569,8 +557,6 @@ export function NodeStudio({
 
   const filteredArtifacts = useMemo(() => {
     const list = artifacts.data ?? [];
-    if (nodeType === "locations") return list.filter((a) => a.kind === "location_reference");
-    if (nodeType === "backgrounds") return list.filter((a) => a.kind === "background_reference");
     if (nodeType.includes("image") || nodeType === "images") {
       return list.filter((a) => a.kind.includes("image") || a.kind.includes("scene"));
     }
@@ -605,8 +591,7 @@ export function NodeStudio({
     queryKey: ["project-assets", projectId],
     queryFn: () => api.listProjectAssets(projectId!),
     enabled: open && projectId != null,
-    refetchInterval: open && nodeType === "backgrounds" ? 5000 : open && generationRunning ? 2500 : false,
-    refetchIntervalInBackground: nodeType === "backgrounds",
+    refetchInterval: open && generationRunning ? 2500 : false,
   });
 
   useEffect(() => {
@@ -639,6 +624,23 @@ export function NodeStudio({
       open && isRunning && (nodeType === "videos" || nodeType === "hitl_videos") ? 5000 : false,
   });
 
+  // Световые image-ноды показывают результаты не из artifacts/assets, а из
+  // собственных галерей. Без них вкладка «Результат» внутри ноды считала
+  // результат пустым, хотя «Полный просмотр» те же картинки показывал.
+  const lightNodeOpen = open && projectId != null && isLightImageNodeType(nodeType);
+  const lightLocations = useQuery({
+    queryKey: ["light-locations", projectId],
+    queryFn: () => api.listLitLocations(projectId!),
+    enabled: lightNodeOpen && nodeType === "locations_light",
+    refetchInterval: lightNodeOpen ? 5000 : false,
+  });
+  const lightFrames = useQuery({
+    queryKey: ["light-frames", projectId],
+    queryFn: () => api.listLitFrames(projectId!),
+    enabled: lightNodeOpen && nodeType === "images_light",
+    refetchInterval: lightNodeOpen ? 5000 : false,
+  });
+
   const mapMedia = useCallback(
     (rows: NonNullable<typeof mediaImages.data>, kind: "images" | "videos") =>
       rows
@@ -649,11 +651,11 @@ export function NodeStudio({
           kind,
           path: r.file_path,
           preview_url: r.preview_url,
-          label: `Кадр ${r.number}`,
+          label: t("Кадр {n}", { n: r.number }),
           frame_id: r.frame_id,
           voiceover: r.voiceover_text,
         })),
-    [],
+    [t],
   );
 
   const resultSnapshot = useMemo(() => {
@@ -667,6 +669,8 @@ export function NodeStudio({
         frames: (dbBrowser.data?.frames as unknown as FrameDTO[]) ?? [],
         mediaImages: mapMedia(mediaImages.data ?? [], "images"),
         mediaVideos: mapMedia(mediaVideos.data ?? [], "videos"),
+        lightLocations: lightLocations.data ?? null,
+        lightFrames: lightFrames.data ?? null,
       },
       undefined,
       nodeKey,
@@ -678,6 +682,8 @@ export function NodeStudio({
     artifacts.data,
     assets.data,
     dbBrowser.data?.frames,
+    lightLocations.data,
+    lightFrames.data,
     mediaImages.data,
     mediaVideos.data,
     mapMedia,
@@ -693,12 +699,12 @@ export function NodeStudio({
         ...resultSnapshot,
         hasResult: true,
         itemCount: 1,
-        summary: "Сценарий проекта",
-        items: [{ id: "xlsx_general", label: "Сценарий", kind: "xlsx" as const }],
+        summary: t("Сценарий проекта"),
+        items: [{ id: "xlsx_general", label: t("Сценарий"), kind: "xlsx" as const }],
       };
     }
     return resultSnapshot;
-  }, [resultSnapshot, projectHasXlsxAsset]);
+  }, [resultSnapshot, projectHasXlsxAsset, t]);
 
   const showStepParams =
     projectId != null &&
@@ -715,8 +721,8 @@ export function NodeStudio({
     activeSlot?.kind === "frame_prompts" && projectId != null;
   const showFilesPanel =
     activeSlot?.kind === "gpt" &&
-    Boolean(planCinemaFileStep) &&
-    (Boolean(planCinemaStep) || stepHasPromptVariants(planCinemaFileStep ?? ""));
+    Boolean(promptStepCode) &&
+    (Boolean(groupStepCode) || stepHasPromptVariants(promptStepCode));
   const [mounted, setMounted] = useState(false);
   const backdropGuardUntil = useRef(0);
   useEffect(() => setMounted(true), []);
@@ -730,7 +736,6 @@ export function NodeStudio({
     const status = project.data?.status as string | undefined;
     const genActive = Boolean(project.data?.generation_active);
     if (!status) return false;
-    if (status === "generating_locations" && (nodeType === "locations" || stepCode === "loc")) return true;
     if (status === "generating_images" && (nodeType === "images" || stepCode === "img")) return true;
     if (status === "generating_image_prompts" && (nodeType === "image_prompts" || stepCode === "img_pr")) return true;
     if (status === "generating_animation_prompts" && (nodeType === "animation_prompts" || stepCode === "anim_pr")) return true;
@@ -887,13 +892,13 @@ export function NodeStudio({
 
   const tabsList = hasPrompts
     ? ([
-        ["prompts", "Каталог промтов"],
-        ["settings", "Настройки"],
-        ["results", "Результат"],
+        ["prompts", t("Каталог промтов")],
+        ["settings", t("Настройки")],
+        ["results", t("Результат")],
       ] as const)
     : ([
-        ["settings", "Настройки"],
-        ["results", "Результат"],
+        ["settings", t("Настройки")],
+        ["results", t("Результат")],
       ] as const);
 
   // «Результат» ЛЛМ-ноды: таблица заменяет прежний разбор, но если таблиц нет
@@ -952,7 +957,7 @@ export function NodeStudio({
                 </span>
                 {nodeType === "publish" && (
                   <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-amber-300 border border-amber-500/40">
-                    В разработке
+                    {t("В разработке")}
                   </span>
                 )}
               </span>
@@ -964,12 +969,12 @@ export function NodeStudio({
                 onClick={() => window.dispatchEvent(new CustomEvent("vp-catalog-back", { detail: { nodeKey } }))}
                 className="nodrag absolute right-12 top-1/2 z-[1] -translate-y-1/2 px-1 text-[13px] text-white/80 [text-shadow:0_1px_4px_rgba(0,0,0,0.8)] hover:text-white"
               >
-                ← Назад к каталогу
+                {"← "}{t("Назад к каталогу")}
               </button>
             ) : null}
             <button
               type="button"
-              title="Закрыть"
+              title={t("Закрыть")}
               data-vp-menu-close
               onClick={() => requestClose()}
               className="nodrag absolute right-2 top-1/2 z-[1] flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md bg-black/45 text-white/85 backdrop-blur-sm hover:bg-black/70 hover:text-white"
@@ -978,7 +983,7 @@ export function NodeStudio({
             </button>
           </div>
         {nodeType !== "topic" && (
-        <div className="flex shrink-0 cursor-grab items-stretch gap-2 p-3 pb-0 active:cursor-grabbing" title="Перетащите за верхнюю панель">
+        <div className="flex shrink-0 cursor-grab items-stretch gap-2 p-3 pb-0 active:cursor-grabbing" title={t("Перетащите за верхнюю панель")}>
           {detailOpen ? <div id={`vp-detail-actions-${nodeKey}`} className="flex flex-1" /> : (
           <div className={cn("grid flex-1 border border-white/10", tabsList.length === 2 ? "grid-cols-2" : "grid-cols-3")}>
             {tabsList.map(([id, label]) => (
@@ -1002,14 +1007,14 @@ export function NodeStudio({
           <div className="nodrag flex flex-col gap-4 p-5 sm:p-6 overflow-y-auto max-h-[calc(100vh-5rem)]">
             {nodeDisabled ? (
               <div className="flex flex-col gap-2 rounded-[10px] border border-amber-400/30 px-4 py-3">
-                <p className="text-[13px] text-amber-300">Нода отключена в графе — шаг не запустится.</p>
+                <p className="text-[13px] text-amber-300">{t("Нода отключена в графе — шаг не запустится.")}</p>
                 {onEnableNode ? (
                   <button
                     type="button"
                     className="h-9 w-fit rounded-md border border-amber-400/40 px-3 text-[13px] text-amber-200"
                     onClick={onEnableNode}
                   >
-                    Включить ноду
+                    {t("Включить ноду")}
                   </button>
                 ) : null}
               </div>
@@ -1020,21 +1025,21 @@ export function NodeStudio({
                 initialTopic={project.data?.topic ?? project.data?.title ?? ""}
               />
             ) : (
-              <p className="text-sm text-zinc-400">Сначала выберите проект.</p>
+              <p className="text-sm text-zinc-400">{t("Сначала выберите проект.")}</p>
             )}
           </div>
         ) : inTab === "settings" ? (
           <div data-vp-settings className="nodrag flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
             {nodeDisabled ? (
               <div className="flex flex-col gap-2 rounded-[10px] border border-amber-400/30 px-4 py-3">
-                <p className="text-[13px] text-amber-300">Нода отключена в графе — шаг не запустится.</p>
+                <p className="text-[13px] text-amber-300">{t("Нода отключена в графе — шаг не запустится.")}</p>
                 {onEnableNode ? (
                   <button
                     type="button"
                     className="h-9 w-fit rounded-md border border-amber-400/40 px-3 text-[13px] text-amber-200"
                     onClick={onEnableNode}
                   >
-                    Включить ноду
+                    {t("Включить ноду")}
                   </button>
                 ) : null}
               </div>
@@ -1045,7 +1050,6 @@ export function NodeStudio({
                   <ExcelGptSettingsPanel projectId={projectId} nodeKey={nodeKey} config={excelConfig} onConfigChange={patchExcelNodeData} />
                 ) : null}
                 {showStepParams ? <NodeStepParamsPanel projectId={projectId!} nodeType={nodeType} /> : null}
-                {nodeType === "items" && projectId ? <ItemsConfigPanel projectId={projectId} /> : null}
                 {nodeType === "script" && projectId && projectUsesNii67Script(project.data ?? null) ? <Nii67CardPanel projectId={projectId} /> : null}
                 {nodeType === "sfx_plan" && projectId ? <SfxPlanSettingsPanel projectId={projectId} /> : null}
                 {(nodeType === "sfx_gen" || nodeType === "sfx") && projectId ? <SfxGenSettingsPanel projectId={projectId} /> : null}
@@ -1055,50 +1059,47 @@ export function NodeStudio({
                       <Clock className="h-6 w-6" />
                     </div>
                     <div className="max-w-md">
-                      <h4 className="text-base font-semibold text-foreground">Публикация в разработке</h4>
+                      <h4 className="text-base font-semibold text-foreground">{t("Публикация в разработке")}</h4>
                       <p className="mt-2 text-xs text-muted-foreground leading-relaxed">
-                        Автоматический постинг роликов в социальные сети (TikTok, YouTube Shorts, Reels, VK Клипы) находится в активной разработке.
+                        {t("Автоматический постинг роликов в социальные сети (TikTok, YouTube Shorts, Reels, VK Клипы) находится в активной разработке.")}
                       </p>
                     </div>
                     <span className="mt-1 rounded-full bg-amber-500/15 border border-amber-500/30 px-3 py-1 text-[11px] font-medium text-amber-300">
-                      Скоро появится
+                      {t("Скоро появится")}
                     </span>
                   </section>
                 ) : null}
               </div>
             ) : null}
+            {codeOnlyPrompt ? <p className="text-sm text-white/60">{t("Эта нода выполняется кодом и не использует промпт модели.")}</p> : null}
+            {resolvedPrompt.isError ? <p role="alert" className="text-sm text-red-400">{t("Не удалось определить активный промпт ноды.")}</p> : null}
             <NodeDescriptionEditor key={nodeKey} nodeKey={nodeKey} description={liveNodeData?.description || spec.description || ""} />
             {promptTextSlotsFor(nodeType).length > 0 && projectId && nodeKey ? (
               <NodePromptTexts projectId={projectId} nodeKey={nodeKey} nodeType={nodeType} />
             ) : null}
             {promptStepCode && projectId && nodeKey ? (
-              <NodeStyleVars projectId={projectId} stepCode={promptStepCode} nodeKey={nodeKey} slotId={activeSlot?.id} activeVariant={slotActiveVariant ? String(slotActiveVariant) : undefined} />
+              <NodeStyleVars projectId={projectId} stepCode={promptStepCode} nodeKey={nodeKey} slotId={activeSlot?.id} activeVariant={activeVariant ? String(activeVariant) : undefined} />
             ) : null}
-            {showFilesPanel && planCinemaFileStep && promptTextSlotsFor(nodeType).length === 0 ? (
+            {showFilesPanel && promptStepCode && promptTextSlotsFor(nodeType).length === 0 ? (
               <NodePromptBlock
-                stepCode={planCinemaFileStep}
-                activeVariant={
-                  planCinemaStep
-                    ? activeVariant || undefined
-                    : slotActiveVariant
-                      ? String(slotActiveVariant)
-                      : undefined
-                }
+                stepCode={promptStepCode}
+                activeVariant={activeVariant ? String(activeVariant) : undefined}
                 onActivate={(v) => activateVariant.mutate(v)}
                 nodeKey={nodeKey ?? ""}
                 projectId={projectId ?? undefined}
                 description={liveNodeData?.description || spec.description || ""}
               />
             ) : null}
-            {showFilesPanel && planCinemaFileStep && !canCatalog ? (
+            {showFilesPanel && promptStepCode && !canCatalog ? (
               <div className="rounded-[10px] border border-white/[0.06] bg-black/35 p-1 [&_section]:!rounded-[10px] [&_section]:!border-0 [&_section]:!bg-transparent">
                 <PromptFilesPanel
-                  key={`inline-files-${nodeKey}-${activeSlot?.id}-${planCinemaFileStep}`}
-                  stepCode={planCinemaFileStep ?? ""}
+                  key={`inline-files-${nodeKey}-${activeSlot?.id}-${promptStepCode}`}
+                  nodeKey={nodeKey ?? undefined}
+                  stepCode={promptStepCode ?? ""}
                   slotId={activeSlot?.id}
                   projectId={projectId ?? undefined}
                   preferredFile={preferredFile}
-                  folderHint={promptFolderHint}
+                  folderHint={legacyPromptFolder(promptStepCode) ?? promptPaths.legacyDir ?? promptStepCode}
                   activeVariant={activeVariant}
                   activeVariantSourceLabel={activeVariantSourceLabel}
                   onActivateVariant={(variant) => activateVariant.mutate(variant)}
@@ -1109,12 +1110,15 @@ export function NodeStudio({
           </div>
         ) : inTab === "results" ? (
           <div className="nodrag flex min-h-0 flex-1 flex-col gap-2 p-3">
+            {/_pk_prompts(?:_v2)?$/.test(nodeKey ?? "") && projectId != null ? (
+              <ShotPromptResultsView projectId={projectId} />
+            ) : <>
             {projectId != null && nodeKey && isLlmNodeType(nodeType) ? (
               <div className="flex shrink-0 items-center justify-end">
                 <button
                   type="button"
                   onClick={() => setShowJson((prev) => !prev)}
-                  title="Показать полный JSON ответа"
+                  title={t("Показать полный JSON ответа")}
                   className={cn(
                     "flex h-7 items-center gap-1.5 rounded border px-2.5 text-[11px] font-medium transition",
                     showJson
@@ -1145,15 +1149,14 @@ export function NodeStudio({
                 nodeKey={nodeKey}
                 nodeType={nodeType}
                 active={tab === "results"}
+                busy={isThisNodeRunning}
                 onState={setLlmTableState}
               />
             ) : null}
             {noLlmResult && projectId != null && nodeKey ? (
               <div className="flex min-h-0 flex-1 flex-col gap-2">
                 <div className="rounded-lg border border-cyan-400/25 bg-cyan-500/[0.07] px-2.5 py-1.5 text-[11px] leading-snug text-cyan-100/85">
-                  Результата ещё нет. Вставь ответ модели (JSON или текст) в поле
-                  ниже или нажми «Загрузить» — он станет результатом ноды и
-                  появится в таблице.
+                  {t("Результата ещё нет. Вставь ответ модели (JSON или текст) в поле ниже или нажми «Загрузить» — он станет результатом ноды и появится в таблице.")}
                 </div>
                 <div className="flex min-h-0 flex-1 flex-col">
                   <NodeLlmJsonPanel
@@ -1177,7 +1180,7 @@ export function NodeStudio({
                       nodeType={nodeType}
                       snapshot={inlineResult ?? { hasResult: false, itemCount: 0, summary: "", items: [], replaceMode: "studio", viewMode: "frame_images" }}
                     />
-                  ) : inlineResult && (inlineResult.hasResult || inlineResult.items.length > 0 || inlineResult.viewMode === "voiceover_wide" || inlineResult.viewMode === "topic_edit") ? (
+                  ) : inlineResult && (isLightImageNodeType(nodeType) || inlineResult.hasResult || inlineResult.items.length > 0 || inlineResult.viewMode === "voiceover_wide" || inlineResult.viewMode === "topic_edit") ? (
                     <NodeResultViewBody
                       projectId={projectId!}
                       nodeKey={nodeKey}
@@ -1213,7 +1216,7 @@ export function NodeStudio({
                               <div className="text-[12px] text-zinc-500">
                                 {a.path.split(/[\\/]/).pop()}
                               </div>
-                              <span className="mt-1 text-[13px] text-zinc-400">Текстовый артефакт (доступен для скачивания)</span>
+                              <span className="mt-1 text-[13px] text-zinc-400">{t("Текстовый артефакт (доступен для скачивания)")}</span>
                             </div>
                           ) : (
                             <img
@@ -1228,7 +1231,7 @@ export function NodeStudio({
                             className="mt-2 inline-flex items-center gap-1 text-[13px] text-primary hover:underline"
                           >
                             <Download className="h-3 w-3" />
-                            Скачать
+                            {t("Скачать")}
                           </a>
                         </div>
                       ))}
@@ -1237,8 +1240,8 @@ export function NodeStudio({
                     <div className="flex flex-col items-center justify-center py-12 text-center text-muted-foreground">
                       <p className="text-[15px]">
                         {nodeType === "publish"
-                          ? "Публикация находится в разработке"
-                          : (inlineResult?.summary || "Результаты ещё не сформированы. Запустите шаг для генерации.")}
+                          ? t("Публикация находится в разработке")
+                          : (inlineResult?.summary || t("Результаты ещё не сформированы. Запустите шаг для генерации."))}
                       </p>
                     </div>
                   )}
@@ -1248,6 +1251,7 @@ export function NodeStudio({
             ) : null}
             </>
             )}
+            </>}
           </div>
         ) : (
           <div className="nodrag flex min-h-0 flex-auto flex-col overflow-hidden p-3">
@@ -1270,14 +1274,15 @@ export function NodeStudio({
                 resolve={operatorResolve.data}
                 loading={operatorResolve.isLoading}
               />
-            ) : showFilesPanel && planCinemaFileStep ? (
+            ) : showFilesPanel && promptStepCode ? (
               <PromptFilesPanel
-                key={`inline-cat-${nodeKey}-${activeSlot?.id}-${planCinemaFileStep}`}
-                stepCode={planCinemaFileStep}
+                key={`inline-cat-${nodeKey}-${activeSlot?.id}-${promptStepCode}`}
+                nodeKey={nodeKey ?? undefined}
+                stepCode={promptStepCode}
                 slotId={activeSlot?.id}
                 projectId={projectId ?? undefined}
                 preferredFile={preferredFile}
-                folderHint={promptFolderHint}
+                folderHint={legacyPromptFolder(promptStepCode) ?? promptPaths.legacyDir ?? promptStepCode}
                 activeVariant={activeVariant}
                 activeVariantSourceLabel={activeVariantSourceLabel}
                 onActivateVariant={(variant) => activateVariant.mutate(variant)}
@@ -1292,7 +1297,7 @@ export function NodeStudio({
                 }}
               />
             ) : (
-              <p className="p-4 text-[13px] text-white/50">У этой ноды нет каталога промтов.</p>
+              <p className="p-4 text-[13px] text-white/50">{t("У этой ноды нет каталога промтов.")}</p>
             )}
           </div>
         )}
@@ -1303,26 +1308,27 @@ export function NodeStudio({
 }
 
 function SfxPlanSettingsPanel({ projectId: _projectId }: { projectId: number }) {
+  const t = useT("studio");
   return (
     <section className="flex flex-col gap-4 rounded-xl border border-white/10 bg-white/[0.02] p-5">
       <div>
-        <h3 className="text-sm font-semibold text-foreground">Параметры звукорежиссуры (SFX)</h3>
+        <h3 className="text-sm font-semibold text-foreground">{t("Параметры звукорежиссуры (SFX)")}</h3>
         <p className="mt-1 text-xs text-muted-foreground leading-relaxed">
-          ИИ-агент автоматически планирует акцентные звуки и переходы по хронометражу дикторского текста.
+          {t("ИИ-агент автоматически планирует акцентные звуки и переходы по хронометражу дикторского текста.")}
         </p>
       </div>
 
       <div className="rounded-lg border border-white/10 bg-black/20 p-3.5">
-        <div className="text-xs font-semibold text-zinc-300 mb-2">Категории звуковых меток:</div>
+        <div className="text-xs font-semibold text-zinc-300 mb-2">{t("Категории звуковых меток:")}</div>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] text-zinc-400">
-          <div><strong className="text-rose-300">hit</strong> — выстрелы, удары, взрывы</div>
-          <div><strong className="text-cyan-300">whoosh</strong> — взмахи меча, пролёты</div>
-          <div><strong className="text-emerald-300">foley</strong> — шаги, лязг керамита</div>
-          <div><strong className="text-purple-300">stinger</strong> — акценты кульминации</div>
-          <div><strong className="text-amber-300">riser</strong> — нарастание напряжения</div>
-          <div><strong className="text-indigo-300">ambience</strong> — фоновый гул локации</div>
-          <div><strong className="text-sky-300">transition</strong> — переходы сцен</div>
-          <div><strong className="text-zinc-300">duck</strong> — авто-приглушение</div>
+          <div><strong className="text-rose-300">hit</strong>{" — "}{t("выстрелы, удары, взрывы")}</div>
+          <div><strong className="text-cyan-300">whoosh</strong>{" — "}{t("взмахи меча, пролёты")}</div>
+          <div><strong className="text-emerald-300">foley</strong>{" — "}{t("шаги, лязг керамита")}</div>
+          <div><strong className="text-purple-300">stinger</strong>{" — "}{t("акценты кульминации")}</div>
+          <div><strong className="text-amber-300">riser</strong>{" — "}{t("нарастание напряжения")}</div>
+          <div><strong className="text-indigo-300">ambience</strong>{" — "}{t("фоновый гул локации")}</div>
+          <div><strong className="text-sky-300">transition</strong>{" — "}{t("переходы сцен")}</div>
+          <div><strong className="text-zinc-300">duck</strong>{" — "}{t("авто-приглушение")}</div>
         </div>
       </div>
     </section>
@@ -1330,29 +1336,30 @@ function SfxPlanSettingsPanel({ projectId: _projectId }: { projectId: number }) 
 }
 
 function SfxGenSettingsPanel({ projectId: _projectId }: { projectId: number }) {
+  const t = useT("studio");
   return (
     <section className="flex flex-col gap-4 rounded-xl border border-white/10 bg-white/[0.02] p-5">
       <div>
-        <h3 className="text-sm font-semibold text-foreground">Параметры синтеза звуков (SFX)</h3>
+        <h3 className="text-sm font-semibold text-foreground">{t("Параметры синтеза звуков (SFX)")}</h3>
         <p className="mt-1 text-xs text-muted-foreground leading-relaxed">
-          Генерация аудиофайлов для каждого запланированного звукового события через нейросеть ElevenLabs Sound Generation или встроенный офлайн-синтезатор.
+          {t("Генерация аудиофайлов для каждого запланированного звукового события через нейросеть ElevenLabs Sound Generation или встроенный офлайн-синтезатор.")}
         </p>
       </div>
 
       <div className="rounded-lg border border-white/10 bg-black/20 p-3.5 flex flex-col gap-2">
-        <div className="text-xs font-semibold text-zinc-300">Архитектурные гарантии качества:</div>
+        <div className="text-xs font-semibold text-zinc-300">{t("Архитектурные гарантии качества:")}</div>
         <ul className="text-[11px] text-zinc-400 space-y-1.5 list-disc list-inside">
           <li>
-            <strong className="text-zinc-200">Резервный синтез (Fallback):</strong> при сбоях сети или исчерпании лимита API автоматически срабатывает встроенный локальный синтезатор WAV.
+            <strong className="text-zinc-200">{t("Резервный синтез (Fallback):")}</strong> {t("при сбоях сети или исчерпании лимита API автоматически срабатывает встроенный локальный синтезатор WAV.")}
           </li>
           <li>
-            <strong className="text-zinc-200">Пофайловые чекпоинты:</strong> при повторном запуске уже созданные валидные файлы не перезаписываются, сохраняя баланс API.
+            <strong className="text-zinc-200">{t("Пофайловые чекпоинты:")}</strong> {t("при повторном запуске уже созданные валидные файлы не перезаписываются, сохраняя баланс API.")}
           </li>
           <li>
-            <strong className="text-zinc-200">Quality Guard:</strong> каждый звук проверяется через ffprobe и RMS громкости — брак и тишина отсекаются.
+            <strong className="text-zinc-200">Quality Guard:</strong> {t("каждый звук проверяется через ffprobe и RMS громкости — брак и тишина отсекаются.")}
           </li>
           <li>
-            <strong className="text-zinc-200">Финальный микс:</strong> в следующем шаге «Сборка» все звуки автоматически позиционируются на таймлайне и микшируются с озвучкой и музыкой.
+            <strong className="text-zinc-200">{t("Финальный микс:")}</strong> {t("в следующем шаге «Сборка» все звуки автоматически позиционируются на таймлайне и микшируются с озвучкой и музыкой.")}
           </li>
         </ul>
       </div>

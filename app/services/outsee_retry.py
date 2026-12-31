@@ -121,37 +121,6 @@ def _apply_local_prompt_sanitize(
     return cleaned
 
 
-def _gpt_neutralize_meta(limit: int) -> str:
-    """Мета для точечного ремонта промта, который шлюз (52pay/gpt-image) отбил по модерации.
-
-    Правило владельца: промт НЕ переписывать заново — править только проблемные
-    места. Переписать «с нуля» значит потерять композицию, ракурсы и детали,
-    которые проверка только что выставила. Поэтому просим хирургию: сохранить
-    текст дословно, заменить лишь слова/фразы, которые ловит модерация.
-    """
-    hard_limit = min(int(limit), 4900)
-    return (
-        "Промт ниже отклонил генератор изображений по модерации. Почини его ТОЧЕЧНО.\n"
-        "Правила:\n"
-        "1. Сохрани текст дословно: те же абзацы, тот же порядок, те же ракурсы, "
-        "композицию, числа, размеры, названия предметов и материалы. Не пересказывай "
-        "и не сокращай то, что и так проходит модерацию.\n"
-        "2. Меняй ТОЛЬКО проблемные фрагменты — слова и короткие фразы, которые "
-        "могут считаться запрещёнными: люди и группы людей, пассажиры, оружие, "
-        "военная/служебная техника и слова military/army/war/weapon/battle/"
-        "inquisition, кровь, насилие, политика, религия, дети.\n"
-        "3. Замена — минимальная и по смыслу: «военный грузовик» → «грузовой "
-        "фургон», «пассажиры» → «сиденья», «оружие» → «инвентарь». Если фраза "
-        "описывает геометрию или материалы — не трогай её вообще.\n"
-        "4. Ничего не добавляй от себя, не вводи новых предметов, не меняй "
-        "количество кадров и их ракурсы.\n"
-        f"5. Длина после правки — не больше {hard_limit} символов (это жёсткий "
-        "лимит провайдера).\n"
-        "Верни ТОЛЬКО исправленный промт, без пояснений, без кавычек и без списка "
-        "изменений."
-    )
-
-
 def _gpt_moderation_rewrite_meta(body_limit: int) -> str:
     """Meta для GPT-rewrite при модерации — лимит = тело без [ID:], не full."""
     return (
@@ -749,8 +718,7 @@ async def _ask_gpt_to_rewrite(
     body_limit = _max_body_for_prefix(prefix)
     moderation = last_error is not None and outsee_error_is_moderation(last_error)
     if moderation:
-        # Обезвреживание, а не «сохрани смысл»: смысл-то модерацию и ловит.
-        full_request = f"{_gpt_neutralize_meta(body_limit)}\n\n{original_prompt}"
+        full_request = f"{_gpt_moderation_rewrite_meta(body_limit)}\n\n{original_prompt}"
     else:
         err_hint = ""
         if last_error is not None:
@@ -808,20 +776,6 @@ async def _ask_gpt_to_rewrite(
         len(text),
         len(original_prompt),
     )
-    if moderation:
-        # Правило: чинить точечно, а не переписывать. Если модель заменила почти
-        # весь текст — композиция и ракурсы из проверки уже потеряны, такой промт
-        # отправлять нельзя: лучше честная ошибка, чем «не то» изображение.
-        import difflib
-
-        similarity = difflib.SequenceMatcher(None, original_prompt, text).ratio()
-        logger.info("outsee_retry: после модерации сохранено {:.0%} текста исходного промта", similarity)
-        if similarity < 0.4:
-            logger.warning(
-                "outsee_retry: правка по модерации изменила промт слишком сильно ({:.0%} сохранено) — не отправляю",
-                similarity,
-            )
-            return None
     if len(text) > body_limit:
         # После модерации НЕ зовём GPT-сжатие: очередь img последовательная,
         # сжатие = минуты без единой генерации (как в логе P47-F43).
@@ -1120,32 +1074,8 @@ async def generate_image_with_retries(
                             gen_id=attempt_kwargs.get("gen_id"),
                             project_id=pid if isinstance(pid, int) else None,
                         )
-                        try:
-                            from app.services.generation_storage import write_sidecar
-
-                            write_sidecar(
-                                result.file_path,
-                                media="image",
-                                model=str(raw_slug or "gpt-image-2"),
-                                prompt=send_prompt,
-                                params={
-                                    "aspect": str(ar).replace("_", ":"),
-                                    "resolution": str(res) if res else None,
-                                    "quality": attempt_kwargs.get("quality"),
-                                    "size": attempt_kwargs.get("size"),
-                                    "project_id": pid,
-                                    "gen_id": attempt_kwargs.get("gen_id"),
-                                    "reference_images": [
-                                        {"path": str(p), "sha256": __import__("hashlib").sha256(p.read_bytes()).hexdigest()}
-                                        for p in (ref_list or [])
-                                    ],
-                                },
-                                raw_url=result.raw_url,
-                                quote=None,
-                                provider="pay52",
-                            )
-                        except Exception:  # noqa: BLE001
-                            logger.debug("pay52 sidecar write skipped", exc_info=True)
+                        # pay52 writes its own sidecar with the actual submitted
+                        # prompt after any internal moderation rewrite.
                         return result
                     if use_outsee_api:
                         result = await outsee_api_generate_image(

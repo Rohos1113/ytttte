@@ -70,7 +70,7 @@ def test_source_key_is_stable_and_changes_with_filming_or_mise_en_scene():
 def test_generated_output_does_not_invalidate_source_key():
     rows = [fixture.shot()]
     key = camera_plan_from_shots(rows)["source_key"]
-    rows[0].update(image_prompt_v2={"status": "ready"}, промт_картинки="Compiled prompt", панель_фона=7)
+    rows[0].update(image_prompt={"status": "ready"}, промт_картинки="Compiled prompt", панель_фона=7)
     assert camera_plan_from_shots(rows)["source_key"] == key
 
 

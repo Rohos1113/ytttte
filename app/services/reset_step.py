@@ -498,8 +498,10 @@ def _enrich_slot_wiper(slot: int):
     return _wipe
 
 
-async def _wipe_excel_gpt(session: AsyncSession, project: Project) -> dict[str, Any]:
-    """Сброс универсальной ноды excel_gpt (общий промт + meta слота)."""
+async def _wipe_excel_gpt(
+    session: AsyncSession, project: Project, *, wipe_shots: bool = True,
+) -> dict[str, Any]:
+    """Сброс excel_gpt; полный сброс «Шотов» снимает также сохранённые кадры."""
     from app.orchestrator.graph.planner import load_graph_for_project
     from app.services.excel_gpt_node import (
         EXCEL_GPT_NODE_TYPE,
@@ -529,7 +531,44 @@ async def _wipe_excel_gpt(session: AsyncSession, project: Project) -> dict[str, 
     if nk and nk in graph._by_id:
         slot = slot_index_from_node(graph._by_id[nk])
         cleared = await clear_slot_completion_meta(session, project, slot, node_key=nk)
+    if wipe_shots and nk:
+        from app.services.plan_cinema.nodes import plan_cinema_node_spec
+
+        spec = plan_cinema_node_spec(nk)
+        if spec is not None and spec.kind in {"shots", "shots_lf"}:
+            from app.services.plan_cinema.apply import load_scenes
+
+            scenes_cleared = 0
+            for frame in await load_scenes(session, project):
+                attrs = dict(frame.attrs or {})
+                changed = False
+                for attr_name in ("кадры", "пространственные_кадры"):
+                    if attr_name in attrs:
+                        attrs.pop(attr_name)
+                        changed = True
+                if changed:
+                    frame.attrs = attrs
+                    scenes_cleared += 1
+            # Both normal and adaptive recovery can replay old model responses.
+            # Resume preserves these checkpoints; an explicit restart cannot.
+            # space-adaptive — тот же кэш для «Пространства»: без него полный
+            # перезапуск шага возвращал старые пространственные кадры.
+            checkpoints_cleared = 0
+            data_dir = project.data_dir.resolve()
+            for name in ("shots-received", "shots-adaptive", "space-adaptive"):
+                root = data_dir / name
+                if root.resolve() != root:
+                    raise ValueError(f"Shots checkpoint directory escapes project: {root}")
+                if root.is_dir():
+                    checkpoints_cleared += sum(1 for path in root.rglob("*") if path.is_file())
+                    shutil.rmtree(root)
+            cleared.update(shots_scenes_cleared=scenes_cleared,
+                           shots_checkpoints_cleared=checkpoints_cleared)
     return {"override_cleared": had, "node_key": nk or None, **cleared}
+
+
+async def _resume_excel_gpt(session: AsyncSession, project: Project) -> dict[str, Any]:
+    return await _wipe_excel_gpt(session, project, wipe_shots=False)
 
 
 async def _wipe_img_pr(session: AsyncSession, project: Project) -> dict[str, Any]:
@@ -645,6 +684,12 @@ async def _resume_hero(session: AsyncSession, project: Project) -> dict[str, Any
     }
 
 
+async def _resume_items(session: AsyncSession, project: Project) -> dict[str, Any]:
+    """Soft ▶ items: НЕ wipe item_reference — шаг догоняет только отсутствующие."""
+    _ = session, project
+    return {"mode": "soft_resume", "images_preserved": True}
+
+
 def _backup_scenes_before_wipe(project: Project, scenes_dir: Path) -> int:
     """Копия scenes/* в data/.../old/scenes/<timestamp>/ перед удалением."""
     if not scenes_dir.is_dir():
@@ -715,6 +760,55 @@ def _backup_backgrounds_before_wipe(project: Project, backgrounds_dir: Path) -> 
             dest_dir,
         )
     return copied
+
+
+async def _preserve_locations_on_rerun(session: AsyncSession, project: Project) -> dict[str, Any]:
+    """Resume reuses generated locations; only explicit force_wipe clears them."""
+    return {}
+
+
+async def _wipe_location_artifacts(
+    session: AsyncSession, project: Project,
+) -> dict[str, int]:
+    """Force-reset generated location PNGs, preserving passports/cards/settings."""
+    artifacts = (await session.execute(select(Artifact).where(
+        Artifact.project_id == project.id, Artifact.kind == ArtifactKind.location_reference,
+    ))).scalars().all()
+    files = removed = 0
+    seen: set[Path] = set()
+    for artifact in artifacts:
+        for raw in (artifact.path, (artifact.meta or {}).get("manifest"), (artifact.meta or {}).get("path")):
+            if not raw:
+                continue
+            path = Path(raw)
+            if path in seen:
+                continue
+            seen.add(path)
+            if path.is_file():
+                _backup_artifact_file_before_wipe(project, path)
+                try:
+                    path.unlink()
+                    files += 1
+                except OSError as exc:
+                    logger.warning("[#{}] reset_step.loc: не смог удалить {}: {}", project.id, path, exc)
+        await session.delete(artifact)
+        removed += 1
+    root = project.data_dir / "backgrounds" / "topdown"
+    if root.is_dir():
+        for path in root.glob("*"):
+            if path.is_file() and path.suffix.lower() in _IMG_EXTENSIONS | {".json"}:
+                try:
+                    _backup_artifact_file_before_wipe(project, path)
+                    path.unlink()
+                    files += 1
+                except OSError:
+                    pass
+    meta = dict(project.meta or {})
+    for key in ("location_render_progress", "location_render_failures", "locations_retry_run"):
+        meta.pop(key, None)
+    meta.pop("published_location_references", None)
+    project.meta = meta
+    return {"artifacts": removed, "files": files}
 
 
 async def _wipe_background_artifacts(
@@ -1102,6 +1196,7 @@ _PIPELINE_RESET_LEVELS: list[tuple[str, Any]] = [
     ("sd_act", _sd_agent_wiper("sd_act")),
     ("hero", _wipe_hero),
     ("items", _wipe_items),
+    ("loc", _wipe_location_artifacts),
     ("bg", _wipe_backgrounds),
     ("enrich_1", _enrich_slot_wiper(1)),
     ("enrich_2", _enrich_slot_wiper(2)),
@@ -1213,6 +1308,7 @@ RESET_SUPPORTED_STEP_CODES: frozenset[str] = frozenset(
         "objects",
         "hero",
         "items",
+        "loc",
         "bg",
         "enrich",
         "enrich_1",
@@ -1242,10 +1338,13 @@ _STEP_WIPE_BY_CODE: dict[str, Any] = dict(_PIPELINE_RESET_LEVELS)
 
 # «Запустить шаг» / retry — не обнулять, а догонять с xlsx.
 _STEP_RERUN_BY_CODE: dict[str, Any] = {
+    "excel_gpt": _resume_excel_gpt,
     "script": _preserve_script_source_on_rerun,
     "split": _preserve_split_on_rerun,
     "hero": _resume_hero,
+    "items": _resume_items,
     "bg": _preserve_backgrounds_on_rerun,
+    "loc": _preserve_locations_on_rerun,
     "img_pr": _resume_img_pr,
     "img": _resume_images,
     "anim_pr": _resume_anim_pr_from_xlsx,

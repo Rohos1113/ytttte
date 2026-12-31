@@ -46,6 +46,7 @@ _MANUAL_CHILD_META_KEYS = frozenset(
         "node_step_params",
         "sidebar_folder_id",
         "scene_design_enabled",
+        "source_mode",
     }
 )
 

@@ -63,6 +63,8 @@ def test_normalize_settings_defaults_and_clamp():
         "agent": "default",
         "mechanics": {},
         "severity": {},
+        "thresholds": {},
+        "best_variant_mode": "confirm",
         "rule_texts": {},
         "custom_mechanics": [],
     }
@@ -75,6 +77,8 @@ def test_normalize_settings_defaults_and_clamp():
         "agent": "default",
         "mechanics": {},
         "severity": {},
+        "thresholds": {},
+        "best_variant_mode": "confirm",
         "rule_texts": {},
         "custom_mechanics": [],
     }
@@ -279,6 +283,39 @@ async def test_collect_locations_maps_entity_and_artifact():
     assert units[0].missing is False
 
 
+async def test_collect_locations_includes_local_ui_card():
+    async with session_scope() as session:
+        project = Project(
+            slug=f"local-loc-{uuid.uuid4().hex[:8]}",
+            topic="t",
+            status=ProjectStatus.new,
+            meta={"location_local_cards": {"local_abc": {
+                "name": "Локальная комната",
+                "description": "комната с окном",
+                "prompt": "complete room reference",
+                "location_id": "location-node-abc",
+                "source_key": "local-ui-card",
+            }}},
+        )
+        session.add(project)
+        await session.flush()
+        image = _png(project.data_dir / "backgrounds" / "topdown" / "local_abc.png")
+        session.add(Artifact(
+            project_id=project.id,
+            kind=ArtifactKind.location_reference,
+            uuid=uuid.uuid4().hex,
+            path=str(image),
+            meta={"location_code": "local_abc", "prompt": "complete room reference"},
+        ))
+        await session.commit()
+        units = await nsc.list_units(session, project, "locations")
+
+    assert [unit.key for unit in units] == ["loc:local_abc"]
+    assert units[0].images == [image]
+    assert units[0].prompt == "complete room reference"
+    assert "Локальная комната" in units[0].card
+
+
 async def test_collect_backgrounds_maps_sheet_and_reference():
     async with session_scope() as session:
         project = Project(slug=f"map-bg-{uuid.uuid4().hex[:8]}", topic="t", status=ProjectStatus.new, meta={})
@@ -445,6 +482,19 @@ async def test_auto_mode_regenerates_and_rechecks_until_pass(tmp_path, monkeypat
     monkeypatch.setattr(nsc, "_ask", fake_ask)
     monkeypatch.setattr(nsc, "_load_regen", lambda: fake_regen)
 
+    original_ask = nsc._ask
+
+    async def scored_ask(*args, **kwargs):
+        report, route = await original_ask(*args, **kwargs)
+        for cell in report.cells:
+            cell.mechanic_scores = [
+                __import__("app.contracts.node_sheet_check", fromlist=["MechanicScore"]).MechanicScore(
+                    id=m["id"], score=90 if cell.verdict == "pass" else 30, reason="test evidence")
+                for m in nsc.mechanics_for("locations") if m["enabled"]
+            ]
+        return report, route
+
+    monkeypatch.setattr(nsc, "_ask", scored_ask)
     await nsc._run(project_id, "locations", None, "default")
 
     async with session_scope() as session:
@@ -490,6 +540,19 @@ async def test_auto_mode_without_regen_module_degrades_to_notify(tmp_path, monke
     monkeypatch.setattr(nsc, "_ask", fake_ask)
     monkeypatch.setattr(nsc, "_load_regen", no_regen)
 
+    original_ask = nsc._ask
+
+    async def scored_ask(*args, **kwargs):
+        report, route = await original_ask(*args, **kwargs)
+        for cell in report.cells:
+            cell.mechanic_scores = [
+                __import__("app.contracts.node_sheet_check", fromlist=["MechanicScore"]).MechanicScore(
+                    id=m["id"], score=90 if cell.verdict == "pass" else 30, reason="test evidence")
+                for m in nsc.mechanics_for("locations") if m["enabled"]
+            ]
+        return report, route
+
+    monkeypatch.setattr(nsc, "_ask", scored_ask)
     await nsc._run(project_id, "locations", None, "default")
 
     async with session_scope() as session:
@@ -527,6 +590,19 @@ async def test_auto_mode_skips_regen_without_prompt(tmp_path, monkeypatch):
     monkeypatch.setattr(nsc, "_ask", fake_ask)
     monkeypatch.setattr(nsc, "_load_regen", lambda: fake_regen)
 
+    original_ask = nsc._ask
+
+    async def scored_ask(*args, **kwargs):
+        report, route = await original_ask(*args, **kwargs)
+        for cell in report.cells:
+            cell.mechanic_scores = [
+                __import__("app.contracts.node_sheet_check", fromlist=["MechanicScore"]).MechanicScore(
+                    id=m["id"], score=90 if cell.verdict == "pass" else 30, reason="test evidence")
+                for m in nsc.mechanics_for("locations") if m["enabled"]
+            ]
+        return report, route
+
+    monkeypatch.setattr(nsc, "_ask", scored_ask)
     await nsc._run(project_id, "locations", None, "default")
 
     async with session_scope() as session:
@@ -560,6 +636,19 @@ async def test_regen_failure_keeps_verdict_and_records_problem(tmp_path, monkeyp
     monkeypatch.setattr(nsc, "_ask", fake_ask)
     monkeypatch.setattr(nsc, "_load_regen", lambda: broken_regen)
 
+    original_ask = nsc._ask
+
+    async def scored_ask(*args, **kwargs):
+        report, route = await original_ask(*args, **kwargs)
+        for cell in report.cells:
+            cell.mechanic_scores = [
+                __import__("app.contracts.node_sheet_check", fromlist=["MechanicScore"]).MechanicScore(
+                    id=m["id"], score=90 if cell.verdict == "pass" else 30, reason="test evidence")
+                for m in nsc.mechanics_for("locations") if m["enabled"]
+            ]
+        return report, route
+
+    monkeypatch.setattr(nsc, "_ask", scored_ask)
     await nsc._run(project_id, "locations", None, "default")
 
     async with session_scope() as session:

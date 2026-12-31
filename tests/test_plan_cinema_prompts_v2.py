@@ -122,7 +122,7 @@ def build(data):
 
 def test_s17_k15_empty_visible_cast_does_not_recover_people_from_action_or_state():
     card = build(sources())
-    value = card["image_prompt_v2"]
+    value = card["image_prompt"]
     assert value["status"] == "ready", value["reasons"]
     for endpoint in (value["start"], value["end"]):
         assert endpoint["visible_characters"] == []
@@ -150,9 +150,9 @@ def test_appearance_replaces_identity_in_all_output_text_and_refs():
         camera[state]["направление"] = "кисть c03"
     accept_background_revision(data)
     card = build(data)
-    assert card["image_prompt_v2"]["status"] == "ready"
+    assert card["image_prompt"]["status"] == "ready"
     for state in ("start", "end"):
-        endpoint = card["image_prompt_v2"][state]
+        endpoint = card["image_prompt"][state]
         assert "c03" not in endpoint["prompt"]
         assert "c12" in endpoint["prompt"]
         assert endpoint["visible_characters"] == [
@@ -171,10 +171,10 @@ def test_multiple_people_and_parts_are_preserved_without_side_recalculation():
     data[0]["кто_где"] += ". Нерм (c13) у стены"
     accept_background_revision(data)
     card = build(data)
-    value = card["image_prompt_v2"]["start"]
+    value = card["image_prompt"]["start"]
     assert [v["code"] for v in value["visible_characters"]] == ["c12", "c13"]
     assert "справа у края" in value["prompt"] and "затылок и плечо" in value["prompt"]
-    assert card["image_prompt_v2"]["end"]["visible_characters"] == []
+    assert card["image_prompt"]["end"]["visible_characters"] == []
 
 
 @pytest.mark.parametrize(
@@ -195,8 +195,8 @@ def test_invalid_sources_block_and_clear_legacy_prompts(change, reason):
     data = sources()
     change(data)
     card = build(data)
-    assert card["image_prompt_v2"]["status"] == "blocked"
-    assert reason in card["image_prompt_v2"]["reasons"][0]
+    assert card["image_prompt"]["status"] == "blocked"
+    assert reason in card["image_prompt"]["reasons"][0]
     assert card["промт_картинки"] == "" and card["промт_картинки_конец"] == ""
 
 
@@ -204,7 +204,7 @@ def test_v09_uses_third_sheet_and_v11_never_selects_padding_panel_four():
     data = sources()
     for binding in (data[1]["постановка_фонов"]["шоты"][0], data[3]["f17"]["покрытие"][0]):
         binding.update(начало="v09", конец="v11")
-    contract = build(data)["image_prompt_v2"]
+    contract = build(data)["image_prompt"]
     assert contract["status"] == "ready"
     assert contract["start"]["background"] == {
         "background_code": "f17",
@@ -225,7 +225,7 @@ def test_explicit_split_screen_is_accounted_for_but_not_renderable(layout):
     data = sources()
     data[0]["layout"] = layout
     value = build(data)
-    assert value["image_prompt_v2"]["status"] == "skipped_unsupported_layout"
+    assert value["image_prompt"]["status"] == "skipped_unsupported_layout"
     assert value["промт_картинки"] == ""
 
 
@@ -234,7 +234,7 @@ def test_depth_and_start_end_and_neighbouring_shots_are_not_split_screen():
     data[0]["композиция"] = (
         "персонаж на переднем плане, дверь на заднем плане; начало и конец шота, затем два соседних кадра"
     )
-    assert build(data)["image_prompt_v2"]["status"] == "ready"
+    assert build(data)["image_prompt"]["status"] == "ready"
 
 
 def test_length_limit_blocks_without_silent_fact_truncation():
@@ -242,15 +242,15 @@ def test_length_limit_blocks_without_silent_fact_truncation():
     data[0]["съемка"]["начало"]["фокус"] = "FACT " * 1200
     accept_background_revision(data)
     value = build(data)
-    assert value["image_prompt_v2"]["status"] == "blocked"
-    assert "не обрезаны" in value["image_prompt_v2"]["reasons"][0]
+    assert value["image_prompt"]["status"] == "blocked"
+    assert "не обрезаны" in value["image_prompt"]["reasons"][0]
 
 
 def test_template_cannot_drop_required_facts_or_add_unknown_variables():
     data = sources()
     for template in ("{{кадр_id}}", TEMPLATE + " {{стиль}}"):
         card = compiler.build_card(*data, template)
-        assert card["image_prompt_v2"]["status"] == "blocked"
+        assert card["image_prompt"]["status"] == "blocked"
 
 
 def test_inputs_unchanged_and_fingerprint_survives_publication_and_style_changes():
@@ -316,7 +316,7 @@ def test_known_context_does_not_add_people_or_block_the_shot(field, text):
     start["видимые"] = [{"код": "c03", "место_в_изображении": "слева", "часть_тела": "по пояс"}]
     start[field] = text
     accept_background_revision(data)
-    value = build(data)["image_prompt_v2"]
+    value = build(data)["image_prompt"]
     assert value["status"] == "ready", value["reasons"]
     state = value["start"]
     assert [person["code"] for person in state["visible_characters"]] == ["c12"]
@@ -332,7 +332,7 @@ def test_empty_cast_with_offscreen_context_remains_empty():
         "Освободившийся дверной проём; Аделфус c03 уже вне видимости."
     )
     accept_background_revision(data)
-    contract = build(data)["image_prompt_v2"]
+    contract = build(data)["image_prompt"]
     assert contract["status"] == "ready", contract["reasons"]
     assert contract["start"]["visible_characters"] == []
     assert "Референсы персонажей не использовать" in contract["start"]["prompt"]
@@ -345,7 +345,7 @@ def test_unknown_context_code_still_blocks():
         "c99 находится вне кадра."
     )
     accept_background_revision(data)
-    contract = build(data)["image_prompt_v2"]
+    contract = build(data)["image_prompt"]
     assert contract["status"] == "blocked"
     assert "неизвестные коды" in contract["reasons"][0]
 
@@ -358,12 +358,12 @@ def test_literal_template_codes_cannot_bypass_final_guard_or_appearance():
             {"код": "c03", "место_в_изображении": "слева", "часть_тела": "по пояс"}
         ]
     accept_background_revision(data)
-    ready = compiler.build_card(*data, TEMPLATE + " c03")["image_prompt_v2"]
+    ready = compiler.build_card(*data, TEMPLATE + " c03")["image_prompt"]
     assert ready["status"] == "ready"
     assert "c03" not in ready["start"]["prompt"]
     assert ready["start"]["prompt"].endswith("c12")
     for literal in ("c99", "c13"):
-        blocked = compiler.build_card(*data, TEMPLATE + " " + literal)["image_prompt_v2"]
+        blocked = compiler.build_card(*data, TEMPLATE + " " + literal)["image_prompt"]
         assert blocked["status"] == "blocked"
 
 

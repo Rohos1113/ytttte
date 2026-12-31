@@ -30,6 +30,8 @@ import { Badge } from "@/components/ui/badge";
 
 import { Input } from "@/components/ui/input";
 
+import { useT } from "@/i18n/provider";
+
 
 
 export function GptVerdictPanel({
@@ -53,6 +55,8 @@ export function GptVerdictPanel({
   onPersistMeta: (meta: Record<string, unknown>) => void;
 
 }) {
+
+  const t = useT("studio");
 
   const qc = useQueryClient();
 
@@ -136,9 +140,9 @@ export function GptVerdictPanel({
 
       const trimmed = name.trim();
 
-      if (!trimmed) return Promise.reject(new Error("Введите имя шаблона"));
+      if (!trimmed) return Promise.reject(new Error(t("Введите имя шаблона")));
 
-      if (!draft.trim()) return Promise.reject(new Error("Промт проверки пуст"));
+      if (!draft.trim()) return Promise.reject(new Error(t("Промт проверки пуст")));
 
       return api.saveGptVerdictTemplate(projectId, stepCode, {
 
@@ -152,7 +156,7 @@ export function GptVerdictPanel({
 
     onSuccess: (_r, name) => {
 
-      toast.success(`Шаблон «${name}» сохранён`);
+      toast.success(t("Шаблон «{name}» сохранён", { name }));
 
       setSaveName("");
 
@@ -180,7 +184,7 @@ export function GptVerdictPanel({
 
     onSuccess: (_r, name) => {
 
-      toast.success(`Шаблон «${name}» удалён`);
+      toast.success(t("Шаблон «{name}» удалён", { name }));
 
       const next = "default";
 
@@ -218,7 +222,7 @@ export function GptVerdictPanel({
 
       if (r.approved) {
 
-        toast.success(r.advanced ? `GPT: одобрено → ${r.status}` : "GPT: одобрено");
+        toast.success(r.advanced ? t("GPT: одобрено → {status}", { status: r.status }) : t("GPT: одобрено"));
 
       } else if (r.fix_applied) {
 
@@ -226,19 +230,19 @@ export function GptVerdictPanel({
 
           r.advanced
 
-            ? `GPT: правки сохранены → ${r.status}`
+            ? t("GPT: правки сохранены → {status}", { status: r.status })
 
             : r.fix_path
 
-              ? `GPT: правки сохранены (${r.fix_path.split(/[/\\]/).pop()})`
+              ? t("GPT: правки сохранены ({file})", { file: r.fix_path.split(/[/\\]/).pop() })
 
-              : "GPT: правки сохранены, проверка завершена",
+              : t("GPT: правки сохранены, проверка завершена"),
 
         );
 
       } else {
 
-        toast.error(r.fix_text || "GPT: не одобрено");
+        toast.error(r.fix_text || t("GPT: не одобрено"));
 
       }
 
@@ -266,7 +270,7 @@ export function GptVerdictPanel({
 
         <Loader2 className="h-4 w-4 animate-spin" />
 
-        Загрузка проверки…
+        {t("Загрузка проверки…")}
 
       </div>
 
@@ -308,7 +312,7 @@ export function GptVerdictPanel({
 
       <div className="flex flex-wrap items-center gap-2">
 
-        <span className="text-sm font-medium">Проверка GPT (формат «Вердикт»)</span>
+        <span className="text-sm font-medium">{t("Проверка GPT (формат «Вердикт»)")}</span>
 
         <Badge variant="muted">{activeTemplate}</Badge>
 
@@ -326,7 +330,7 @@ export function GptVerdictPanel({
 
         <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
 
-          Шаблон проверки
+          {t("Шаблон проверки")}
 
         </label>
 
@@ -388,7 +392,7 @@ export function GptVerdictPanel({
 
             )}
 
-            Сохранить «{activeTemplate}»
+            {t("Сохранить «{name}»", { name: activeTemplate })}
 
           </Button>
 
@@ -398,7 +402,7 @@ export function GptVerdictPanel({
 
             onChange={(e) => setSaveName(e.target.value)}
 
-            placeholder="Имя нового шаблона"
+            placeholder={t("Имя нового шаблона")}
 
             className="h-9 max-w-xs text-sm"
 
@@ -430,7 +434,7 @@ export function GptVerdictPanel({
 
             )}
 
-            Сохранить как…
+            {t("Сохранить как…")}
 
           </Button>
 
@@ -450,7 +454,7 @@ export function GptVerdictPanel({
 
               if (
 
-                !window.confirm(`Удалить шаблон «${activeTemplate}»? Это необратимо.`)
+                !window.confirm(t("Удалить шаблон «{name}»? Это необратимо.", { name: activeTemplate }))
 
               ) {
 
@@ -474,7 +478,7 @@ export function GptVerdictPanel({
 
             )}
 
-            Удалить «{activeTemplate}»
+            {t("Удалить «{name}»", { name: activeTemplate })}
 
           </Button>
 
@@ -524,7 +528,7 @@ export function GptVerdictPanel({
 
         )}
 
-        Запустить проверку
+        {t("Запустить проверку")}
 
       </Button>
 

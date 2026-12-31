@@ -1,3 +1,21 @@
+import { readUserPrefs } from "./user-prefs.ts";
+
+function labelLang(): "ru" | "en" {
+  try {
+    return readUserPrefs().lang === "en" ? "en" : "ru";
+  } catch {
+    return "ru";
+  }
+}
+
+function pickMap<T extends Record<string, unknown>>(ru: T, en: T): T {
+  return new Proxy(ru, {
+    get(target, prop, receiver) {
+      if (labelLang() === "en" && typeof prop === "string" && Object.prototype.hasOwnProperty.call(en, prop)) return en[prop];
+      return Reflect.get(target, prop, receiver);
+    },
+  }) as T;
+}
 
 export type JournalSeverity = "info" | "warn" | "error";
 
@@ -38,14 +56,14 @@ export const MAX_LIMIT = 500;
 export const EXPORT_MAX_ROWS = 50000;
 
 export const PRESETS: { id: string; label: string; filters: Partial<JournalFilters> }[] = [
-  { id: "all", label: "Всё", filters: { kinds: [], severity: "" } },
-  { id: "money", label: "Деньги", filters: { kinds: ["spend", "task"], severity: "" } },
-  { id: "errors", label: "Ошибки", filters: { kinds: [], severity: "error" } },
-  { id: "operator", label: "Действия оператора", filters: { kinds: ["operator", "action"], severity: "" } },
-  { id: "runs", label: "Запуски", filters: { kinds: ["node_run"], severity: "" } },
+  { id: "all", get label() { return labelLang() === "en" ? "All" : "Всё"; }, filters: { kinds: [], severity: "" } },
+  { id: "money", get label() { return labelLang() === "en" ? "Money" : "Деньги"; }, filters: { kinds: ["spend", "task"], severity: "" } },
+  { id: "errors", get label() { return labelLang() === "en" ? "Errors" : "Ошибки"; }, filters: { kinds: [], severity: "error" } },
+  { id: "operator", get label() { return labelLang() === "en" ? "Operator actions" : "Действия оператора"; }, filters: { kinds: ["operator", "action"], severity: "" } },
+  { id: "runs", get label() { return labelLang() === "en" ? "Runs" : "Запуски"; }, filters: { kinds: ["node_run"], severity: "" } },
 ];
 
-export const KIND_LABELS_RU: Record<string, string> = {
+const KIND_LABELS_RU_BASE: Record<string, string> = {
   node_run: "Запуск ноды",
   incident: "Инцидент",
   decision: "Решение",
@@ -60,13 +78,38 @@ export const KIND_LABELS_RU: Record<string, string> = {
   observation_events: "Событие наблюдения",
 };
 
-export const SEVERITY_LABELS_RU: Record<JournalSeverity, string> = {
+const KIND_LABELS_EN: Record<string, string> = {
+  node_run: "Node run",
+  incident: "Incident",
+  decision: "Decision",
+  action: "System action",
+  spend: "Spend",
+  task: "Provider task",
+  operator: "Operator action",
+  publication: "Publication",
+  notification: "Notification",
+  job: "Background job",
+  gap: "Log gap",
+  observation_events: "Observation event",
+};
+
+export const KIND_LABELS_RU: Record<string, string> = pickMap(KIND_LABELS_RU_BASE, KIND_LABELS_EN);
+
+const SEVERITY_LABELS_RU_BASE: Record<JournalSeverity, string> = {
   info: "Обычное",
   warn: "Внимание",
   error: "Ошибка",
 };
 
-export const PERIOD_LABELS_RU: Record<JournalPeriod, string> = {
+const SEVERITY_LABELS_EN: Record<JournalSeverity, string> = {
+  info: "Normal",
+  warn: "Warning",
+  error: "Error",
+};
+
+export const SEVERITY_LABELS_RU: Record<JournalSeverity, string> = pickMap(SEVERITY_LABELS_RU_BASE, SEVERITY_LABELS_EN);
+
+const PERIOD_LABELS_RU_BASE: Record<JournalPeriod, string> = {
   all: "За всё время",
   today: "Сегодня",
   "24h": "Последние 24 часа",
@@ -74,12 +117,22 @@ export const PERIOD_LABELS_RU: Record<JournalPeriod, string> = {
   "30d": "Последние 30 дней",
 };
 
+const PERIOD_LABELS_EN: Record<JournalPeriod, string> = {
+  all: "All time",
+  today: "Today",
+  "24h": "Last 24 hours",
+  "7d": "Last 7 days",
+  "30d": "Last 30 days",
+};
+
+export const PERIOD_LABELS_RU: Record<JournalPeriod, string> = pickMap(PERIOD_LABELS_RU_BASE, PERIOD_LABELS_EN);
+
 export function kindLabel(kind: string, source?: string): string {
   if (source === "observation_events") return KIND_LABELS_RU.observation_events;
-  return KIND_LABELS_RU[kind] ?? (source ? SOURCE_KIND_LABELS_RU[source] : undefined) ?? "Прочее";
+  return KIND_LABELS_RU[kind] ?? (source ? SOURCE_KIND_LABELS_RU[source] : undefined) ?? (labelLang() === "en" ? "Other" : "Прочее");
 }
 
-const SOURCE_KIND_LABELS_RU: Record<string, string> = {
+const SOURCE_KIND_LABELS_RU_BASE: Record<string, string> = {
   node_runs: "Запуск ноды",
   observation_incidents: "Инцидент",
   observation_degradations: "Пробел журнала",
@@ -94,8 +147,25 @@ const SOURCE_KIND_LABELS_RU: Record<string, string> = {
   notification_log: "Уведомление",
 };
 
+const SOURCE_KIND_LABELS_EN: Record<string, string> = {
+  node_runs: "Node run",
+  observation_incidents: "Incident",
+  observation_degradations: "Log gap",
+  observation_commit_uncertainty: "Log gap",
+  decision_records: "Decision",
+  action_v1_records: "System action",
+  action_layer_history: "System action",
+  spend_ledger: "Spend",
+  provider_task_ledger: "Provider task",
+  operator_audit: "Operator action",
+  publications: "Publication",
+  notification_log: "Notification",
+};
+
+const SOURCE_KIND_LABELS_RU = pickMap(SOURCE_KIND_LABELS_RU_BASE, SOURCE_KIND_LABELS_EN);
+
 export function severityLabel(s: string): string {
-  return SEVERITY_LABELS_RU[s as JournalSeverity] ?? "Обычное";
+  return SEVERITY_LABELS_RU[s as JournalSeverity] ?? (labelLang() === "en" ? "Normal" : "Обычное");
 }
 
 export function severityClass(s: string): { dot: string; text: string; row: string } {
@@ -156,7 +226,9 @@ export function buildExportUrl(
 
 export function exportFileName(projectId: number, format: "csv" | "json", now: Date = new Date()): string {
   const d = now.toISOString().slice(0, 19).replace(/[:T]/g, "-");
-  return `zhurnal-proekt-${projectId}-${d}.${format}`;
+  return labelLang() === "en"
+    ? `project-log-${projectId}-${d}.${format}`
+    : `zhurnal-proekt-${projectId}-${d}.${format}`;
 }
 
 export function mergeItems(old: JournalItem[], incoming: JournalItem[]): JournalItem[] {
@@ -246,18 +318,28 @@ export function countText(c: CountCell): string {
 }
 
 export function spendVsCap(spent: number | null, cap: number | null | undefined): string {
-  if (spent === null) return "нет данных";
-  return cap && cap > 0 ? `${formatUsd(spent)} из ${formatUsd(cap)}` : formatUsd(spent);
+  const en = labelLang() === "en";
+  if (spent === null) return en ? "no data" : "нет данных";
+  return cap && cap > 0 ? `${formatUsd(spent)} ${en ? "of" : "из"} ${formatUsd(cap)}` : formatUsd(spent);
 }
 
-export const DISK_LEVEL_RU: Record<string, string> = {
+const DISK_LEVEL_RU_BASE: Record<string, string> = {
   ok: "достаточно", low: "мало", critical: "критично мало", unknown: "не удалось измерить",
 };
 
+const DISK_LEVEL_EN: Record<string, string> = {
+  ok: "sufficient", low: "low", critical: "critically low", unknown: "could not be measured",
+};
+
+export const DISK_LEVEL_RU: Record<string, string> = pickMap(DISK_LEVEL_RU_BASE, DISK_LEVEL_EN);
+
 export function diskText(d: ServerTotals["disk"]): string {
-  const lvl = DISK_LEVEL_RU[d.level] ?? "не удалось измерить";
-  if (d.free_gb === null) return `место на диске: ${lvl}`;
-  return `свободно ${d.free_gb.toFixed(1).replace(".", ",")} ГБ (${lvl})`;
+  const en = labelLang() === "en";
+  const lvl = DISK_LEVEL_RU[d.level] ?? (en ? "could not be measured" : "не удалось измерить");
+  if (d.free_gb === null) return en ? `disk space: ${lvl}` : `место на диске: ${lvl}`;
+  return en
+    ? `free ${d.free_gb.toFixed(1)} GB (${lvl})`
+    : `свободно ${d.free_gb.toFixed(1).replace(".", ",")} ГБ (${lvl})`;
 }
 
 export function formatUsd(v: number | null | undefined): string {
@@ -273,7 +355,7 @@ export function formatTs(ts: string): string {
   return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`;
 }
 
-const SOURCE_LABELS_RU: Record<string, string> = {
+const SOURCE_LABELS_RU_BASE: Record<string, string> = {
   node_runs: "запуски нод",
   observation_events: "события наблюдения",
   observation_incidents: "инциденты",
@@ -289,14 +371,34 @@ const SOURCE_LABELS_RU: Record<string, string> = {
   notification_log: "уведомления",
 };
 
+const SOURCE_LABELS_EN: Record<string, string> = {
+  node_runs: "node runs",
+  observation_events: "observation events",
+  observation_incidents: "incidents",
+  observation_degradations: "observation log gaps",
+  observation_commit_uncertainty: "data write uncertainty",
+  decision_records: "decisions",
+  action_v1_records: "system actions",
+  action_layer_history: "action layer history",
+  spend_ledger: "spend ledger",
+  provider_task_ledger: "provider tasks",
+  operator_audit: "operator log",
+  publications: "publications",
+  notification_log: "notifications",
+};
+
+const SOURCE_LABELS_RU = pickMap(SOURCE_LABELS_RU_BASE, SOURCE_LABELS_EN);
+
 export function sourceLabel(source: string): string {
-  return SOURCE_LABELS_RU[source] ?? "другой источник";
+  return SOURCE_LABELS_RU[source] ?? (labelLang() === "en" ? "another source" : "другой источник");
 }
 
 export function missingSourcesText(missing: string[]): string {
   if (!missing.length) return "";
   const names = missing.map(sourceLabel);
-  return `В этой базе нет источников: ${names.join(", ")}. Их записей в ленте нет.`;
+  return labelLang() === "en"
+    ? `This database is missing sources: ${names.join(", ")}. Their entries are not in the feed.`
+    : `В этой базе нет источников: ${names.join(", ")}. Их записей в ленте нет.`;
 }
 
 export function normalizePage(raw: unknown): JournalPage {
@@ -323,9 +425,16 @@ export function normalizePage(raw: unknown): JournalPage {
 }
 
 export function journalErrorText(status: number | null): string {
-  if (status === 404) return "Проект или журнал не найден. Обновите страницу.";
-  if (status === 422) return "Сервер не принял фильтры. Сбросьте фильтры и повторите.";
-  if (status === 0) return "Сервер не ответил. Проверьте, что бэкенд запущен.";
-  if (status !== null && status >= 500) return "Сервер не смог собрать журнал. Повторите чуть позже.";
-  return "Не удалось загрузить журнал.";
+  const en = labelLang() === "en";
+  if (status === 404) return en ? "Project or log not found. Refresh the page." : "Проект или журнал не найден. Обновите страницу.";
+  if (status === 422) return en
+    ? "The server did not accept the filters. Reset the filters and try again."
+    : "Сервер не принял фильтры. Сбросьте фильтры и повторите.";
+  if (status === 0) return en
+    ? "The server did not respond. Check that the backend is running."
+    : "Сервер не ответил. Проверьте, что бэкенд запущен.";
+  if (status !== null && status >= 500) return en
+    ? "The server could not build the log. Try again a bit later."
+    : "Сервер не смог собрать журнал. Повторите чуть позже.";
+  return en ? "Failed to load the log." : "Не удалось загрузить журнал.";
 }

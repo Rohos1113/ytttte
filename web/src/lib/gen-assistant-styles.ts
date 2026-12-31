@@ -4,6 +4,16 @@
  * Используется панелью gen-assistant-panel в окне «Генерация».
  */
 
+import { readUserPrefs } from "./user-prefs.ts";
+
+function labelLang(): "ru" | "en" {
+  try {
+    return readUserPrefs().lang === "en" ? "en" : "ru";
+  } catch {
+    return "ru";
+  }
+}
+
 export type GenStyleArt =
   | "polka"
   | "pixel"
@@ -46,7 +56,7 @@ export type GenCategoryDef = {
   styles: GenStyleDef[];
 };
 
-export const GEN_ASSISTANT_CATEGORIES: GenCategoryDef[] = [
+const GEN_ASSISTANT_CATEGORIES_RU: GenCategoryDef[] = [
   {
     id: "cartoon",
     art: "polka",
@@ -468,8 +478,217 @@ export const GEN_ASSISTANT_CATEGORIES: GenCategoryDef[] = [
   },
 ];
 
+/** EN-подписи категорий и стилей; ядра промптов и file не переводятся (это данные/промты). */
+type GenStyleI18n = { name: string; desc: string; tags: string[] };
+
+const GEN_CATEGORY_EN: Record<string, string> = {
+  cartoon: "Cartoon / Anime",
+  infographic: "Infographics",
+  photo: "Photo / Cinema",
+  retro: "Retro / Archive",
+  art_concept: "Concept art / 3D",
+};
+
+const GEN_STYLE_EN: Record<string, GenStyleI18n> = {
+  trash_polka_noir_short: {
+    name: "Trash Polka Noir",
+    desc: "Grunge poster, ink splash, blood-red accents, distressed paper",
+    tags: ["true-crime", "drama", "history", "poster", "adults"],
+  },
+  micro_pixelart: {
+    name: "Micro pixel art",
+    desc: "16-bit pixel art, crisp pixels, retro game aesthetic",
+    tags: ["games", "technology", "cats", "night", "cyber"],
+  },
+  anime_cyber_tokyo: {
+    name: "Cyberpunk anime",
+    desc: "Neon Tokyo, detailed anime backgrounds, wet asphalt, signs",
+    tags: ["anime", "cyberpunk", "neon", "city", "night"],
+  },
+  animation_pixar_3d: {
+    name: "3D cartoon",
+    desc: "Expressive characters, soft studio light, volumetric render",
+    tags: ["3D", "characters", "fairy tale", "kids", "humor"],
+  },
+  comic_watercolor_ink: {
+    name: "Watercolor comic",
+    desc: "Franco-Belgian BD style, light ink, watercolor gradients",
+    tags: ["comic", "watercolor", "illustration", "literature", "history"],
+  },
+  noir_true_crime_poster: {
+    name: "True-crime noir",
+    desc: "Graphic novel, halftone grain, heavy black shadows",
+    tags: ["true-crime", "detective", "night", "city", "documentary"],
+  },
+  clay_plasticine_2d: {
+    name: "Claymation",
+    desc: "Claymation miniature, fingerprints, matte texture",
+    tags: ["kids", "fairy tale", "cozy", "food", "education"],
+  },
+  textile_cut_paper_knitted: {
+    name: "Knitted / felt",
+    desc: "Textile, cut-paper, warm autumn palette, embroidery",
+    tags: ["kids", "fairy tale", "winter", "cozy", "animals"],
+  },
+  gritty_doc_noir_historical: {
+    name: "Doc-noir historical",
+    desc: "Watercolor and ink, aged paper, cold moon",
+    tags: ["history", "mystery", "documentary", "war", "secrets"],
+  },
+  infographic_tutor: {
+    name: "Tutor",
+    desc: "Lesson cover: large headline, 3D tutor at the board, cream palette",
+    tags: ["education", "cover", "3D tutor", "headline", "lesson"],
+  },
+  infographic_isometric_cutaway: {
+    name: "3D isometric cutaway",
+    desc: "Architectural or technical isometric cutaway, detailed levels",
+    tags: ["3D", "isometry", "diagram", "architecture", "technology"],
+  },
+  infographic_modern_dashboard: {
+    name: "UI dashboard / Glass",
+    desc: "Premium interface, frosted glass, charts and data cards",
+    tags: ["UI", "business", "technology", "web", "data"],
+  },
+  infographic_flat_vector: {
+    name: "Flat vector",
+    desc: "Flat shapes, icons, arrows, 2–4 accent colors",
+    tags: ["business", "education", "technology", "finance", "steps"],
+  },
+  infographic_isometric_data: {
+    name: "Isometric data",
+    desc: "Isometric charts, floating data blocks, grid",
+    tags: ["data", "technology", "finance", "statistics", "startups"],
+  },
+  infographic_chalkboard_sketch: {
+    name: "Chalkboard",
+    desc: "Hand-drawn marker diagrams, arrows, stick figures",
+    tags: ["education", "life hacks", "plan", "ideas", "science"],
+  },
+  infographic_blueprint: {
+    name: "Blueprint",
+    desc: "White lines on blue paper, dimension lines, cross-sections",
+    tags: ["engineering", "machinery", "architecture", "science", "inventions"],
+  },
+  photo_cinematic_film_still: {
+    name: "Film still",
+    desc: "Anamorphic, shallow depth of field, cinematic grading",
+    tags: ["drama", "cinema", "history", "portrait", "night"],
+  },
+  photo_editorial_portrait: {
+    name: "Fashion portrait",
+    desc: "Studio magazine portrait, controlled light, skin texture",
+    tags: ["portrait", "fashion", "people", "glossy", "studio"],
+  },
+  photo_wildlife_natgeo: {
+    name: "Wildlife / NatGeo",
+    desc: "Close-up animals in their habitat, telephoto lens, soft golden light",
+    tags: ["nature", "animals", "natgeo", "landscape", "golden hour"],
+  },
+  photo_documentary: {
+    name: "Documentary",
+    desc: "Reportage, natural light, 35mm grain",
+    tags: ["reality", "people", "city", "reportage", "social issues"],
+  },
+  photo_macro_product: {
+    name: "Macro product",
+    desc: "Product close-up, studio light, premium gloss",
+    tags: ["objects", "food", "engineering", "details", "advertising"],
+  },
+  photo_night_street: {
+    name: "Night street",
+    desc: "High-ISO grain, neon, wet asphalt, motion blur",
+    tags: ["city", "night", "neon", "youth", "music"],
+  },
+  retro_synthwave_80s: {
+    name: "80s synthwave",
+    desc: "Neon grid, chrome, purple-turquoise sunset, VHS",
+    tags: ["80s", "synthwave", "neon", "cyber", "music"],
+  },
+  retro_propaganda_poster: {
+    name: "Retro poster / Pin-up",
+    desc: "Mid-century graphics, screen printing, kraft texture",
+    tags: ["vintage", "poster", "mid-century", "art", "history"],
+  },
+  retro_archive_8mm: {
+    name: "8mm archive",
+    desc: "Grain, scratches, faded colors, frame flicker",
+    tags: ["history", "chronicle", "war", "family", "20th century"],
+  },
+  retro_polaroid: {
+    name: "Polaroid",
+    desc: "Direct flash, washed-out colors, 80s–90s snapshot",
+    tags: ["90s", "family", "nostalgia", "party", "personal"],
+  },
+  retro_newspaper_print: {
+    name: "Newspaper print",
+    desc: "Halftone, yellowed paper, old ink",
+    tags: ["history", "scandal", "press", "20th century", "crime"],
+  },
+  retro_investigation_board: {
+    name: "Investigation board",
+    desc: "Cork board, photos, red strings, notes",
+    tags: ["true-crime", "detective", "secrets", "investigation", "evidence"],
+  },
+  concept_dark_fantasy: {
+    name: "Dark fantasy",
+    desc: "Epic scale, grim gothic, fog, Elden Ring aesthetic",
+    tags: ["fantasy", "gothic", "mystery", "games", "landscape"],
+  },
+  concept_isometric_diorama: {
+    name: "Miniature 3D diorama",
+    desc: "Isometric mini-world, tilt-shift effect, tangible toy materials",
+    tags: ["3D", "isometry", "diorama", "toys", "cozy"],
+  },
+  concept_prismatic_glass: {
+    name: "Prismatic glass",
+    desc: "Translucent glass shapes, light dispersion, rainbow highlights",
+    tags: ["abstraction", "glass", "premium", "3D", "design"],
+  },
+  concept_whimsical_watercolor: {
+    name: "Watercolor fairy tale",
+    desc: "Soft watercolor, pencil outlines, children's book illustration atmosphere",
+    tags: ["fairy tale", "watercolor", "cozy", "kids", "nature"],
+  },
+};
+
+/** Стиль-прокси: name/desc/tags читаются динамически, поэтому переключение языка мгновенное. */
+function localizeStyle(style: GenStyleDef, tr?: GenStyleI18n): GenStyleDef {
+  if (!tr) return style;
+  return new Proxy(style, {
+    get(target, prop, receiver) {
+      if (labelLang() === "en") {
+        if (prop === "name") return tr.name;
+        if (prop === "desc") return tr.desc;
+        if (prop === "tags") return tr.tags;
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+}
+
+function localizeCategory(category: GenCategoryDef, enName: string, styles: GenStyleDef[]): GenCategoryDef {
+  const target: GenCategoryDef = { ...category, styles };
+  return new Proxy(target, {
+    get(t, prop, receiver) {
+      if (labelLang() === "en" && prop === "name") return enName;
+      return Reflect.get(t, prop, receiver);
+    },
+  });
+}
+
+const GEN_ASSISTANT_CATEGORIES_I18N: GenCategoryDef[] = GEN_ASSISTANT_CATEGORIES_RU.map((category) =>
+  localizeCategory(
+    category,
+    GEN_CATEGORY_EN[category.id] ?? category.name,
+    category.styles.map((style) => localizeStyle(style, GEN_STYLE_EN[style.id])),
+  ),
+);
+
+export const GEN_ASSISTANT_CATEGORIES: GenCategoryDef[] = GEN_ASSISTANT_CATEGORIES_I18N;
+
 export const GEN_ASSISTANT_ALL_STYLES: GenStyleDef[] =
-  GEN_ASSISTANT_CATEGORIES.flatMap((c) => c.styles);
+  GEN_ASSISTANT_CATEGORIES_I18N.flatMap((c) => c.styles);
 
 /** Цвета плиток в палитре окна генерации (dark + cyan accent). */
 export const GEN_STYLE_COLORS: Record<GenStyleDef["color"], string> = {

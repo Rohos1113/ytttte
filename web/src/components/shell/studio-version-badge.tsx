@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { CLIENT_STUDIO_VERSION } from "@/lib/studio-version";
+import { useT } from "@/i18n/provider";
 import { cn } from "@/lib/utils";
 
 type ServerVersion = {
@@ -27,6 +28,7 @@ type ServerVersion = {
 };
 
 export function StudioVersionBadge() {
+  const t = useT("shell");
   const [server, setServer] = useState<ServerVersion | null>(null);
 
   useEffect(() => {
@@ -112,11 +114,11 @@ export function StudioVersionBadge() {
         )}
         title={
           clientStale
-            ? `Вкладка держит старый UI (${CLIENT_STUDIO_VERSION}), на сервере v${server?.build}. Нажми, чтобы обновить.`
+            ? t("Вкладка держит старый UI ({client}), на сервере v{build}. Нажми, чтобы обновить.", { client: CLIENT_STUDIO_VERSION, build: server?.build ?? "?" })
             : uiStale
-              ? `Старый UI в кэше (${CLIENT_STUDIO_VERSION}). Сервер: ${server?.label}. Ctrl+F5 или FIX-VERSION.cmd`
+              ? t("Старый UI в кэше ({client}). Сервер: {label}. Ctrl+F5 или FIX-VERSION.cmd", { client: CLIENT_STUDIO_VERSION, label: server?.label ?? "?" })
               : server && server.pipeline_ok === false
-                ? `Python устарел: attach=${server.backend_attach}`
+                ? t("Python устарел: attach={attach}", { attach: server.backend_attach ?? "?" })
                 : `backend git=${backendGit || "?"} · UI ${server?.label ?? CLIENT_STUDIO_VERSION}`
         }
       >
@@ -128,15 +130,15 @@ export function StudioVersionBadge() {
           type="button"
           onClick={reload}
           className="fixed bottom-4 right-4 z-[400] inline-flex items-center gap-2 rounded-lg border border-amber-500/60 bg-amber-500/15 px-3 py-2 text-[12px] font-medium text-amber-200 shadow-lg backdrop-blur hover:bg-amber-500/25"
-          title={`В этой вкладке загружен UI ${CLIENT_STUDIO_VERSION}, сервер отдаёт v${server?.build}`}
+          title={t("В этой вкладке загружен UI {client}, сервер отдаёт v{build}", { client: CLIENT_STUDIO_VERSION, build: server?.build ?? "?" })}
         >
-          Доступна новая версия UI — обновить
+          {t("Доступна новая версия UI — обновить")}
         </button>
       ) : null}
       {server?.vps_relay ? (
         <span
           className="inline-flex items-center rounded border border-blue-500/50 bg-blue-500/10 px-1.5 py-px font-mono text-[10px] leading-none text-blue-300"
-          title={`GPT трафик проксируется через VPS-relay: ${server.vps_relay_base_url}`}
+          title={t("GPT трафик проксируется через VPS-relay: {url}", { url: server.vps_relay_base_url ?? "" })}
         >
           🔒 relay
         </span>

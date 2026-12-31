@@ -33,14 +33,15 @@ from sqlalchemy import select
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.db import session_scope
-from app.models import Artifact, Entity, Project
+from app.models import Artifact, ArtifactKind, Entity, Project
 
 PROMPTS_ROOT = Path(__file__).resolve().parent.parent.parent / "prompts" / "check_sheets"
 #: Ноды, для которых есть правила агента и сбор данных.
-SCOPES = ("locations", "heroes", "backgrounds", "frames")
+SCOPES = ("locations", "heroes", "items", "backgrounds", "frames")
 SCOPE_TITLES = {
     "locations": "Локации",
     "heroes": "Персонажи",
+    "items": "Предметы",
     "backgrounds": "Фоны",
     "frames": "Картинки",
 }
@@ -56,6 +57,9 @@ MECHANIC_GROUPS: dict[str, list[dict[str, str]]] = {
     "heroes": [
         {"id": "check", "title": "ПРОВЕРЬ", "preamble": ""},
         {"id": "views", "title": "СВЕРКА РАКУРСОВ МЕЖДУ СОБОЙ (avatar vs фронт/3/4/профиль/спина)", "preamble": "Сравнивай виды листа друг с другом, а не только с описанием."},
+    ],
+    "items": [
+        {"id": "check", "title": "ПРОВЕРЬ", "preamble": "Проверяй композицию по исходному промту: одиночный предмет не обязан иметь turnaround персонажа."},
     ],
     "backgrounds": [
         {"id": "check", "title": "ПРОВЕРЬ", "preamble": ""},
@@ -96,6 +100,12 @@ MECHANICS: dict[str, list[dict[str, str]]] = {
         {"id": "views_4", "group": "views", "title": "Один и тот же человек и одежда", "rule": "Один и тот же человек и одежда: лицо, возраст, рост, причёска, цвета и материалы совпадают между бюстом, фигурами и лицами. Лицо «плывёт» между ракурсами — fail."},
         {"id": "views_5", "group": "views", "title": "Анатомия в каждом ракурсе", "rule": "Анатомия в каждом ракурсе: стопы, кисти, колени и локти не перевёрнуты; в профиле правильная сторона лица."},
         {"id": "views_6", "group": "views", "title": "Масштаб и стойка", "rule": "Масштаб и стойка: рост одинаков, телосложение не меняется от вида к виду."},
+    ],
+    "items": [
+        {"id": "check_1", "group": "check", "title": "Соответствие предмету", "rule": "Соответствие предмету: форма, цвет, материал, размеры, состояние и отличительные детали совпадают с описанием и промтом. Другой предмет — fail."},
+        {"id": "check_2", "group": "check", "title": "Геометрия и материалы", "rule": "Геометрия и материалы: предмет цельный, детали соединены правдоподобно, нет лишних частей, сломанной перспективы, мыла и пластиковых текстур."},
+        {"id": "check_3", "group": "check", "title": "Композиция по промту", "rule": "Композиция по промту: нужные ракурсы и количество предметов, предмет целиком виден, важные детали не обрезаны. Не требуй дополнительных видов, если их нет в промте."},
+        {"id": "check_4", "group": "check", "title": "Артефакты и мусор", "rule": "Артефакты и мусор: нет посторонних людей, рук, лишних объектов, UI, водяных знаков и подписей, если они не предусмотрены промтом."},
     ],
     "backgrounds": [
         {"id": "check_1", "group": "check", "title": "Соответствие ракурса своим условиям", "rule": "Соответствие ракурса своим условиям: каждая панель показывает то, что описано в её виде — с той точки, с той высоты, в ту сторону и с той крупностью. Не тот ракурс в панели — fail с указанием панели и вида."},
@@ -144,6 +154,8 @@ SETTINGS_DEFAULTS: dict[str, Any] = {
     "mechanics": {},
     #: id механики → реакция на ошибку: critical | attention | ignore.
     "severity": {},
+    "thresholds": {},
+    "best_variant_mode": "confirm",
     #: id механики → отредактированный владельцем текст правила.
     "rule_texts": {},
     #: Свои правила, добавленные владельцем: [{id,title,rule,severity}].
@@ -191,7 +203,11 @@ def normalize_settings(raw: Any = None, *, base: dict[str, Any] | None = None) -
     merged = dict(SETTINGS_DEFAULTS)
     if isinstance(base, dict):
         merged.update(base)
-    merged.update(_as_dict(raw) if raw is not None else {})
+    patch = _as_dict(raw) if raw is not None else {}
+    for key in ("mechanics", "severity", "thresholds", "rule_texts"):
+        if isinstance(patch.get(key), dict):
+            patch = {**patch, key: {**_as_dict(merged.get(key)), **patch[key]}}
+    merged.update(patch)
 
     mode = str(merged.get("mode") or "").strip().lower()
     if mode not in MODES:
@@ -216,9 +232,19 @@ def normalize_settings(raw: Any = None, *, base: dict[str, Any] | None = None) -
         "agent": agent,
         "mechanics": _clean_mechanics(raw=merged.get("mechanics")),
         "severity": _clean_severity(raw=merged.get("severity")),
+        "thresholds": _clean_thresholds(merged.get("thresholds")),
+        "best_variant_mode": merged.get("best_variant_mode") if merged.get("best_variant_mode") in {"auto", "confirm"} else "confirm",
         "rule_texts": _clean_rule_texts(raw=merged.get("rule_texts")),
         "custom_mechanics": _clean_custom_mechanics(raw=merged.get("custom_mechanics")),
     }
+
+
+def _clean_thresholds(raw: Any) -> dict[str, float]:
+    import math
+
+    return {str(key): float(value) for key, value in (raw.items() if isinstance(raw, dict) else [])
+            if isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and 0 <= value <= 100}
 
 
 def _clean_severity(raw: Any) -> dict[str, str]:
@@ -271,7 +297,8 @@ def _clean_custom_mechanics(raw: Any) -> list[dict[str, str]]:
         if severity not in SEVERITIES:
             severity = "critical"
         used.add(mech_id)
-        out.append({"id": mech_id, "title": title, "rule": rule, "severity": severity})
+        out.append({"id": mech_id, "title": title, "rule": rule, "severity": severity,
+                    "threshold": _clean_thresholds({"value": item.get("threshold", 80)}).get("value", 80)})
         if len(out) >= MAX_CUSTOM_MECHANICS:
             break
     return out
@@ -307,6 +334,7 @@ def mechanics_for(scope: str, settings: dict[str, Any] | None = None) -> list[di
     settings = settings or {}
     off_map = _clean_mechanics(settings.get("mechanics"))
     severity_map = _clean_severity(settings.get("severity"))
+    thresholds = _clean_thresholds(settings.get("thresholds"))
     rule_map = _rules_by_id(scope, settings)
     custom = _clean_custom_mechanics(settings.get("custom_mechanics"))
     group_titles = {g["id"]: g["title"] for g in MECHANIC_GROUPS.get(scope, [])}
@@ -321,6 +349,7 @@ def mechanics_for(scope: str, settings: dict[str, Any] | None = None) -> list[di
                 "group_title": group_titles.get(item["group"], ""),
                 "title": item["title"],
                 "rule": rule_map.get(item["id"], item["rule"]),
+                "threshold": thresholds.get(item["id"], item.get("threshold", 80)),
                 "severity": severity,
                 "severity_title": SEVERITY_TITLES[severity],
                 "enabled": off_map.get(item["id"], True) and severity != "ignore",
@@ -337,6 +366,7 @@ def mechanics_for(scope: str, settings: dict[str, Any] | None = None) -> list[di
                 "group_title": "Свои правила",
                 "title": item["title"],
                 "rule": rule_map.get(item["id"], item["rule"]),
+                "threshold": thresholds.get(item["id"], item.get("threshold", 80)),
                 "severity": severity,
                 "severity_title": SEVERITY_TITLES[severity],
                 "enabled": off_map.get(item["id"], True) and severity != "ignore",
@@ -369,7 +399,7 @@ def mechanics_block(scope: str, settings: dict[str, Any] | None = None) -> str:
             mark = "внимание: " if item["severity"] == "attention" else ""
             rule = item["rule"]
             lead = "" if rule.lower().startswith(item["title"].lower()) else f"{item['title']}. "
-            lines.append(f"{number}. {mark}{lead}{rule}")
+            lines.append(f"{number}. [{item['id']}; threshold={item['threshold']}] {mark}{lead}{rule}")
 
     custom = [item for item in items if item["group"] == "custom"]
     if custom:
@@ -380,12 +410,14 @@ def mechanics_block(scope: str, settings: dict[str, Any] | None = None) -> str:
             mark = "внимание: " if item["severity"] == "attention" else ""
             rule = item["rule"]
             lead = "" if rule.lower().startswith(item["title"].lower()) else f"{item['title']}. "
-            lines.append(f"{number}. {mark}{lead}{rule}")
+            lines.append(f"{number}. [{item['id']}; threshold={item['threshold']}] {mark}{lead}{rule}")
 
     lines.append("")
-    lines.append("Критические пункты: нарушение → verdict=fail и короткая фраза в problems.")
+    lines.append("ОЦЕНКИ: верни mechanic_scores для КАЖДОГО включённого id: {id, score: число 0..100, reason: строка}. "
+                 "100 = полностью соответствует. verdict=fail если хоть одна score < threshold; иначе pass. "
+                 "score_percent = среднее mechanic_scores, score = score_percent / 100. Оценка обязательна даже при отсутствии дефектов.")
     if attention:
-        lines.append("Пункты с пометкой «внимание»: фраза в problems, но verdict на fail из-за них не меняй.")
+        lines.append("Для пунктов с прежней пометкой «внимание» также действуют числовые thresholds.")
     return "\n".join(lines)
 
 
@@ -416,6 +448,7 @@ def write_settings(project: Project, scope: str, patch: dict[str, Any]) -> dict[
     if known:
         clean["mechanics"] = {k: v for k, v in clean.get("mechanics", {}).items() if k in known}
         clean["severity"] = {k: v for k, v in clean.get("severity", {}).items() if k in known}
+        clean["thresholds"] = {k: v for k, v in clean.get("thresholds", {}).items() if k in known}
         clean["rule_texts"] = {k: v for k, v in clean.get("rule_texts", {}).items() if k in known}
     meta = dict(project.meta or {})
     checks = dict(meta.get(META_KEY) or {})
@@ -487,7 +520,7 @@ def _resolve_path(project: Project, raw: Any) -> Path | None:
     candidates: list[Path] = [path]
     if not path.is_absolute():
         base = Path(project.data_dir)
-        candidates = [base / text, base / "backgrounds" / text, base / "characters" / text,
+        candidates = [base / text, base / "backgrounds" / text, base / "characters" / text, base / "items" / text,
                       base / "backgrounds" / "topdown" / text, path]
     for candidate in candidates:
         try:
@@ -567,20 +600,49 @@ async def collect_locations(session, project: Project) -> list[Unit]:
     )
     overrides = ((project.meta or {}).get("location_card_overrides") or {}) if isinstance(project.meta, dict) else {}
     units: list[Unit] = []
+    # The location node also supports cards created locally in the UI. They do
+    # not have an Entity row, but they are real generated images and must enter
+    # the same vision-check pipeline as passport-backed locations.
+    local_cards = ((project.meta or {}).get("location_local_cards") or {}) if isinstance(project.meta, dict) else {}
+    local_codes = {str(code).strip() for code in local_cards if str(code).strip()}
+    cards: list[tuple[str, dict[str, Any], Entity | None]] = []
     for entity in entities:
         attrs = _attrs(entity)
-        if not _is_live(attrs):
+        if _is_live(attrs):
+            cards.append((str(entity.code), attrs, entity))
+    for code, raw in (local_cards.items() if isinstance(local_cards, dict) else ()):
+        if code not in local_codes or not isinstance(raw, dict):
             continue
-        art = by_code.get(entity.code)
+        cards.append((code, {
+            "место": raw.get("name") or code,
+            "описание": raw.get("description") or "",
+            "промт": raw.get("prompt") or "",
+        }, None))
+
+    # The local Locations renderer also reads spatial passports before any
+    # background Entity exists. Use its registry so every gallery card is checked.
+    from app.services.plan_cinema.locations_render import load_locations
+
+    known_codes = {code for code, _attrs_value, _entity in cards}
+    for code, attrs in (await load_locations(session, project)).items():
+        if code not in known_codes and _is_live(attrs):
+            cards.append((code, attrs, None))
+
+    seen: set[str] = set()
+    for code, attrs, entity in sorted(cards, key=lambda item: item[0]):
+        if code in seen:
+            continue
+        seen.add(code)
+        art = by_code.get(code)
         image = _resolve_path(project, art.path) if art is not None else None
         meta = _artifact_meta(art) if art is not None else {}
-        override = overrides.get(entity.code) if isinstance(overrides, dict) else None
-        prompt = ""
+        override = overrides.get(code) if isinstance(overrides, dict) else None
         if isinstance(override, dict) and str(override.get("prompt") or "").strip():
             prompt = f"[ручной оверрайд] {override['prompt']}"
         else:
             prompt = str(meta.get("prompt") or attrs.get("промт") or "")
-        card_parts = [f"МЕСТО: {attrs.get('место') or entity.name or entity.code}"]
+        name = attrs.get("место") or (entity.name if entity is not None else None) or code
+        card_parts = [f"МЕСТО: {name}"]
         if attrs.get("описание"):
             card_parts.append(f"ПАСПОРТ (что и где должно находиться): {_clip(attrs['описание'], 3200)}")
         views = _views_text(attrs)
@@ -588,8 +650,8 @@ async def collect_locations(session, project: Project) -> list[Unit]:
             card_parts.append(f"УСЛОВИЯ ВИДОВ:\n{_clip(views, 1800)}")
         units.append(
             Unit(
-                key=f"loc:{entity.code}",
-                title=f"{entity.code} — {attrs.get('место') or entity.name or ''}".strip(" —"),
+                key=f"loc:{code}",
+                title=f"{code} — {name}".strip(" —"),
                 prompt=_clip(prompt, 1200),
                 card="\n".join(card_parts),
                 images=[image] if image else [],
@@ -636,6 +698,65 @@ async def collect_heroes(session, project: Project) -> list[Unit]:
                 missing=image is None,
             )
         )
+    return units
+
+
+def item_artifact_code(art: Artifact) -> str:
+    """Идентификатор generate_items: item_index, item_id или predmetN_<uuid>."""
+    meta = _artifact_meta(art)
+    index = meta.get("item_index")
+    if isinstance(index, int) and not isinstance(index, bool) and index > 0:
+        return f"predmet{index}"
+    raw = str(meta.get("item_id") or Path(str(art.path or "")).stem)
+    match = re.fullmatch(r"predmet([1-9]\d*)(?:_[a-zA-Z0-9-]+)?", raw)
+    return f"predmet{int(match[1])}" if match else ""
+
+
+async def collect_items(session, project: Project) -> list[Unit]:
+    """Предметы по индексам генерации; GET не извлекает новые предметы через LLM."""
+    rows = await session.execute(
+        select(Entity).where(Entity.project_id == project.id, Entity.type.in_(["prop", "item"]))
+        .order_by(Entity.sort_key, Entity.id)
+    )
+    entities = list(rows.scalars().all())
+    descriptions = [d.strip() for d in (project.item_descriptions or []) if isinstance(d, str) and d.strip()]
+    entity_texts: dict[str, Entity] = {}
+    fallback: list[str] = []
+    for entity in entities:
+        attrs = _attrs(entity)
+        description = str(attrs.get("description") or attrs.get("описание") or "").strip()
+        name = (entity.name or "").strip()
+        text = f"{name}: {description}" if name and description else description or name
+        if text:
+            entity_texts[text] = entity
+            entity_texts[f"{name} — {description}" if description else name] = entity
+            if text not in fallback:
+                fallback.append(text)
+    if not descriptions:
+        descriptions = fallback
+    by_code = _latest_by(
+        [a for a in await _artifacts(session, project, ArtifactKind.item_reference)
+         if not _artifact_meta(a).get("archived")], item_artifact_code,
+    )
+    codes = {f"predmet{i}" for i in range(1, len(descriptions) + 1)} | set(by_code)
+    units: list[Unit] = []
+    for code in sorted(codes, key=lambda c: int(c[7:])):
+        index = int(code[7:])
+        art = by_code.get(code)
+        meta = _artifact_meta(art) if art is not None else {}
+        description = descriptions[index - 1] if index <= len(descriptions) else str(meta.get("description") or "")
+        entity = entity_texts.get(description)
+        if entity is not None and not _is_live(_attrs(entity)):
+            continue
+        image = _resolve_path(project, art.path) if art is not None else None
+        card = f"ПРЕДМЕТ: {code}\nОПИСАНИЕ: {description}"
+        if entity is not None:
+            card += f"\nКАРТОЧКА: {entity.code} — {entity.name or ''}\n{json.dumps(_attrs(entity), ensure_ascii=False)}"
+        units.append(Unit(
+            key=f"item:{code}", title=f"{code} — {entity.name if entity is not None else description}".strip(" —"),
+            prompt=_clip(meta.get("prompt"), 5000), card=_clip(card, 3200),
+            images=[image] if image else [], image_roles=["референс предмета"], missing=image is None,
+        ))
     return units
 
 
@@ -730,8 +851,14 @@ async def collect_frames(session, project: Project) -> list[Unit]:
     )
     units: list[Unit] = []
     for frame in frames:
-        frame_arts = sorted(by_frame.get(int(frame.id), []), key=lambda a: a.id)
-        for idx, art in enumerate(frame_arts):
+        frame_arts = sorted([art for art in arts if art.frame_id == frame.id or (
+            not art.frame_id and str(_artifact_meta(art).get("frame_number")) == str(frame.number))], key=lambda a: a.id)
+        stable_arts: dict[str, Artifact] = {}
+        for art in frame_arts:
+            info = _artifact_meta(art)
+            raw = info.get("shot_id") or info.get("shot")
+            stable_arts[str(raw or "scene")] = art
+        for idx, art in enumerate(stable_arts.values()):
             meta = _artifact_meta(art)
             raw_shot = meta.get("shot_id") or meta.get("shot")
             shot = ""
@@ -761,7 +888,7 @@ async def collect_frames(session, project: Project) -> list[Unit]:
                         continue
                     shot_prompt = str(raw_card.get("промт_картинки") or "").strip()
                     if not shot_prompt:
-                        start = (raw_card.get("image_prompt_v2") or {}).get("start") or {}
+                        start = (raw_card.get("image_prompt") or {}).get("start") or {}
                         shot_prompt = str(start.get("prompt") or "").strip()
                     break
             # Фон шота — из привязки сцены: в карточке шота ``фон_код`` может
@@ -806,6 +933,7 @@ async def collect_frames(session, project: Project) -> list[Unit]:
 COLLECTORS = {
     "locations": collect_locations,
     "heroes": collect_heroes,
+    "items": collect_items,
     "backgrounds": collect_backgrounds,
     "frames": collect_frames,
 }
@@ -815,7 +943,7 @@ async def list_units(session, project: Project, scope: str, unit_keys: list[str]
     collector = COLLECTORS.get(scope)
     if collector is None:
         raise ValueError(f"неизвестная нода проверки: {scope}")
-    units = await collector(session, project)
+    units = list({unit.key: unit for unit in await collector(session, project)}.values())
     if unit_keys:
         wanted = {str(k) for k in unit_keys}
         units = [u for u in units if u.key in wanted]
@@ -981,83 +1109,43 @@ def _prepare_images(files: list[Path], cache_dir: Path) -> list[Path]:
     return out
 
 
-#: Если выбранная модель проверки только что не ответила, какое-то время не
-#: тратим на неё 120 секунд в каждом запросе: сразу общий маршрут.
-_preferred_down_until: float = 0.0
-PREFERRED_COOLDOWN_S = 600.0
-
-
 async def _ask(project_id: int, prompt: str, files: list[Path]) -> tuple[Any, str]:
-    """Один vision-вызов по набору картинок + repair на контракт + запасной маршрут.
+    """Vision выбранной моделью проверки; один repair контракта тем же маршрутом.
 
-    Сначала идём выбранной моделью проверки (``IMAGE_CHECK_MODEL``, обычно дешёвый
-    qwen). Если релей отвечает 502/524/timeout — не роняем проверку, а повторяем
-    тот же запрос общим текстовым маршрутом: вердикт важнее выбранной модели.
+    Ошибка провайдера или его настройки завершает проверку видимой ошибкой.
+    Общий текстовый маршрут для проверки картинок не используется.
     """
     from app.contracts.errors import LlmContractError
     from app.contracts.node_sheet_check import NODE_SHEET_CHECK
     from app.services.gpt_client import get_gpt_client
-    from app.services.montage_check_images import check_llm_override
+    from app.services.montage_check_images import check_llm_override, check_model_spec
 
+    if check_model_spec() is None:
+        raise RuntimeError("модель проверки картинок не настроена или отсутствует ключ провайдера")
     client = get_gpt_client()
     schema = NODE_SHEET_CHECK.response_schema()
 
-    async def call(text: str, *, preferred: bool) -> Any:
-        if preferred:
-            with check_llm_override():
-                reply = await client.ask_with_files(
-                    text,
-                    files,
-                    project_id=project_id,
-                    timeout=PREFERRED_TIMEOUT_S,
-                    max_retries=1,
-                    response_schema=schema,
-                )
-        else:
+    async def call(text: str) -> Any:
+        with check_llm_override():
             reply = await client.ask_with_files(
                 text,
                 files,
                 project_id=project_id,
-                timeout=VISION_TIMEOUT_S,
+                timeout=PREFERRED_TIMEOUT_S,
                 max_retries=1,
                 response_schema=schema,
             )
         return NODE_SHEET_CHECK.parse(reply or "").payload
 
-    preferred_label = _model_label()
-    global _preferred_down_until
-    import time as _time
-
-    async def attempt(*, preferred: bool) -> tuple[Any, str]:
-        return await call(prompt, preferred=preferred), (
-            preferred_label if preferred else f"{preferred_label} → общий маршрут"
-        )
-
     try:
-        if _time.monotonic() >= _preferred_down_until:
-            try:
-                return await attempt(preferred=True)
-            except LlmContractError:
-                raise
-            except Exception as exc:  # noqa: BLE001 — релей 5xx/timeout: общий маршрут
-                _preferred_down_until = _time.monotonic() + PREFERRED_COOLDOWN_S
-                logger.warning(
-                    "node check #{}: модель проверки не ответила ({}: {}) — 10 минут иду общим маршрутом",
-                    project_id,
-                    type(exc).__name__,
-                    exc,
-                )
-        return await attempt(preferred=False)
+        return await call(prompt), _model_label()
     except LlmContractError as exc:
         logger.warning("node check #{}: ответ не прошёл контракт ({}), repair", project_id, exc)
         repair = (
             f"{prompt}\n\n# ПОВТОР\nПредыдущий ответ не прошёл схему ответа:\n{exc}\n"
             "Верни строго JSON-объект по описанной схеме, без markdown и текста вокруг."
         )
-        preferred = _time.monotonic() >= _preferred_down_until
-        return await call(repair, preferred=preferred), (
-            preferred_label if preferred else f"{preferred_label} → общий маршрут"
-        )
+        return await call(repair), _model_label()
 
 
 # ------------------------------------------------------------- хранилище
@@ -1118,7 +1206,7 @@ def _model_label() -> str:
 # ------------------------------------------------------- вердикты и история
 
 
-def _verdict_from_cell(cell: Any, *, cycle: int, now: str) -> dict[str, Any]:
+def _verdict_from_cell(cell: Any, *, cycle: int, now: str, mechanics: list[dict] | None = None) -> dict[str, Any]:
     """Клетка ответа агента → вердикт единицы (плюс номер цикла)."""
     problems = [str(p).strip() for p in (getattr(cell, "problems", None) or []) if str(p).strip()]
     prompt_match = bool(getattr(cell, "prompt_match", True))
@@ -1129,11 +1217,28 @@ def _verdict_from_cell(cell: Any, *, cycle: int, now: str) -> dict[str, Any]:
         verdict = "fail"
         if not any("промт" in p.lower() for p in problems):
             problems.append("картинка не соответствует промту")
+    scores = [item.model_dump() if hasattr(item, "model_dump") else dict(item)
+              for item in getattr(cell, "mechanic_scores", []) or []]
+    enabled = [item for item in mechanics or [] if item["enabled"]]
+    by_id = {item["id"]: item for item in scores}
+    missing = [item["id"] for item in enabled if item["id"] not in by_id]
+    duplicate = len(by_id) != len(scores)
+    if missing or duplicate:
+        raise RuntimeError("ошибка анализа: нет оценки включённых механик " + ", ".join(missing)
+                           if missing else "ошибка анализа: повторяющиеся оценки механик")
+    if mechanics is not None:
+        verdict = "fail" if any(by_id[item["id"]]["score"] < item["threshold"] for item in enabled) else "pass"
+        scores = [by_id[item["id"]] for item in enabled]
+    percent = sum(item["score"] for item in scores) / len(scores) if scores else getattr(cell, "score_percent", None)
+    if percent is None and getattr(cell, "score", None) is not None:
+        percent = cell.score * 100
     regen = (getattr(cell, "regen_prompt", None) or "").strip()
     return {
         "cycle": cycle,
         "verdict": verdict,
-        "score": getattr(cell, "score", None),
+        "score": percent / 100 if percent is not None else None,
+        "score_percent": percent,
+        "mechanic_scores": scores,
         "prompt_match": prompt_match,
         "problems": problems[:12],
         "regen_prompt": regen if verdict == "fail" else None,
@@ -1162,16 +1267,9 @@ def _apply_verdict(prev: dict[str, Any] | None, entry: dict[str, Any]) -> dict[s
     """
     state = dict(prev or {})
     history = [h for h in (state.get("history") or []) if isinstance(h, dict)]
-    history.append(
-        {
-            "cycle": entry.get("cycle"),
-            "verdict": entry.get("verdict"),
-            "score": entry.get("score"),
-            "problems": list(entry.get("problems") or []),
-            "regen_prompt": entry.get("regen_prompt"),
-            "checked_at": entry.get("checked_at"),
-        }
-    )
+    import copy
+
+    history.append(copy.deepcopy(entry))
     state.update(dict(entry))
     state["history"] = history[-HISTORY_LIMIT:]
     return state
@@ -1293,7 +1391,7 @@ def notify_new_image(project_id: int, scope: str, unit_key: str | None = None) -
     """Хук генерации: после появления нового файла ноды поставить автопроверку.
 
     Вызывать из мест, где картинка ноды уже лежит на диске (регенерация карточки,
-    рендер листа). Ничего не делает, если автопроверка выключена или прогон идёт:
+    рендер листа). Во время прогона уведомления накапливаются в очереди:
     вся логика в :func:enqueue_auto_check, здесь только фоновая задача, чтобы
     HTTP-запрос не ждал vision.
 
@@ -1319,16 +1417,24 @@ async def _auto_check_when_ready(
     база ещё не видит строку, и первый заход отвечает «новых картинок нет».
     Поэтому повторяем короткими шагами, пока картинка не станет видимой.
     """
+    return await _auto_check_keys_when_ready(
+        project_id, scope, [unit_key] if unit_key else None, attempts
+    )
+
+
+async def _auto_check_keys_when_ready(
+    project_id: int, scope: str, unit_keys: list[str] | None, attempts: int = 5
+) -> dict[str, Any]:
     result: dict[str, Any] = {"started": False, "reason": "не запускалось"}
     for attempt in range(attempts):
         if attempt:
             await asyncio.sleep(1.5)
         result = await enqueue_auto_check(
-            project_id, scope, unit_keys=[unit_key] if unit_key else None
+            project_id, scope, unit_keys=unit_keys
         )
-        if result.get("started"):
+        if result.get("started") or result.get("queued"):
             return result
-        if result.get("reason") not in {"новых картинок нет", "проверка уже идёт"}:
+        if result.get("reason") != "новых картинок нет":
             return result
     return result
 
@@ -1354,15 +1460,24 @@ async def enqueue_auto_check(
         if not config["auto_check"]:
             return {"started": False, "reason": "автопроверка выключена", "settings": config}
         if is_running(project_id, name):
-            return {"started": False, "reason": "проверка уже идёт", "settings": config}
+            _queue_auto_check(project_id, name, unit_keys)
+            return {"started": False, "queued": True, "reason": "проверка уже идёт", "settings": config}
         state = read_scope_state(project, name)
         units = await list_units(session, project, name)
     verdicts = state["units"]
     wanted = {key for key in (unit_keys or []) if key}
     pool = [unit for unit in units if not wanted or unit.key in wanted]
-    new_keys = [unit.key for unit in pool if _is_new_unit(unit, verdicts.get(unit.key) or {})]
+    new_keys = [
+        unit.key for unit in pool
+        if not unit.missing and unit.images and unit.images[0].is_file()
+        and _is_new_unit(unit, verdicts.get(unit.key) or {})
+    ]
     if not new_keys:
         return {"started": False, "reason": "новых картинок нет", "settings": config}
+    # list_units awaits the DB: another notification may have started a check.
+    if is_running(project_id, name):
+        _queue_auto_check(project_id, name, unit_keys)
+        return {"started": False, "queued": True, "reason": "проверка уже идёт", "settings": config}
     spawn_check(project_id, name, new_keys, config["agent"])
     return {"started": True, "unit_keys": new_keys, "settings": config}
 
@@ -1370,6 +1485,41 @@ async def enqueue_auto_check(
 # ------------------------------------------------------------------- прогон
 
 _tasks: dict[tuple[int, str], asyncio.Task[None]] = {}
+# None means a scope-wide notification; otherwise keys are coalesced.
+_pending_auto: dict[tuple[int, str], set[str] | None] = {}
+
+
+def _queue_auto_check(project_id: int, scope: str, unit_keys: list[str] | None) -> None:
+    key = (project_id, scope)
+    wanted = {item for item in (unit_keys or []) if item}
+    if key not in _pending_auto:
+        _pending_auto[key] = wanted or None
+    elif not wanted:
+        _pending_auto[key] = None
+    elif _pending_auto[key] is not None:
+        _pending_auto[key].update(wanted)
+
+
+async def _run_and_drain(
+    project_id: int, scope: str, unit_keys: list[str] | None, agent: str
+) -> None:
+    key = (project_id, scope)
+    owner = asyncio.current_task()
+    try:
+        await _run(project_id, scope, unit_keys, agent)
+    except asyncio.CancelledError:
+        _pending_auto.pop(key, None)
+        raise
+    finally:
+        # Never remove a newer task registered under the same scope.
+        if _tasks.get(key) is owner:
+            _tasks.pop(key, None)
+    # Consume only actual notifications; provider errors never schedule themselves.
+    if key in _pending_auto:
+        pending = _pending_auto.pop(key)
+        await _auto_check_keys_when_ready(
+            project_id, scope, sorted(pending) if pending is not None else None
+        )
 
 
 def is_running(project_id: int, scope: str) -> bool:
@@ -1382,12 +1532,13 @@ def spawn_check(project_id: int, scope: str, unit_keys: list[str] | None = None,
     prev = _tasks.get(key)
     if prev is not None and not prev.done():
         return prev
-    task = asyncio.create_task(_run(project_id, scope, unit_keys, agent), name=f"node-check-{scope}-{project_id}")
+    task = asyncio.create_task(_run_and_drain(project_id, scope, unit_keys, agent), name=f"node-check-{scope}-{project_id}")
     _tasks[key] = task
     return task
 
 
 async def cancel_check(project_id: int, scope: str) -> bool:
+    _pending_auto.pop((project_id, scope), None)
     task = _tasks.get((project_id, scope))
     cancelled = False
     if task is not None and not task.done():
@@ -1435,6 +1586,10 @@ async def _set_job(project_id: int, scope: str, patch: dict[str, Any], *, retrie
         raise last
 
 
+def _scope_from_key(key: str) -> str:
+    return {"loc": "locations", "hero": "heroes", "item": "items", "bg": "backgrounds", "frame": "frames"}[key.split(":", 1)[0]]
+
+
 async def _check_group(
     project_id: int,
     agent_prompt: str,
@@ -1443,13 +1598,19 @@ async def _check_group(
     cache_dir: Path,
     *,
     cycle: int = 1,
+    mechanics: list[dict] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], int, str, str]:
     """Один vision-запрос по группе единиц.
 
     Возвращает вердикты по ключам, следующий номер вложения, summary и метку
     маршрута модели. Картинок нет вовсе — вердикты не выдумываем: fail с причиной.
     """
-    prompt, files = build_request(agent_prompt, group, start_no)
+    from app.services.node_check_variants import snapshot
+
+    snapshots = {u.key: snapshot(u.images[0], unit_key=u.key, cycle=cycle)
+                 for u in group if not u.missing and u.images and u.images[0].is_file()}
+    frozen_group = [_recheck_unit(u, snapshots[u.key]["path"]) if u.key in snapshots else u for u in group]
+    prompt, files = build_request(agent_prompt, frozen_group, start_no)
     files = _prepare_images(files, cache_dir)
     now = _utc_now()
     if not files:
@@ -1467,9 +1628,19 @@ async def _check_group(
     for unit in group:
         cell = by_unit.get(unit.key)
         if cell is None:
-            out[unit.key] = _missing_verdict("агент не вернул вердикт по единице", cycle=cycle, now=now)
-        else:
-            out[unit.key] = _verdict_from_cell(cell, cycle=cycle, now=now)
+            raise RuntimeError(f"ошибка анализа: агент не вернул оценки единицы {unit.key}")
+        out[unit.key] = _verdict_from_cell(cell, cycle=cycle, now=now, mechanics=mechanics)
+        if unit.key in snapshots:
+            image = snapshots[unit.key]
+            out[unit.key].update(variant_id=image["id"], image_path=image["path"],
+                                 image_sha256=image["image_sha256"], original_path=image["original_path"])
+            async with session_scope() as session:
+                project = await session.get(Project, project_id)
+                if project is not None:
+                    from app.services.node_check_variants import capture_context
+
+                    await capture_context(session, project, _scope_from_key(unit.key), unit.key, image)
+                    out[unit.key].update({key: image[key] for key in ("artifact_meta", "artifact_id", "publication") if key in image})
     return out, start_no + len(files), str(getattr(report, "summary", "") or "").strip(), route_label
 
 
@@ -1503,6 +1674,7 @@ async def _run(project_id: int, scope: str, unit_keys: list[str] | None, agent: 
             units = await list_units(session, project, scope, unit_keys)
             agent_prompt = apply_mechanics(read_agent_prompt(scope, agent), scope, check_settings)
             project_dir = str(project.data_dir)
+            previous_results = read_scope_state(project, scope)["units"]
 
         mode = str(check_settings["mode"])
         # Цикл 1 — первичная проверка. Дальше на каждый цикл: регенерация карточки
@@ -1525,6 +1697,9 @@ async def _run(project_id: int, scope: str, unit_keys: list[str] | None, agent: 
             },
         )
         results: dict[str, dict[str, Any]] = {}
+        active_mechanics = mechanics_for(scope, check_settings)
+        thresholds = {m["id"]: m["threshold"] for m in active_mechanics if m["enabled"]}
+        from app.services.node_check_variants import add_evaluation, activate
         summaries: list[str] = []
         model_label = ""
         start_no = 1
@@ -1532,7 +1707,7 @@ async def _run(project_id: int, scope: str, unit_keys: list[str] | None, agent: 
         degraded = False
         for index, group in enumerate(groups, start=1):
             entries, start_no, summary, route_label = await _check_group(
-                project_id, agent_prompt, group, start_no, cache_dir, cycle=1
+                project_id, agent_prompt, group, start_no, cache_dir, cycle=1, mechanics=active_mechanics
             )
             if route_label:
                 model_label = route_label
@@ -1542,7 +1717,7 @@ async def _run(project_id: int, scope: str, unit_keys: list[str] | None, agent: 
                 entry = entries.get(unit.key) or _missing_verdict(
                     "агент не вернул вердикт по единице", cycle=1, now=_utc_now()
                 )
-                results[unit.key] = _apply_verdict(results.get(unit.key), entry)
+                results[unit.key] = add_evaluation(_apply_verdict(previous_results.get(unit.key), entry), entry, thresholds)
             done_units += len(group)
             await _store_units(project_id, scope, {unit.key: results[unit.key] for unit in group})
             await _set_job(
@@ -1608,14 +1783,14 @@ async def _run(project_id: int, scope: str, unit_keys: list[str] | None, agent: 
                     fresh = await _reload_unit(project_id, scope, unit.key) or unit
                     recheck = _recheck_unit(fresh, new_path)
                     entries, _next_no, _summary, route_label = await _check_group(
-                        project_id, agent_prompt, [recheck], 1, cache_dir, cycle=cycle
+                        project_id, agent_prompt, [recheck], 1, cache_dir, cycle=cycle, mechanics=active_mechanics
                     )
                     if route_label:
                         model_label = route_label
                     entry = entries.get(unit.key) or _missing_verdict(
                         "агент не вернул вердикт по единице", cycle=cycle, now=_utc_now()
                     )
-                    updated = _apply_verdict(state, entry)
+                    updated = add_evaluation(_apply_verdict(state, entry), entry, thresholds)
                     updated["regen_round"] = cycle - 1
                     updated["regen_prompt_used"] = regen_prompt
                     results[unit.key] = updated
@@ -1637,6 +1812,15 @@ async def _run(project_id: int, scope: str, unit_keys: list[str] | None, agent: 
             project = await session.get(Project, project_id)
             if project is None:
                 return
+            for key, result in results.items():
+                variants = result.get("variants") or []
+                best = next((v for v in variants if v["id"] == result.get("best_variant_id")), None)
+                if mode == "auto" and best:
+                    if check_settings["best_variant_mode"] == "auto":
+                        await activate(session, project, scope, key, result, best)
+                    else:
+                        result["needs_variant_approval"] = True
+                        result["recommended_variant_id"] = best["id"]
             _write_scope(
                 project,
                 scope,
@@ -1677,8 +1861,6 @@ async def _run(project_id: int, scope: str, unit_keys: list[str] | None, agent: 
             msg = "база занята — повтори через пару секунд"
         with contextlib.suppress(Exception):
             await _set_job(project_id, scope, {"status": "error", "error": msg, "finished_at": _utc_now()})
-    finally:
-        _tasks.pop((project_id, scope), None)
 
 
 # ------------------------------------------------------------------ чтение
@@ -1696,6 +1878,8 @@ def _file_url(path: Path | None) -> str | None:
 
 async def get_payload(session, project: Project, scope: str) -> dict[str, Any]:
     """Что отдать UI: единицы (с картинками) + последние вердикты + статус прогона."""
+    from app.services.node_check_variants import payload as variant_payload
+
     state = read_scope_state(project, scope)
     units = await list_units(session, project, scope)
     results = state["units"]
@@ -1717,6 +1901,9 @@ async def get_payload(session, project: Project, scope: str) -> dict[str, Any]:
                 "missing": unit.missing,
                 "verdict": verdict.get("verdict"),
                 "score": verdict.get("score"),
+                "score_percent": verdict.get("score_percent"),
+                "mechanic_scores": verdict.get("mechanic_scores") or [],
+                **variant_payload(verdict),
                 "prompt_match": verdict.get("prompt_match"),
                 "problems": list(verdict.get("problems") or []),
                 "regen_prompt": verdict.get("regen_prompt"),

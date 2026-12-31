@@ -165,7 +165,7 @@ def _can_join(left: dict[str, Any], right: dict[str, Any]) -> bool:
             return False
     if _place_key(left) is None or _place_key(left) != _place_key(right):
         return False
-    combined = {"номер", "id_плана", "место", "персонажи", "предметы", "сцена", "событие", "примечание", "кадров_макс"}
+    combined = {"номер", "id_плана", "место", "персонажи", "предметы", "сцена", "событие", "примечание"}
     # Unknown metadata must not be overwritten during coalescing.
     return all(left.get(k) == right.get(k) for k in left.keys() | right.keys() if k not in combined)
 
@@ -177,10 +177,6 @@ def _join_scene(left: dict[str, Any], right: dict[str, Any]) -> None:
     for key in ("сцена", "событие", "примечание"):
         if key in left or key in right:
             left[key] = "\n".join(str(s[key]) for s in (left, right) if s.get(key))
-    if "кадров_макс" in left or "кадров_макс" in right:
-        # The merged scene is a new aggregate, not either local shot budget.
-        # The following shots node determines its budget from the full action.
-        left["кадров_макс"] = 0
 
 
 def merge_chunk_replies(

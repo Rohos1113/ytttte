@@ -56,6 +56,7 @@ async def _sync_persons_column(
         ROW_LOOK,
         ROW_NAME,
         ROW_RULES,
+        ROW_SIZE,
     )
 
     code = _cell_str(ws, ROW_ID, col)
@@ -66,11 +67,14 @@ async def _sync_persons_column(
     clothes = _cell_str(ws, ROW_CLOTHES, col)
     char = _cell_str(ws, ROW_CHAR, col)
     rules = _cell_str(ws, ROW_RULES, col)
+    size = _cell_str(ws, ROW_SIZE, col)
     attrs = {
         "look": look,
         "clothes": clothes,
         "char": char,
         "rules": rules,
+        "size": size,
+        "размер": size,
         "внешность": look,
         "одежда": clothes,
         "характер": char,
@@ -106,6 +110,12 @@ async def _sync_persons_column(
             )
         )
     else:
+        if not size:
+            old_attrs = existing.attrs if isinstance(existing.attrs, dict) else {}
+            old_size = old_attrs.get("size") or old_attrs.get("размер")
+            if old_size:
+                attrs["size"] = old_size
+                attrs["размер"] = old_size
         existing.name = name or None
         existing.attrs = attrs
         flag_modified(existing, "attrs")

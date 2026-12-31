@@ -22,6 +22,24 @@ import type {
   OrchReportsRow,
   OrchReportVersionsRow,
 } from "./orchestratorTypes";
+import { readUserPrefs } from "./user-prefs.ts";
+
+function labelLang(): "ru" | "en" {
+  try {
+    return readUserPrefs().lang === "en" ? "en" : "ru";
+  } catch {
+    return "ru";
+  }
+}
+
+function pickMap<T extends Record<string, unknown>>(ru: T, en: T): T {
+  return new Proxy(ru, {
+    get(target, prop, receiver) {
+      if (labelLang() === "en" && typeof prop === "string" && Object.prototype.hasOwnProperty.call(en, prop)) return en[prop];
+      return Reflect.get(target, prop, receiver);
+    },
+  }) as T;
+}
 
 export const ORCH_TOKEN_STORAGE_KEY = "vp-orch-api-token";
 
@@ -233,7 +251,12 @@ export function bearerTargetAllowed(apiBase: string, pageOrigin = ""): boolean {
 function assertBearerTarget(apiBase: string): void {
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   if (!bearerTargetAllowed(apiBase, origin)) {
-    throw new OrchApiError(0, "отказ: токен не уходит на чужой origin");
+    throw new OrchApiError(
+      0,
+      labelLang() === "en"
+        ? "refused: token is not sent to a foreign origin"
+        : "отказ: токен не уходит на чужой origin",
+    );
   }
 }
 
@@ -280,9 +303,14 @@ async function readError(res: Response): Promise<string> {
       const d = json.detail as { detail?: unknown; code?: unknown; current_version?: unknown };
       if (typeof d.detail === "string") return d.detail;
       if (d.code === "version_conflict") {
+        const en = labelLang() === "en";
         return typeof d.current_version === "number"
-          ? `конфликт версий: актуальная v${d.current_version}`
-          : "конфликт версий отчёта";
+          ? en
+            ? `version conflict: current is v${d.current_version}`
+            : `конфликт версий: актуальная v${d.current_version}`
+          : en
+            ? "report version conflict"
+            : "конфликт версий отчёта";
       }
       if (typeof d.code === "string") return d.code;
     }
@@ -304,7 +332,7 @@ async function postOrch(cfg: OrchClientConfig, path: string, body: unknown, sign
     signal,
   });
   if (res.status === 401) {
-    throw new OrchApiError(401, "401 — токен не принят");
+    throw new OrchApiError(401, labelLang() === "en" ? "401 — token not accepted" : "401 — токен не принят");
   }
   if (!res.ok) {
     throw new OrchApiError(res.status, await readError(res));
@@ -399,16 +427,28 @@ export function postOrchChatApprove(
   return postOrchDecision(cfg, { change_id: body.change_id, decision: body.decision }, signal);
 }
 
-const APPROVE_NOT_JSON = "ответ approve — не JSON 200";
+function approveNotJson(): string {
+  return labelLang() === "en" ? "approve response is not JSON 200" : "ответ approve — не JSON 200";
+}
 
-const APPROVE_REFUSAL: Record<number, string> = {
-  401: "401 — нет токена или токен неверный",
-  400: "400 — плохой session_id",
-  422: "422 — тело не по схеме",
-  404: "404 — нет сессии, change_id из чужой сессии или неизвестный change_id",
-  409: "409 — решение уже принято, change_id не текущий или переход недопустим",
-  403: "403 — not_in_whitelist",
-};
+const APPROVE_REFUSAL: Record<number, string> = pickMap(
+  {
+    401: "401 — нет токена или токен неверный",
+    400: "400 — плохой session_id",
+    422: "422 — тело не по схеме",
+    404: "404 — нет сессии, change_id из чужой сессии или неизвестный change_id",
+    409: "409 — решение уже принято, change_id не текущий или переход недопустим",
+    403: "403 — not_in_whitelist",
+  },
+  {
+    401: "401 — no token or token is wrong",
+    400: "400 — bad session_id",
+    422: "422 — body does not match the schema",
+    404: "404 — no session, change_id from another session, or unknown change_id",
+    409: "409 — decision already made, change_id is not current, or transition is not allowed",
+    403: "403 — not_in_whitelist",
+  },
+);
 
 /** Все решения: `POST /api/orchestrator/chat/{session}/approve`. 204 — отказ. */
 export async function postOrchDecision(
@@ -430,18 +470,18 @@ export async function postOrchDecision(
     body: JSON.stringify(payload),
     signal,
   });
-  if (res.status === 204) throw new OrchApiError(204, APPROVE_NOT_JSON);
+  if (res.status === 204) throw new OrchApiError(204, approveNotJson());
   const refusal = APPROVE_REFUSAL[res.status];
   if (refusal) throw new OrchApiError(res.status, refusal);
   if (!res.ok) throw new OrchApiError(res.status, await readError(res));
-  if (res.status !== 200) throw new OrchApiError(res.status, APPROVE_NOT_JSON);
+  if (res.status !== 200) throw new OrchApiError(res.status, approveNotJson());
   let json: unknown;
   try {
     json = await res.json();
   } catch {
-    throw new OrchApiError(res.status, APPROVE_NOT_JSON);
+    throw new OrchApiError(res.status, approveNotJson());
   }
-  if (!json || typeof json !== "object") throw new OrchApiError(200, APPROVE_NOT_JSON);
+  if (!json || typeof json !== "object") throw new OrchApiError(200, approveNotJson());
   return json as OrchApproveResult;
 }
 
@@ -521,7 +561,7 @@ export async function postOrchResume(cfg: OrchClientConfig, signal?: AbortSignal
     apiUrl(cfg.apiBase, `/api/orchestrator/chat/${encodeURIComponent(cfg.session)}/resume`),
     { method: "POST", headers: orchAuthHeaders(cfg), signal },
   );
-  if (res.status === 401) throw new OrchApiError(401, "401 — токен не принят");
+  if (res.status === 401) throw new OrchApiError(401, labelLang() === "en" ? "401 — token not accepted" : "401 — токен не принят");
   if (!res.ok) throw new OrchApiError(res.status, await readError(res));
   return (await res.json()) as OrchResumeResult;
 }
@@ -537,7 +577,7 @@ export async function probeOrchAuth(cfg: OrchClientConfig): Promise<void> {
   });
   const status = res.status;
   let message = "";
-  if (status === 401) message = "401 — токен не принят";
+  if (status === 401) message = labelLang() === "en" ? "401 — token not accepted" : "401 — токен не принят";
   else if (!res.ok) message = await readError(res);
   ac.abort();
   void res.body?.cancel().catch(() => undefined);
@@ -581,7 +621,7 @@ async function getJson<T>(cfg: OrchClientConfig, path: string, signal?: AbortSig
     headers: orchAuthHeaders(cfg, { Accept: "application/json" }),
     signal,
   });
-  if (res.status === 401) throw new OrchApiError(401, "401 — токен не принят");
+  if (res.status === 401) throw new OrchApiError(401, labelLang() === "en" ? "401 — token not accepted" : "401 — токен не принят");
   if (!res.ok) throw new OrchApiError(res.status, await readError(res));
   return (await res.json()) as T;
 }
@@ -699,13 +739,13 @@ export async function consumeOrchStream(cfg: OrchClientConfig, handlers: StreamH
     { method: "GET", headers, signal: handlers.signal },
   );
   if (res.status === 401) {
-    throw new OrchApiError(401, "401 — токен не принят");
+    throw new OrchApiError(401, labelLang() === "en" ? "401 — token not accepted" : "401 — токен не принят");
   }
   if (!res.ok) {
     throw new OrchApiError(res.status, await readError(res));
   }
   if (!res.body) {
-    throw new OrchApiError(res.status, "пустой поток SSE");
+    throw new OrchApiError(res.status, labelLang() === "en" ? "empty SSE stream" : "пустой поток SSE");
   }
   handlers.onOpen?.();
   const reader = res.body.getReader();

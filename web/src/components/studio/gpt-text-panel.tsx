@@ -9,6 +9,7 @@ import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import { useT } from "@/i18n/provider";
 
 export function GptTextPanel({
   projectId,
@@ -17,6 +18,7 @@ export function GptTextPanel({
   projectId: number;
   stepCode: string;
 }) {
+  const t = useT("studio");
   const qc = useQueryClient();
   const [draft, setDraft] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -44,7 +46,7 @@ export function GptTextPanel({
       setDraft(r.text);
       setDirty(false);
       qc.setQueryData(["gpt-text", projectId, stepCode], r);
-      toast.success("Текст для GPT сохранён");
+      toast.success(t("Текст для GPT сохранён"));
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
   });
@@ -52,14 +54,14 @@ export function GptTextPanel({
   const saveTemplate = useMutation({
     mutationFn: () => {
       const name = templateName.trim();
-      if (!name) return Promise.reject(new Error("Введите имя шаблона"));
+      if (!name) return Promise.reject(new Error(t("Введите имя шаблона")));
       return api.saveGptTextAsTemplate(projectId, stepCode, {
         name,
         text: draft,
       });
     },
     onSuccess: (r) => {
-      toast.success(`Шаблон сохранён: ${r.filename}`);
+      toast.success(t("Шаблон сохранён: {file}", { file: r.filename }));
       setTemplateName("");
       qc.invalidateQueries({ queryKey: ["prompt-files", stepCode] });
     },
@@ -72,7 +74,7 @@ export function GptTextPanel({
       setDraft(r.text);
       setDirty(false);
       qc.setQueryData(["gpt-text", projectId, stepCode], r);
-      toast.success("Сброшено к автоматическому тексту");
+      toast.success(t("Сброшено к автоматическому тексту"));
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
   });
@@ -88,8 +90,7 @@ export function GptTextPanel({
   if (data.data && !data.data.supported) {
     return (
       <p className="text-sm text-muted-foreground">
-        Для этого шага нет редактируемого сопроводительного текста — он формируется автоматически
-        или шаг не использует ChatGPT.
+        {t("Для этого шага нет редактируемого сопроводительного текста — он формируется автоматически или шаг не использует ChatGPT.")}
       </p>
     );
   }
@@ -98,41 +99,37 @@ export function GptTextPanel({
     <section className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-          Текстовый вариант для ChatGPT
+          {t("Текстовый вариант для ChatGPT")}
         </h3>
         {data.data?.is_override ? (
           <Badge variant="muted" className="text-[9px]">
-            изменён вручную
+            {t("изменён вручную")}
           </Badge>
         ) : (
           <Badge variant="muted" className="text-[9px]">
-            автоматический
+            {t("автоматический")}
           </Badge>
         )}
       </div>
       <p className="text-xs text-muted-foreground">
         {stepCode === "anim_pr" ? (
           <>
-            Сопроводительное сообщение в ChatGPT (мастер-промт уходит отдельным файлом, как на
-            шаге «Промты картинок»). В тексте — закадровка по кадрам; дальше воркер шлёт
-            картинки пачками по 5.
+            {t("Сопроводительное сообщение в ChatGPT (мастер-промт уходит отдельным файлом, как на шаге «Промты картинок»). В тексте — закадровка по кадрам; дальше воркер шлёт картинки пачками по 5.")}
           </>
         ) : stepCode === "hero" ? (
           <>
-            Полный текст сообщения в ChatGPT. Плейсхолдеры{" "}
-            <code className="text-[10px]">{"{{BRIEF}}"}</code>,{" "}
-            <code className="text-[10px]">{"{{HERO_STYLE}}"}</code> подставляются при запуске.
+            {t("Полный текст сообщения в ChatGPT. Плейсхолдеры")}{" "}
+            <code className="text-[10px]">{"{{BRIEF}}"}</code>{", "}
+            <code className="text-[10px]">{"{{HERO_STYLE}}"}</code>{" "}
+            {t("подставляются при запуске.")}
           </>
         ) : stepCode === "plan" || stepCode === "script" || stepCode === "split" ? (
           <>
-            Короткое сопроводительное сообщение в ChatGPT. Параметры из вкладки «Настройки» ноды
-            (длина, символы, размеры ячеек) автоматически добавляются в конец при отправке.
-            Мастер-промт и таблица сценария — отдельными файлами.
+            {t("Короткое сопроводительное сообщение в ChatGPT. Параметры из вкладки «Настройки» ноды (длина, символы, размеры ячеек) автоматически добавляются в конец при отправке. Мастер-промт и таблица сценария — отдельными файлами.")}
           </>
         ) : (
           <>
-            Короткое сопроводительное сообщение в ChatGPT (не мастер-промт). Мастер-промт и сценарий
-            уходят отдельными вложениями — их редактирование доступно через настройки ноды.
+            {t("Короткое сопроводительное сообщение в ChatGPT (не мастер-промт). Мастер-промт и сценарий уходят отдельными вложениями — их редактирование доступно через настройки ноды.")}
           </>
         )}
       </p>
@@ -144,18 +141,18 @@ export function GptTextPanel({
         }}
         rows={22}
         className="font-mono text-[11px] leading-relaxed"
-        placeholder="Текст сопроводительного сообщения для GPT…"
+        placeholder={t("Текст сопроводительного сообщения для GPT…")}
       />
       <div className="flex flex-col gap-2 rounded-lg border border-white/10 bg-white/[0.03] p-2.5">
         <label className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-          Сохранить как шаблон для новых проектов
+          {t("Сохранить как шаблон для новых проектов")}
         </label>
         <div className="flex flex-wrap gap-2">
           <input
             type="text"
             value={templateName}
             onChange={(e) => setTemplateName(e.target.value)}
-            placeholder="имя_шаблона"
+            placeholder={t("имя_шаблона")}
             className="h-8 min-w-[140px] flex-1 rounded-md border border-white/10 bg-background px-2 text-xs"
           />
           <Button
@@ -169,17 +166,17 @@ export function GptTextPanel({
             ) : (
               <BookmarkPlus className="h-3.5 w-3.5" />
             )}
-            Сохранить как шаблон
+            {t("Сохранить как шаблон")}
           </Button>
         </div>
         <p className="text-[10px] text-muted-foreground">
-          Файл попадёт в prompts/{stepCode}/ и будет доступен при создании следующих проектов.
+          {t("Файл попадёт в prompts/{step}/ и будет доступен при создании следующих проектов.", { step: stepCode })}
         </p>
       </div>
       <div className="flex flex-wrap gap-2">
         <Button size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
           {save.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-          Сохранить текст
+          {t("Сохранить текст")}
         </Button>
         <Button
           size="sm"
@@ -192,7 +189,7 @@ export function GptTextPanel({
           ) : (
             <RotateCcw className="h-3.5 w-3.5" />
           )}
-          Сбросить
+          {t("Сбросить")}
         </Button>
       </div>
     </section>

@@ -35,6 +35,46 @@ from app.services.excel_gpt_node import sd_agent_marker
 _STEP_X = 380.0  # просторный шаг (без наложения нод)
 _FAN_DY = 160.0
 SCRIPT_FRAMES_QC_GROUP_ID = "script_frames_qc"
+
+#: Механики проекта, для которых годится группа. «both» — не привязана к v1/v2
+#: (нет доказательств обратного), поэтому доступна в обоих режимах.
+PIPELINE_MODES = ("v1", "v2", "both")
+#: Значение по умолчанию: старые группы без поля остаются доступны везде.
+DEFAULT_GROUP_PIPELINE_MODE = "both"
+
+
+class GroupPipelineModeError(Exception):
+    """Группа несовместима с механикой проекта (API отдаёт 409)."""
+
+    def __init__(self, group: NodeGroupDef, project_mode: str) -> None:
+        self.group_id = group.group_id
+        self.group_mode = group.pipeline_mode
+        self.project_mode = project_mode
+        where = f"только для {group.pipeline_mode}" if group.pipeline_mode != "both" else "для всех режимов"
+        super().__init__(
+            f"группа «{group.title}» ({group.group_id}) {where}, "
+            f"а проект работает в {project_mode}; выберите группу для {project_mode} или «без группы»"
+        )
+
+
+def normalize_pipeline_mode(value: Any, *, default: str = DEFAULT_GROUP_PIPELINE_MODE) -> str:
+    """Привести режим группы к v1/v2/both; неизвестное значение — ошибка."""
+    mode = str(value or default).strip().lower()
+    if mode not in PIPELINE_MODES:
+        raise ValueError(f"pipeline_mode {value!r} не из {PIPELINE_MODES}")
+    return mode
+
+
+def project_pipeline_mode(project: Any) -> str:
+    """Механика проекта для проверок совместимости групп."""
+    mode = str(getattr(project, "pipeline_mode", None) or "v1").strip().lower()
+    return mode if mode in ("v1", "v2") else "v1"
+
+
+def group_matches_pipeline_mode(group_mode: str, project_mode: str) -> bool:
+    """Группа подходит проекту: точное совпадение или «both»."""
+    return group_mode == "both" or group_mode == project_mode
+
 _SCRIPT_FRAMES_QC_NODE_SUFFIXES = (
     "_fw_boundaries",
     "_fw_script",
@@ -97,9 +137,12 @@ class GroupNodeSpec:
     reasoning_effort: str | None = None
     node_config: dict[str, Any] | None = None
     media_options: dict[str, Any] | None = None
-    prompt_texts: dict[str, str] | None = None
-    prompt_assets: list[dict[str, str]] | None = None
-    node_data: dict[str, Any] | None = None
+    # Канонические привязки промта: main уходит в prompt_variant, прочие слоты
+    # (например style) — сюда. При вставке пишутся в meta.prompt_slot_variants,
+    # а не в config.promptSlots.
+    prompt_slots: dict[str, str] | None = None
+    # Свой текст промта ноды → meta.custom_prompts[новый id] (строка или {слот: текст}).
+    custom_prompt: Any = None
 
 
 @dataclass(frozen=True)
@@ -126,6 +169,8 @@ class NodeGroupDef:
     builtin: bool = True
     # ISO-время последнего обновления (у пользовательских — из JSON).
     updated_at: str | None = None
+    # Механика проекта: v1 | v2 | both. Встроенные/старые JSON — both.
+    pipeline_mode: str = DEFAULT_GROUP_PIPELINE_MODE
 
 
 # Конфиг ноды проверки — как в эталонном проекте «nicshe» (#50):
@@ -534,7 +579,47 @@ def _group_file(group_id: str, *, for_write: bool = False) -> Path:
     return target
 
 
+def _clean_prompt_slots(raw: Any) -> dict[str, str]:
+    """Только непустые строковые привязки слотов."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key, value in raw.items():
+        slot = str(key or "").strip()
+        if slot and isinstance(value, str) and value.strip():
+            out[slot] = value.strip()
+    return out
+
+
+def _clean_custom_prompt(raw: Any) -> Any:
+    """Свой текст ноды: непустая строка или словарь {слот: непустая строка}."""
+    if isinstance(raw, str):
+        return raw if raw.strip() else None
+    if isinstance(raw, dict):
+        cleaned = {
+            str(k): v for k, v in raw.items() if isinstance(v, str) and v.strip()
+        }
+        return cleaned or None
+    return None
+
+
 def _spec_from_dict(raw: dict[str, Any], *, builtin: bool) -> GroupNodeSpec:
+    # Legacy-контейнер `node_config.promptSlots` читаем, но в новый spec не
+    # тащим: main уступает явному prompt_variant, остальные слоты остаются
+    # дополнением (например style). Так старые группы не перебивают канон.
+    node_config = dict(raw["node_config"]) if isinstance(raw.get("node_config"), dict) else None
+    legacy_slots = (
+        _clean_prompt_slots(node_config.pop("promptSlots", None)) if node_config is not None else {}
+    )
+    if node_config is not None and not node_config:
+        node_config = None
+    prompt_variant = str(raw["prompt_variant"]).strip() if raw.get("prompt_variant") else None
+    merged_slots = {**legacy_slots, **_clean_prompt_slots(raw.get("prompt_slots"))}
+    if prompt_variant:
+        merged_slots["main"] = prompt_variant
+    elif merged_slots.get("main"):
+        prompt_variant = merged_slots.pop("main")
+    merged_slots.pop("main", None)
     return GroupNodeSpec(
         local_key=str(raw["local_key"]),
         node_type=str(raw.get("node_type") or "excel_gpt"),
@@ -544,20 +629,19 @@ def _spec_from_dict(raw: dict[str, Any], *, builtin: bool) -> GroupNodeSpec:
         dx=float(raw.get("dx") or 0.0),
         dy=float(raw.get("dy") or 0.0),
         marker=(str(raw["marker"]) if raw.get("marker") else None),
-        prompt_variant=(str(raw["prompt_variant"]) if raw.get("prompt_variant") else None),
+        prompt_variant=prompt_variant,
         slot_overflow=bool(raw.get("slot_overflow")),
         operator_config=(
             dict(raw["operator_config"]) if isinstance(raw.get("operator_config"), dict) else None
         ),
-        prompt_assets=[dict(asset) for asset in raw["prompt_assets"]] if isinstance(raw.get("prompt_assets"), list) else None,
-        prompt_texts=dict(raw["prompt_texts"]) if isinstance(raw.get("prompt_texts"), dict) else None,
-        node_data=dict(raw["node_data"]) if isinstance(raw.get("node_data"), dict) else None,
         media_options=dict(raw["media_options"]) if isinstance(raw.get("media_options"), dict) else None,
-        node_config=(dict(raw["node_config"]) if isinstance(raw.get("node_config"), dict) else None),
+        node_config=node_config,
         model_id=(str(raw["model_id"]) if raw.get("model_id") else None),
         reasoning_effort=(
             str(raw["reasoning_effort"]) if raw.get("reasoning_effort") else None
         ),
+        prompt_slots=merged_slots or None,
+        custom_prompt=_clean_custom_prompt(raw.get("custom_prompt")),
     )
 
 
@@ -579,6 +663,7 @@ def _group_from_dict(raw: dict[str, Any], *, builtin: bool) -> NodeGroupDef:
         exit_edge_kind=str(raw.get("exit_edge_kind") or "after"),
         builtin=builtin,
         updated_at=(str(raw["updated_at"]) if raw.get("updated_at") else None),
+        pipeline_mode=normalize_pipeline_mode(raw.get("pipeline_mode")),
     )
 
 
@@ -589,6 +674,7 @@ def _group_to_dict(g: NodeGroupDef) -> dict[str, Any]:
         "title": g.title,
         "description": g.description,
         "category": g.category,
+        "pipeline_mode": g.pipeline_mode,
         "default_after_type": g.default_after_type,
         "nodes": [
             {
@@ -603,13 +689,12 @@ def _group_to_dict(g: NodeGroupDef) -> dict[str, Any]:
                 **({"prompt_variant": n.prompt_variant} if n.prompt_variant else {}),
                 **({"slot_overflow": True} if n.slot_overflow else {}),
                 **({"operator_config": n.operator_config} if n.operator_config else {}),
-                **({"prompt_assets": n.prompt_assets} if n.prompt_assets is not None else {}),
-                **({"prompt_texts": n.prompt_texts} if n.prompt_texts is not None else {}),
-                **({"node_data": n.node_data} if n.node_data is not None else {}),
                 **({"media_options": n.media_options} if n.media_options else {}),
                 **({"node_config": n.node_config} if n.node_config is not None else {}),
                 **({"model_id": n.model_id} if n.model_id else {}),
                 **({"reasoning_effort": n.reasoning_effort} if n.reasoning_effort else {}),
+                **({"prompt_slots": n.prompt_slots} if n.prompt_slots else {}),
+                **({"custom_prompt": n.custom_prompt} if n.custom_prompt is not None else {}),
             }
             for n in g.nodes
         ],
@@ -633,6 +718,11 @@ def validate_group_payload(raw: dict[str, Any]) -> list[str]:
         errors.append("group_id: только латиница/цифры/дефис/подчёркивание (2–64 символа)")
     if not str(raw.get("title") or "").strip():
         errors.append("title пуст")
+    if "pipeline_mode" in raw and raw.get("pipeline_mode") is not None:
+        try:
+            normalize_pipeline_mode(raw.get("pipeline_mode"))
+        except ValueError:
+            errors.append(f"pipeline_mode {raw.get('pipeline_mode')!r} не из {PIPELINE_MODES}")
     cat = str(raw.get("category") or "planning")
     if cat not in GROUP_CATEGORIES:
         errors.append(f"category {cat!r} не из {sorted(GROUP_CATEGORIES)}")
@@ -746,6 +836,8 @@ def update_custom_group(group_id: str, patch: dict[str, Any]) -> NodeGroupDef:
     for key in ("title", "description", "category"):
         if key in patch and patch[key] is not None:
             raw[key] = str(patch[key])
+    if patch.get("pipeline_mode") is not None:
+        raw["pipeline_mode"] = normalize_pipeline_mode(patch["pipeline_mode"])
     return save_custom_group(raw)
 
 
@@ -831,22 +923,36 @@ def unique_group_id(base: str) -> str:
     return gid
 
 
-def list_node_groups() -> list[dict[str, Any]]:
-    """Каталог групп для палитры (API): встроенные + пользовательские."""
-    return [
-        {
-            "id": g.group_id,
-            "title": g.title,
-            "description": g.description,
-            "category": g.category,
-            "node_count": len(g.nodes),
-            "nodes": [{"key": n.local_key, "label": n.label, "type": n.node_type} for n in g.nodes],
-            "default_after_type": g.default_after_type,
-            "builtin": g.builtin,
-            "updated_at": g.updated_at,
-        }
-        for g in all_groups().values()
-    ]
+def list_node_groups(pipeline_mode: str | None = None) -> list[dict[str, Any]]:
+    """Каталог групп для палитры (API): встроенные + пользовательские.
+
+    ``pipeline_mode`` = "v1" | "v2" оставляет группы этой механики и «both»
+    (нет доказательств привязки); None/пусто — весь каталог.
+    """
+    project_mode: str | None = None
+    if pipeline_mode is not None and str(pipeline_mode).strip():
+        project_mode = str(pipeline_mode).strip().lower()
+        if project_mode not in ("v1", "v2"):
+            raise ValueError(f"pipeline_mode {pipeline_mode!r} не из ('v1', 'v2')")
+    out: list[dict[str, Any]] = []
+    for g in all_groups().values():
+        if project_mode and not group_matches_pipeline_mode(g.pipeline_mode, project_mode):
+            continue
+        out.append(
+            {
+                "id": g.group_id,
+                "title": g.title,
+                "description": g.description,
+                "category": g.category,
+                "pipeline_mode": g.pipeline_mode,
+                "node_count": len(g.nodes),
+                "nodes": [{"key": n.local_key, "label": n.label, "type": n.node_type} for n in g.nodes],
+                "default_after_type": g.default_after_type,
+                "builtin": g.builtin,
+                "updated_at": g.updated_at,
+            }
+        )
+    return out
 
 
 def get_node_group(group_id: str) -> NodeGroupDef | None:
@@ -867,6 +973,7 @@ def get_group_detail(group_id: str) -> dict[str, Any] | None:
         "title": g.title,
         "description": g.description,
         "category": g.category,
+        "pipeline_mode": g.pipeline_mode,
         "builtin": g.builtin,
         "updated_at": g.updated_at,
         "default_after_type": g.default_after_type,
@@ -884,6 +991,8 @@ def get_group_detail(group_id: str) -> dict[str, Any] | None:
                 "dy": n.dy,
                 "marker": n.marker,
                 "prompt_variant": n.prompt_variant,
+                "prompt_slots": dict(n.prompt_slots or {}),
+                "has_custom_prompt": n.custom_prompt is not None,
                 "slot_overflow": n.slot_overflow,
                 "has_operator_config": n.operator_config is not None,
             }
@@ -957,9 +1066,12 @@ async def group_from_canvas(
     """Собрать пользовательскую группу из выделенных нод канваса проекта.
 
     В группу уходят: типы нод, подписи/описания, data-маркеры (sd_agent,
-    slotOverflow), промпт-варианты (meta.prompt_slot_variants), конфиги
-    «Работы с GPT» (meta.excel_gpt_nodes), относительные позиции и связи
-    внутри выделения (с kind). Результаты работ не копируются.
+    slotOverflow), канонические привязки промтов (meta.prompt_slot_variants +
+    legacy-фолбэк из config.promptSlots: main → prompt_variant, остальные слоты
+    → prompt_slots), свои тексты (meta.custom_prompts → custom_prompt), конфиги
+    «Работы с GPT» (meta.excel_gpt_nodes), относительные позиции и связи внутри
+    выделения (с kind). ``config.promptSlots`` в spec не копируется.
+    Результаты работ не копируются. Механика группы = механика проекта.
     """
     ids = [str(i).strip() for i in node_ids if str(i).strip()]
     if not ids:
@@ -991,8 +1103,10 @@ async def group_from_canvas(
     min_x = min(float((n.get("position") or {}).get("x", 0.0)) for n in selected)
     avg_y = sum(float((n.get("position") or {}).get("y", 0.0)) for n in selected) / len(selected)
 
-    variants = meta.get("prompt_slot_variants")
-    variants = variants if isinstance(variants, dict) else {}
+    from app.services.node_config import prompt_slots_for_node
+
+    custom_prompts = meta.get("custom_prompts")
+    custom_prompts = custom_prompts if isinstance(custom_prompts, dict) else {}
     egn = meta.get("excel_gpt_nodes")
     egn = egn if isinstance(egn, dict) else {}
 
@@ -1001,11 +1115,17 @@ async def group_from_canvas(
         nid = str(n["id"])
         data = n.get("data") or {}
         pos = n.get("position") or {}
-        variant = variants.get(nid)
-        prompt_variant = None
-        if isinstance(variant, dict) and isinstance(variant.get("main"), str):
-            prompt_variant = variant["main"]
+        slots = prompt_slots_for_node(meta, nid)
+        main = str(slots.pop("main", "") or "").strip()
+        prompt_variant = main or None
+        prompt_slots = {k: v for k, v in slots.items() if isinstance(v, str) and v.strip()} or None
         cfg = egn.get(nid)
+        data_config = dict(data["config"]) if isinstance(data.get("config"), dict) else None
+        if data_config is not None:
+            # Привязки промтов уезжают в spec каноном, а не контейнером.
+            data_config.pop("promptSlots", None)
+            if not data_config:
+                data_config = None
         specs.append(
             GroupNodeSpec(
                 local_key=nid,
@@ -1016,7 +1136,7 @@ async def group_from_canvas(
                 dx=float(pos.get("x", 0.0)) - min_x,
                 dy=float(pos.get("y", 0.0)) - avg_y,
                 media_options={k: data[k] for k in ("aspectRatio", "imageResolution", "imageQuality", "modelChannel") if k in data} or None,
-                node_config=dict(data["config"]) if isinstance(data.get("config"), dict) else None,
+                node_config=data_config,
                 model_id=str(data["modelId"]) if data.get("modelId") else None,
                 reasoning_effort=str(data["reasoningEffort"]) if data.get("reasoningEffort") else None,
                 marker=sd_agent_marker(n),
@@ -1025,6 +1145,8 @@ async def group_from_canvas(
                 operator_config={key: value for key, value in cfg.items()
                                  if key not in {"lastReplyPath", "lastReplyAt", "uploadedFileNames"}}
                 if isinstance(cfg, dict) else None,
+                prompt_slots=prompt_slots,
+                custom_prompt=_clean_custom_prompt(custom_prompts.get(nid)),
             )
         )
 
@@ -1060,6 +1182,7 @@ async def group_from_canvas(
         "title": title.strip(),
         "description": description.strip(),
         "category": category if category in GROUP_CATEGORIES else "planning",
+        "pipeline_mode": project_pipeline_mode(project),
         "default_after_type": default_after_type,
         "nodes": [
             {
@@ -1078,6 +1201,8 @@ async def group_from_canvas(
                 **({"node_config": s.node_config} if s.node_config is not None else {}),
                 **({"model_id": s.model_id} if s.model_id else {}),
                 **({"reasoning_effort": s.reasoning_effort} if s.reasoning_effort else {}),
+                **({"prompt_slots": s.prompt_slots} if s.prompt_slots else {}),
+                **({"custom_prompt": s.custom_prompt} if s.custom_prompt is not None else {}),
             }
             for s in specs
         ],
@@ -1087,9 +1212,7 @@ async def group_from_canvas(
         "project_meta": {},
         "exit_edge_kind": "after",
     }
-    from app.services.node_group_portability import portable_group_payload
-
-    return save_custom_group(portable_group_payload(project, raw))
+    return save_custom_group(raw)
 
 
 def _side_sink_ids(nodes: list[dict]) -> set[str]:
@@ -1916,6 +2039,9 @@ async def insert_node_group(
     group = get_node_group(group_id)
     if group is None:
         raise ValueError(f"неизвестная группа {group_id!r}; есть: {sorted(all_groups())}")
+    project_mode = project_pipeline_mode(project)
+    if not group_matches_pipeline_mode(group.pipeline_mode, project_mode):
+        raise GroupPipelineModeError(group, project_mode)
     from sqlalchemy import select
 
     from app.models import Workflow
@@ -2082,14 +2208,14 @@ async def insert_node_group(
             "groupId": instance_id,
             "groupTitle": group.title,
         }
-        if spec.node_data:
-            data.update(json.loads(json.dumps(spec.node_data)))
         if spec.media_options:
             data.update(spec.media_options)
         if spec.node_config is not None:
-            data["config"] = json.loads(json.dumps(spec.node_config))
-        if spec.prompt_texts is not None:
-            data.setdefault("config", {})["promptTexts"] = dict(spec.prompt_texts)
+            # Защита от сырых spec'ов: привязки промтов в config не переносим.
+            node_config = json.loads(json.dumps(spec.node_config))
+            node_config.pop("promptSlots", None)
+            if node_config:
+                data["config"] = node_config
         if spec.marker:
             data["sd_agent"] = spec.marker
         if spec.slot_overflow:
@@ -2152,15 +2278,34 @@ async def insert_node_group(
     new_ids = [n["id"] for n in new_nodes]
     wired = _wire_to_storage(all_nodes, out_edges, new_ids) if nodes else 0
 
-    # Промпт-варианты нод (SSoT — meta.prompt_slot_variants, как у всех GPT-нод).
+    # Промпт-привязки нод (SSoT — meta.prompt_slot_variants, как у всех GPT-нод):
+    # main из prompt_variant, дополнительные слоты (style и т.п.) из prompt_slots.
     variants = meta.get("prompt_slot_variants")
     variants = dict(variants) if isinstance(variants, dict) else {}
     for rid in removed_replaced:
         variants.pop(rid, None)
     for spec in group.nodes:
+        nid = local_to_id[spec.local_key]
+        slots: dict[str, str] = {}
         if spec.prompt_variant:
-            variants[local_to_id[spec.local_key]] = {"main": spec.prompt_variant}
+            slots["main"] = spec.prompt_variant
+        for slot_id, variant in (spec.prompt_slots or {}).items():
+            if slot_id != "main" and isinstance(variant, str) and variant.strip():
+                slots[slot_id] = variant.strip()
+        if slots:
+            variants[nid] = slots
     meta["prompt_slot_variants"] = variants
+
+    # Свои тексты промтов нод → meta.custom_prompts (канон, а не оверрайд шага).
+    custom_prompts = meta.get("custom_prompts")
+    custom_prompts = dict(custom_prompts) if isinstance(custom_prompts, dict) else {}
+    for rid in removed_replaced:
+        custom_prompts.pop(rid, None)
+    for spec in group.nodes:
+        if spec.custom_prompt is not None:
+            custom_prompts[local_to_id[spec.local_key]] = json.loads(json.dumps(spec.custom_prompt))
+    if custom_prompts or "custom_prompts" in meta:
+        meta["custom_prompts"] = custom_prompts
 
     # Конфиги «Работы с GPT» (тумблер «Проверка» у check-нод и т.п.).
     # У проверок промта в variants нет — правила тянутся с промта источника
@@ -2174,43 +2319,11 @@ async def insert_node_group(
             egn[local_to_id[spec.local_key]] = dict(spec.operator_config)
     meta["excel_gpt_nodes"] = egn
 
-    # Group-local IDs in settings/checks must follow collision-renamed imported nodes.
-    def _remap(value: Any) -> Any:
-        if isinstance(value, str):
-            return local_to_id.get(value, value)
-        if isinstance(value, list):
-            return [_remap(item) for item in value]
-        if isinstance(value, dict):
-            return {local_to_id.get(str(key), key): _remap(item) for key, item in value.items()}
-        return value
-
-    for key, value in group.project_meta.items():
-        copied = _remap(value)
-        if isinstance(copied, dict) and isinstance(meta.get(key), dict):
-            meta[key] = {**meta[key], **copied}
-        else:
-            meta[key] = copied
-
-    assets = dict(meta.get("node_prompt_assets") or {})
-    for spec in group.nodes:
-        if spec.prompt_assets is not None:
-            assets[local_to_id[spec.local_key]] = json.loads(json.dumps(spec.prompt_assets))
-    if any(spec.prompt_assets is not None for spec in group.nodes):
-        meta["node_prompt_assets"] = assets
-
-    custom = dict(meta.get("custom_prompts") or {})
-    overrides = dict(getattr(project, "gpt_text_overrides", None) or {})
-    for spec in group.nodes:
-        if spec.prompt_texts is None:
-            continue
-        node_id = local_to_id[spec.local_key]
-        existing = custom.get(node_id)
-        custom[node_id] = {**(existing if isinstance(existing, dict) else {}), **spec.prompt_texts}
-        if "main" in spec.prompt_texts:
-            overrides[node_id] = spec.prompt_texts["main"]
-    if any(spec.prompt_texts is not None for spec in group.nodes):
-        meta["custom_prompts"] = custom
-        project.gpt_text_overrides = overrides
+    # Флаги проекта из группы (например scene_design_enabled).
+    pm = group.project_meta
+    for k_str in pm:
+        v: Any = pm[k_str]
+        meta[k_str] = v
 
     meta["canvas_graph"] = build_canvas_graph_payload(
         workflow_id=int(workflow_id or 0),
@@ -2232,6 +2345,7 @@ async def insert_node_group(
     )
     return {
         "group": group.group_id,
+        "pipeline_mode": group.pipeline_mode,
         "after": anchor_id,
         "nodes": new_ids,
         "replaced_nodes": removed_replaced,
@@ -2239,6 +2353,14 @@ async def insert_node_group(
         "prompt_variants": {
             local_to_id[s.local_key]: s.prompt_variant for s in group.nodes if s.prompt_variant
         },
+        "prompt_slots": {
+            local_to_id[s.local_key]: dict(s.prompt_slots or {})
+            for s in group.nodes
+            if s.prompt_slots
+        },
+        "custom_prompts": [
+            local_to_id[s.local_key] for s in group.nodes if s.custom_prompt is not None
+        ],
         "check_nodes": [local_to_id[s.local_key] for s in group.nodes if s.operator_config],
         "project_meta": dict(group.project_meta),
     }

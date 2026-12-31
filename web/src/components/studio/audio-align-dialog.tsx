@@ -8,6 +8,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { errorMessageFromUnknown } from "@/lib/error-message";
+import { useT } from "@/i18n/provider";
 
 /** Выбор методики разбора аудио — popover у кнопки в шапке монтажа. */
 export function AudioAlignPopover({
@@ -18,6 +19,7 @@ export function AudioAlignPopover({
   onFinished?: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const tr = useT("studio");
   const [method, setMethod] = useState("nemo_auto");
   const [forceAsr, setForceAsr] = useState(false);
   const [runAssemble, setRunAssemble] = useState(false);
@@ -56,18 +58,18 @@ export function AudioAlignPopover({
       const dbErr = statusQ.data?.job?.result?.db_frames_error;
       toast.success(
         crumbs != null
-          ? `Разбор аудио готов (крошки ≤0.1с: ${crumbs})`
-          : "Разбор аудио готов",
+          ? tr("Разбор аудио готов (крошки ≤0.1с: {crumbs})", { crumbs })
+          : tr("Разбор аудио готов"),
       );
       if (typeof dbErr === "string" && dbErr) {
-        toast.message("R15 записана; БД кадров занята — доска читает проект");
+        toast.message(tr("R15 записана; БД кадров занята — доска читает проект"));
       }
       onFinished?.();
     } else if (st === "error") {
-      const err = statusQ.data?.job?.error || "Разбор аудио не удался";
+      const err = statusQ.data?.job?.error || tr("Разбор аудио не удался");
       toast.error(
         /database is locked/i.test(String(err))
-          ? "SQLite занята — подожди 2–3с и запусти ещё раз"
+          ? tr("SQLite занята — подожди 2–3с и запусти ещё раз")
           : err,
       );
     }
@@ -89,12 +91,12 @@ export function AudioAlignPopover({
       }),
     onSuccess: (res) => {
       if (res.already_running) {
-        toast.message("Разбор уже выполняется");
+        toast.message(tr("Разбор уже выполняется"));
         setPolling(true);
         return;
       }
       setNotifiedStatus(null);
-      toast.message(`Методика «${method}» запущена`);
+      toast.message(tr("Методика «{method}» запущена", { method }));
       setPolling(true);
       void statusQ.refetch();
     },
@@ -114,14 +116,14 @@ export function AudioAlignPopover({
           variant="default"
           className="h-9 gap-1.5 bg-amber-500 text-xs text-black hover:bg-amber-400"
           disabled={!projectId}
-          title="5 методик разбора речи (NeMo / паузы) → таймкоды R15"
+          title={tr("5 методик разбора речи (NeMo / паузы) → таймкоды R15")}
         >
           {busy ? (
             <Loader2 className="h-4 w-4 animate-spin" />
           ) : (
             <AudioLines className="h-4 w-4" />
           )}
-          Разбор аудио
+          {tr("Разбор аудио")}
         </Button>
       </PopoverTrigger>
       <PopoverContent
@@ -131,13 +133,13 @@ export function AudioAlignPopover({
         className="z-[10060] w-[min(96vw,420px)] max-h-[min(80vh,560px)] overflow-y-auto p-3"
         onOpenAutoFocus={(e) => e.preventDefault()}
       >
-        <h3 className="mb-1 text-sm font-semibold">Разбор речи → R15</h3>
+        <h3 className="mb-1 text-sm font-semibold">{tr("Разбор речи → R15")}</h3>
         <p className="mb-3 text-[11px] text-muted-foreground">
-          Разбор озвучки NeMo: каждому кадру — свой отрезок ASR-слов (как в речи). Рекомендуется «auto».
+          {tr("Разбор озвучки NeMo: каждому кадру — свой отрезок ASR-слов (как в речи). Рекомендуется «auto».")}
         </p>
 
         {projectId == null ? (
-          <p className="text-xs text-muted-foreground">Проект не выбран</p>
+          <p className="text-xs text-muted-foreground">{tr("Проект не выбран")}</p>
         ) : (
           <div className="flex flex-col gap-2.5">
             <div className="flex flex-col gap-1.5">
@@ -160,7 +162,7 @@ export function AudioAlignPopover({
                 </button>
               ))}
               {methodsQ.isLoading ? (
-                <p className="text-[11px] text-muted-foreground">Загрузка методик…</p>
+                <p className="text-[11px] text-muted-foreground">{tr("Загрузка методик…")}</p>
               ) : null}
             </div>
 
@@ -171,7 +173,7 @@ export function AudioAlignPopover({
                 onChange={(e) => setForceAsr(e.target.checked)}
                 disabled={busy}
               />
-              Пересчитать NeMo заново
+              {tr("Пересчитать NeMo заново")}
             </label>
             <label className="flex items-center gap-2 text-xs">
               <input
@@ -180,16 +182,16 @@ export function AudioAlignPopover({
                 onChange={(e) => setRunAssemble(e.target.checked)}
                 disabled={busy}
               />
-              Сразу собрать ролик
+              {tr("Сразу собрать ролик")}
             </label>
 
             {last ? (
               <p className="text-[10px] text-muted-foreground">
-                Последний: {String(last.method)} · крошки={String(last.crumbs)}
+                {tr("Последний: {method} · крошки={crumbs}", { method: String(last.method), crumbs: String(last.crumbs) })}
               </p>
             ) : null}
             {statusQ.data?.job?.status === "running" ? (
-              <p className="text-[11px] text-amber-500">Идёт разбор / сборка…</p>
+              <p className="text-[11px] text-amber-500">{tr("Идёт разбор / сборка…")}</p>
             ) : null}
             {statusQ.data?.job?.status === "error" && statusQ.data.job.error ? (
               <p className="text-[11px] text-destructive">{statusQ.data.job.error}</p>
@@ -202,7 +204,7 @@ export function AudioAlignPopover({
               disabled={projectId == null || busy || !method}
               onClick={() => runMut.mutate()}
             >
-              {busy ? "Работает…" : "Запустить"}
+              {busy ? tr("Работает…") : tr("Запустить")}
             </Button>
           </div>
         )}

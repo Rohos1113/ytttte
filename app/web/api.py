@@ -18,6 +18,11 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
 
+from app.services.access_guard import (
+    SecurityGuardMiddleware,
+    allowed_origins,
+    assert_safe_bind,
+)
 from app.services.event_bus import get_bus
 from app.web.identity import IdentityMiddleware
 from app.web.member_money import MemberMoneyMiddleware
@@ -38,6 +43,9 @@ from app.web.routers import (
 )
 from app.web.routers import (
     billing as billing_router,
+)
+from app.web.routers import (
+    crypto_payments as crypto_payments_router,
 )
 from app.web.routers import (
     bug_reports as bug_reports_router,
@@ -80,6 +88,9 @@ from app.web.routers import (
 )
 from app.web.routers import (
     library as library_router,
+)
+from app.web.routers import (
+    light_nodes as light_nodes_router,
 )
 from app.web.routers import (
     llm_costs as llm_costs_router,
@@ -164,6 +175,9 @@ from app.web.routers import (
 )
 from app.web.routers import (
     text_llm as text_llm_router,
+)
+from app.web.routers import (
+    voice_cast as voice_cast_router,
 )
 from app.web.routers import (
     voices as voices_router,
@@ -323,6 +337,34 @@ async def _stop_observer(tasks: list[asyncio.Task]) -> None:
         logger.exception("observer heartbeat stop mark failed (non-fatal)")
 
 
+def _start_crypto_sync() -> list[asyncio.Task]:
+    """Фоновая сверка крипто-счетов: добирает оплаты, по которым не дошёл вебхук.
+
+    У Bitcart IPN без подписи и без ретраев (`docs/CRYPTO-TOPUP-BITCART.md` §10),
+    поэтому сверка — не «на всякий случай», а обязательный второй путь.
+    Выключенный флаг не запускает ничего: ручки отвечают 503.
+    """
+    try:
+        from app.settings import settings
+
+        if not settings.crypto_topup_enabled:
+            return []
+        from app.services.crypto_payments import crypto_sync_loop
+
+        return [asyncio.create_task(crypto_sync_loop(), name="crypto-topup-sync")]
+    except Exception:  # noqa: BLE001
+        logger.exception("crypto topup sync failed to start (non-fatal)")
+        return []
+
+
+async def _stop_tasks(tasks: list[asyncio.Task]) -> None:
+    for task in tasks:
+        task.cancel()
+    for task in tasks:
+        with suppress(asyncio.CancelledError, Exception):
+            await task
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     """Идемпотентная инициализация:
@@ -365,6 +407,11 @@ async def _lifespan(app: FastAPI):
             "какой-либо проверки. Либо задайте STUDIO_SESSION_SECRET и заведите "
             "учётки (python3 -m app.seed_admin), либо верните WEB_HOST=127.0.0.1."
         )
+
+    # Тот же инвариант, но для любого не-loopback адреса (например, конкретного
+    # сетевого IP). `0.0.0.0`/`::` ловит проверка выше с более точным текстом;
+    # здесь — общий предохранитель и предупреждение для осознанного remote-флага.
+    assert_safe_bind()
 
     # Учётные записи на SQLite — не «пока не переехали», а работа с
     # арендаторами там, где политик нет физически. `require_isolation` поймает
@@ -530,10 +577,13 @@ async def _lifespan(app: FastAPI):
     approval_expiry_task = await _start_engine()
     # Цикл наблюдения и сторож пульса (ENGINE_STARTUP), см. `_start_observer`.
     observer_tasks = _start_observer()
+    # Сверка крипто-счетов: раз в минуту добирает оплаты без вебхука.
+    crypto_tasks = _start_crypto_sync()
 
     try:
         yield
     finally:
+        await _stop_tasks(crypto_tasks)
         await _stop_observer(observer_tasks)
         if approval_expiry_task is not None:
             approval_expiry_task.cancel()
@@ -551,28 +601,34 @@ def create_app() -> FastAPI:
         lifespan=_lifespan,
     )
 
-    # Личность и арендатор. Порядок здесь имеет значение и он обратный
-    # интуиции: `add_middleware` вставляет слой в НАЧАЛО списка, поэтому
-    # добавленный ПОСЛЕДНИМ оказывается снаружи всех. Слой личности нужен
-    # внутри CORS, а не снаружи: браузерный preflight (`OPTIONS`) не несёт
-    # заголовка `Authorization` — снаружи он получал бы 401 без единого
-    # CORS-заголовка, и кросс-доменный фронт ложился бы целиком, ещё не
-    # успев отправить токен. Проверено `test_cors_preflight_is_not_refused`.
-    # В режиме владельца слой не делает ничего (`settings.accounts_enabled`).
-    # Участнику — без денег в JSON чата, слоя действий и уведомлений. Добавлен ДО
-    # IdentityMiddleware, значит стоит внутри неё и видит личность запроса.
+    # Порядок слоёв имеет значение и он обратный интуиции: `add_middleware`
+    # вставляет слой в НАЧАЛО списка, поэтому добавленный ПОСЛЕДНИМ оказывается
+    # снаружи всех. Итог снаружи внутрь:
+    #   SecurityGuard -> CORS -> Identity -> MemberMoney -> приложение.
+    # Guard снаружи CORS и Identity: чужой Host/Origin отсекается до CORS и до
+    # обработчика, а preflight своего фронта проходит (на нём нет Authorization,
+    # поэтому Identity обязан стоять внутри CORS — иначе OPTIONS получал бы 401
+    # без CORS-заголовков). Проверено `test_cors_preflight_is_not_refused` и
+    # `tests/test_security_perimeter.py`.
+    # В режиме владельца слой личности не делает ничего (`settings.accounts_enabled`).
+    # Участнику — без денег в JSON чата, слоя действий и уведомлений. MemberMoney
+    # добавлен ДО Identity, значит стоит внутри неё и видит личность запроса.
 
     app.add_middleware(MemberMoneyMiddleware)
     app.add_middleware(IdentityMiddleware)
 
-    # Локальный фронт ходит с localhost:3000 в dev — открываем CORS.
+    # CORS только для своего интерфейса: same-origin 8765 + локальный dev
+    # (localhost/127.0.0.1/[::1]:3000 и другие loopback-порты). Чужой сайт
+    # заголовка ACAO не получит; `["*"]` здесь больше недопустим.
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=allowed_origins(),
+        allow_origin_regex=r"^https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$",
         allow_credentials=False,
-        allow_methods=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
         allow_headers=["*"],
     )
+    app.add_middleware(SecurityGuardMiddleware)
 
     app.include_router(workflows_router.router, prefix=API_PREFIX)
     # Отчёты движка раньше projects: `/projects/reports/{name}` не должен
@@ -597,6 +653,7 @@ def create_app() -> FastAPI:
     app.include_router(observations_router.timeline_router, prefix=API_PREFIX)
     app.include_router(project_ops_router.router, prefix=API_PREFIX)
     app.include_router(location_images_router.router, prefix=API_PREFIX)
+    app.include_router(light_nodes_router.router, prefix=API_PREFIX)
     app.include_router(generation_options_router.router, prefix=API_PREFIX)
     app.include_router(generation_router.router, prefix=API_PREFIX)
     app.include_router(config_presets_router.router, prefix=API_PREFIX)
@@ -628,6 +685,8 @@ def create_app() -> FastAPI:
     app.include_router(auth_router.router, prefix=API_PREFIX)
     app.include_router(me_router.router, prefix=API_PREFIX)
     app.include_router(billing_router.router, prefix=API_PREFIX)
+    # Крипто-пополнение: счёт, статус, история и вебхук шлюза.
+    app.include_router(crypto_payments_router.router, prefix=API_PREFIX)
     app.include_router(my_prompts_router.router, prefix=API_PREFIX)
     app.include_router(studio_chat_router.router, prefix=API_PREFIX)
     app.include_router(db_browser_router.router, prefix=API_PREFIX)
@@ -637,6 +696,7 @@ def create_app() -> FastAPI:
     app.include_router(meta_agent_router.router, prefix=API_PREFIX)
     app.include_router(project_graph_router.router, prefix=API_PREFIX)
     app.include_router(storage_router.router, prefix=API_PREFIX)
+    app.include_router(voice_cast_router.router, prefix=API_PREFIX)
     app.include_router(voices_router.router, prefix=API_PREFIX)
     app.include_router(profile_router.router, prefix=API_PREFIX)
     app.include_router(ratings_router.router, prefix=API_PREFIX)

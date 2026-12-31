@@ -4,6 +4,16 @@
  */
 
 import type { NodeType } from "./types";
+import { readUserPrefs } from "./user-prefs.ts";
+
+/** Текущий язык интерфейса для не-React хелперов каталога (RU по умолчанию). */
+function catalogLang(): "ru" | "en" {
+  try {
+    return readUserPrefs().lang === "en" ? "en" : "ru";
+  } catch {
+    return "ru";
+  }
+}
 
 export type NodeCategory =
   | "planning"
@@ -15,8 +25,7 @@ export type NodeCategory =
   | "publish"
   | "hitl";
 
-/** Человеческие подписи категорий для палитры (optgroup). */
-export const NODE_CATEGORY_LABELS: Record<NodeCategory, string> = {
+const NODE_CATEGORY_LABELS_RU: Record<NodeCategory, string> = {
   planning: "Планирование",
   objects: "Герои и предметы",
   enrich: "ИИ-редактор сцен",
@@ -25,6 +34,39 @@ export const NODE_CATEGORY_LABELS: Record<NodeCategory, string> = {
   assembly: "Сборка",
   publish: "Публикация",
   hitl: "Проверки",
+};
+
+const NODE_CATEGORY_LABELS_EN: Record<NodeCategory, string> = {
+  planning: "Planning",
+  objects: "Characters & Items",
+  enrich: "AI Scene Editor",
+  media: "Media",
+  audio: "Audio",
+  assembly: "Assembly",
+  publish: "Publishing",
+  hitl: "Reviews",
+};
+
+function nodeCategoryLabel(cat: NodeCategory): string {
+  return catalogLang() === "en"
+    ? NODE_CATEGORY_LABELS_EN[cat] ?? cat
+    : NODE_CATEGORY_LABELS_RU[cat] ?? cat;
+}
+
+/**
+ * Человеческие подписи категорий для палитры (optgroup).
+ * Геттеры читают текущий язык в момент обращения, поэтому существующие
+ * места рендера (`NODE_CATEGORY_LABELS[cat]`, `Object.entries`) получают EN.
+ */
+export const NODE_CATEGORY_LABELS: Record<NodeCategory, string> = {
+  get planning() { return nodeCategoryLabel("planning"); },
+  get objects() { return nodeCategoryLabel("objects"); },
+  get enrich() { return nodeCategoryLabel("enrich"); },
+  get media() { return nodeCategoryLabel("media"); },
+  get audio() { return nodeCategoryLabel("audio"); },
+  get assembly() { return nodeCategoryLabel("assembly"); },
+  get publish() { return nodeCategoryLabel("publish"); },
+  get hitl() { return nodeCategoryLabel("hitl"); },
 };
 
 /** Порядок категорий в палитре. */
@@ -49,6 +91,13 @@ export interface NodeSpec {
     | "plan" | "script" | "split" | "user-round" | "package"
     | "wand" | "image" | "film" | "audio-waveform"
     | "scissors" | "send" | "check-square" | "sparkles" | "music" | "menu";
+}
+
+/** Canvas-only image nodes with their own runner (not a stage-step). */
+export const LIGHT_IMAGE_NODE_TYPES = new Set(["locations_light", "images_light"]);
+
+export function isLightImageNodeType(nodeType: string): boolean {
+  return LIGHT_IMAGE_NODE_TYPES.has(nodeType);
 }
 
 export const NODE_CATALOG: Record<string, NodeSpec> = {
@@ -147,6 +196,14 @@ export const NODE_CATALOG: Record<string, NodeSpec> = {
     accent: "270 55% 64%",
     iconKey: "sparkles",
   },
+  locations: {
+    type: "locations",
+    label: "Локации — изображения",
+    description: "Генерация референсных изображений локаций.",
+    category: "media",
+    accent: "160 40% 55%",
+    iconKey: "image",
+  },
   backgrounds: {
     type: "backgrounds",
     label: "Фоны",
@@ -154,6 +211,24 @@ export const NODE_CATALOG: Record<string, NodeSpec> = {
       "PNG локаций по карточкам «Фоны»: рисуются до кадров, чтобы каждый кадр строился от готового фона.",
     category: "media",
     accent: "160 40% 55%",
+    iconKey: "image",
+  },
+  locations_light: {
+    type: "locations_light",
+    label: "Локации со светом",
+    description:
+      "Локация со светом и эффектами: базовый референс + актуальный профиль света. Базовое изображение не меняется.",
+    category: "media",
+    accent: "38 80% 58%",
+    iconKey: "image",
+  },
+  images_light: {
+    type: "images_light",
+    label: "Кадры со светом",
+    description:
+      "Готовый кадр + актуальная локация со светом → тот же кадр с тем же светом и эффектами. Композиция не меняется.",
+    category: "media",
+    accent: "38 80% 58%",
     iconKey: "image",
   },
   hero: {
@@ -188,14 +263,6 @@ export const NODE_CATALOG: Record<string, NodeSpec> = {
     category: "media",
     accent: "270 50% 62%",
     iconKey: "wand",
-  },
-  locations: {
-    type: "locations",
-    label: "Локации",
-    description: "Канонический вид сверху для каждой физической локации.",
-    category: "media",
-    accent: "270 50% 62%",
-    iconKey: "image",
   },
   images: {
     type: "images",
@@ -315,7 +382,7 @@ export const NODE_CATALOG: Record<string, NodeSpec> = {
 };
 
 /** Имена категорийных агентов scene_design (data.sd_agent → по-русски). */
-export const SD_AGENT_LABELS: Record<string, string> = {
+const SD_AGENT_LABELS_RU: Record<string, string> = {
   skeleton: "скелет",
   characters: "персонажи",
   world: "мир",
@@ -325,9 +392,185 @@ export const SD_AGENT_LABELS: Record<string, string> = {
   assemble: "сборка",
 };
 
+const SD_AGENT_LABELS_EN: Record<string, string> = {
+  skeleton: "skeleton",
+  characters: "characters",
+  world: "world",
+  style: "style",
+  camera: "camera",
+  action: "action",
+  assemble: "assembly",
+};
+
+export const SD_AGENT_LABELS: Record<string, string> = {
+  get skeleton() { return catalogLang() === "en" ? SD_AGENT_LABELS_EN.skeleton : SD_AGENT_LABELS_RU.skeleton; },
+  get characters() { return catalogLang() === "en" ? SD_AGENT_LABELS_EN.characters : SD_AGENT_LABELS_RU.characters; },
+  get world() { return catalogLang() === "en" ? SD_AGENT_LABELS_EN.world : SD_AGENT_LABELS_RU.world; },
+  get style() { return catalogLang() === "en" ? SD_AGENT_LABELS_EN.style : SD_AGENT_LABELS_RU.style; },
+  get camera() { return catalogLang() === "en" ? SD_AGENT_LABELS_EN.camera : SD_AGENT_LABELS_RU.camera; },
+  get action() { return catalogLang() === "en" ? SD_AGENT_LABELS_EN.action : SD_AGENT_LABELS_RU.action; },
+  get assemble() { return catalogLang() === "en" ? SD_AGENT_LABELS_EN.assemble : SD_AGENT_LABELS_RU.assemble; },
+};
+
+/** Английские label/description каталога (RU-тексты остаются в NODE_CATALOG). */
+const NODE_CATALOG_EN: Record<string, { label: string; description: string }> = {
+  excel_feed: {
+    label: "Topic Package",
+    description: "Load a list of topics and link them to Plan nodes for batch generation.",
+  },
+  storage: {
+    label: "Storage",
+    description: "Receives all files from incoming arrows (and uploads). Each node has its own folder.",
+  },
+  style_extract: {
+    label: "Style Breakdown",
+    description:
+      "Reference-video analysis agent: visuals, voice-over, editing, narrative → style passport. LLM call limit and cost estimate before launch.",
+  },
+  shot_menu: {
+    label: "Shot Menu",
+    description:
+      "Menu node: horizontal strip of cells for voice-over and shots. Rows are DB fields (action, camera, SET, prompts…). Adjacent VO cells are not merged.",
+  },
+  topic: {
+    label: "Video Topic",
+    description: "The topic sets the direction of the entire video.",
+  },
+  plan: {
+    label: "Script",
+    description: "Video concept: topic, audience, attention-grabbing hook.",
+  },
+  script: {
+    label: "Voice-over",
+    description: "Voice-over script timed to the video (pace ~14 chars/sec).",
+  },
+  split: {
+    label: "Breakdown",
+    description: "Shot-by-shot storyboard (2–4 sec shot durations).",
+  },
+  scene_design: {
+    label: "Scenes (agents)",
+    description: "Scene design: comprehensive generation of characters, locations, style, camera, and action.",
+  },
+  sd_agent: {
+    label: "Scene GPT Agent",
+    description:
+      "GPT work: category scene-design agent (data.agent: characters/world/style/camera/action). Its own prompt prompts/scene_design/<agent>.md — GPT button on the node. Five fan nodes run in parallel; ▶ on a node restarts only that agent.",
+  },
+  sd_assemble: {
+    label: "Scene GPT Assembly",
+    description:
+      "GPT work: final assembly agent (prompt prompts/scene_design/assemble.md): agent staging cells → scene_registry + frame attributes. Restart does not touch agent checkpoints.",
+  },
+  locations: {
+    label: "Locations — Images",
+    description: "Generate reference images of locations.",
+  },
+  backgrounds: {
+    label: "Backgrounds",
+    description:
+      "PNG locations for the “Backgrounds” cards: rendered before shots so each shot is built from a finished background.",
+  },
+  locations_light: {
+    label: "Locations with Light",
+    description:
+      "Location with light and effects: base reference + current light profile. The base image does not change.",
+  },
+  images_light: {
+    label: "Shots with Light",
+    description:
+      "Finished shot + current location with light → the same shot with the same light and effects. Composition does not change.",
+  },
+  hero: {
+    label: "Characters",
+    description: "Reference images for heroes (Nano Banana 2).",
+  },
+  items: {
+    label: "Items",
+    description: "Reference images for recurring items.",
+  },
+  excel_gpt: {
+    label: "AI scene editor",
+    description:
+      "AI scene editor: roles, files from arrows, disk reconciliation. API without a browser. Control panel in the V menu.",
+  },
+  image_prompts: {
+    label: "Image Prompts",
+    description: "Generate image prompts for each shot.",
+  },
+  images: {
+    label: "Images",
+    description: "Generate images in VIA Render.",
+  },
+  animation_prompts: {
+    label: "Animation Prompts",
+    description: "Animation prompts via ChatGPT (per shot).",
+  },
+  videos: {
+    label: "Videos",
+    description: "Generate 8-second clips from images.",
+  },
+  music: {
+    label: "Music",
+    description: "Background music via GPT + Suno.",
+  },
+  sfx_plan: {
+    label: "Sound Plan",
+    description: "GPT agent: sound-effect markers along the timeline (time, type, prompt, volume).",
+  },
+  sfx_gen: {
+    label: "Sound Effects (SFX)",
+    description:
+      "Create sound effects from the plan: 11Labs SFX API or local synthesis; mixed during assembly.",
+  },
+  audio: {
+    label: "Voice-over",
+    description: "ElevenLabs TTS + Whisper subtitles.",
+  },
+  assemble: {
+    label: "Assembly",
+    description: "FFmpeg: video + audio + subtitles → mp4.",
+  },
+  publish: {
+    label: "Publishing",
+    description: "TikTok / YT Shorts / IG Reels / VK / Likee.",
+  },
+  hitl_hero: {
+    label: "Character Review",
+    description: "Approve hero reference images.",
+  },
+  hitl_images: {
+    label: "Image Review",
+    description: "Approve all shot images.",
+  },
+  hitl_videos: {
+    label: "Video Review",
+    description: "Approve all clips.",
+  },
+  hitl_final: {
+    label: "Final Review",
+    description: "Approve the final video.",
+  },
+  hitl_style: {
+    label: "Style Review",
+    description:
+      "Approve the style passport: edit fields, confirm → prompt blocks, preset, and style lock are saved to Studio.",
+  },
+};
+
 export function formatNodeTypeLabel(type: string): string {
   const spec = NODE_CATALOG[type];
-  if (spec) return spec.label;
+  if (spec) {
+    if (catalogLang() === "en") return NODE_CATALOG_EN[type]?.label ?? spec.label;
+    return spec.label;
+  }
+  if (catalogLang() === "en") {
+    return type
+      .replace(/_/g, " ")
+      .replace(/\b\w/g, (c) => c.toUpperCase())
+      .replace(/\bHitl\b/gi, "Review")
+      .replace(/\bGpt\b/gi, "GPT");
+  }
   return type
     .replace(/_/g, " ")
     .replace(/\b\w/g, (c) => c.toUpperCase())
@@ -336,14 +579,20 @@ export function formatNodeTypeLabel(type: string): string {
 }
 
 export function getNodeSpec(type: string): NodeSpec {
-  return (
-    NODE_CATALOG[type] ?? {
-      type,
-      label: formatNodeTypeLabel(type),
-      description: "",
-      category: "planning",
-      accent: "0 0% 55%",
-      iconKey: "plan",
+  const base = NODE_CATALOG[type];
+  if (base) {
+    if (catalogLang() === "en") {
+      const en = NODE_CATALOG_EN[type];
+      if (en) return { ...base, label: en.label, description: en.description };
     }
-  );
+    return base;
+  }
+  return {
+    type,
+    label: formatNodeTypeLabel(type),
+    description: "",
+    category: "planning",
+    accent: "0 0% 55%",
+    iconKey: "plan",
+  };
 }

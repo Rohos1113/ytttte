@@ -43,7 +43,7 @@ async def node(tmp_path, monkeypatch):
             status=ProjectStatus.enrich_1_ready, image_generator="gpt_image_2", aspect_ratio="16_9",
             image_resolution="2k", image_quality="medium", meta={"auto_mode": False, "canvas_graph": {
                 "nodes": [{"id": "n_backgrounds", "type": "backgrounds", "data": {
-                    "modelId": "gpt-image-2.6-sunburst", "aspectRatio": "16:9",
+                    "modelId": "gpt-image-2.6", "aspectRatio": "16:9",
                     "imageResolution": "2K", "imageQuality": "high"}}], "edges": []}})
         session.add(project)
         await session.flush()
@@ -104,7 +104,7 @@ async def test_manual_node_run_recovers_f18_once_and_completes_all_sheets(node, 
     for url, payload in calls[1:]:
         assert url.endswith("/images/edits")
         data = payload["data"]
-        assert data["model"] == "gpt-image-2.6-sunburst"
+        assert data["model"] == "gpt-image-2.6"
         assert data["size"] == "2560x1440" and data["quality"] == "high"
         assert "OUTPUT FORMAT" not in data["prompt"] and "2560" not in data["prompt"]
         assert "2x2 grid" in data["prompt"]

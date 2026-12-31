@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { useCanvasActionsOptional } from "./canvas-actions-context";
 import type { PipelineNodeData } from "./pipeline-node";
 import { nodeSupportsGptVerdict } from "@/lib/gpt-verdict-steps";
+import { useT } from "@/i18n/provider";
 
 function NodeAiReviewMarker({
   nodeId,
@@ -18,6 +19,7 @@ function NodeAiReviewMarker({
   active: boolean;
   onOpen: () => void;
 }) {
+  const t = useT("canvas");
   const node = useInternalNode(nodeId);
   if (!node?.internals?.positionAbsolute) return null;
 
@@ -39,7 +41,7 @@ function NodeAiReviewMarker({
       />
       <button
         type="button"
-        title="ИИ-проверка GPT — шаблоны, промт, запуск"
+        title={t("ИИ-проверка GPT — шаблоны, промт, запуск")}
         className={cn(
           "node-ai-review-trigger nodrag nopan pointer-events-auto absolute flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 shadow-lg transition",
           "hover:scale-110 hover:brightness-110",

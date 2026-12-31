@@ -11,6 +11,7 @@ import {
   Upload,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useT } from "@/i18n/provider";
 
 import { api } from "@/lib/api";
 import { errorMessageFromUnknown } from "@/lib/error-message";
@@ -43,6 +44,7 @@ export function MetaPromptDialog({
   initialPresetName?: string;
 }) {
   const qc = useQueryClient();
+  const tr = useT("studio");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [intent, setIntent] = useState(initialIntent);
@@ -58,7 +60,7 @@ export function MetaPromptDialog({
   const compileMutation = useMutation({
     mutationFn: async () => {
       if (!intent.trim()) {
-        throw new Error("Введите описание задачи для Агента");
+        throw new Error(tr("Введите описание задачи для Агента"));
       }
       return await api.compileMetaPrompt({
         step_code: stepCode,
@@ -73,7 +75,7 @@ export function MetaPromptDialog({
       if (!presetName.trim() && data.name) {
         setPresetName(data.name);
       }
-      toast.success("Промпт успешно скомпилирован ИИ-Агентом!");
+      toast.success(tr("Промпт успешно скомпилирован ИИ-Агентом!"));
     },
     onError: (err) => {
       toast.error(errorMessageFromUnknown(err));
@@ -94,7 +96,7 @@ export function MetaPromptDialog({
     },
     onSuccess: (data) => {
       if (!data) return;
-      toast.success(`Личный промпт ${data.file_name} сохранён и активирован!`);
+      toast.success(tr("Личный промпт {file} сохранён и активирован!", { file: data.file_name }));
       qc.invalidateQueries({ queryKey: ["prompt-files"] });
       qc.invalidateQueries({ queryKey: ["project"] });
       if (onSaved) {
@@ -120,7 +122,7 @@ export function MetaPromptDialog({
             variant="outline"
             className="gap-1.5 border-cyan-500/40 bg-cyan-500/10 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/20 shadow-sm transition-all"
           >
-            Создать с ИИ-агентом
+            {tr("Создать с ИИ-агентом")}
           </Button>
         )}
       </DialogTrigger>
@@ -136,10 +138,10 @@ export function MetaPromptDialog({
             </div>
             <div className="min-w-0 flex-1">
               <DialogTitle className="text-base font-semibold leading-tight">
-                Конструктор мастер-промптов ИИ-Агентом
+                {tr("Конструктор мастер-промптов ИИ-Агентом")}
               </DialogTitle>
               <DialogDescription className="text-xs text-muted-foreground break-words mt-0.5">
-                Шаг: <span className="font-mono text-foreground font-semibold">{stepCode}</span> — напишите задачу своими словами или загрузите текст из файла, агент скомпилирует системный .md промпт под этот шаг.
+                {tr("Шаг:")} <span className="font-mono text-foreground font-semibold">{stepCode}</span> — {tr("напишите задачу своими словами или загрузите текст из файла, агент скомпилирует системный .md промпт под этот шаг.")}
               </DialogDescription>
             </div>
           </div>
@@ -151,23 +153,23 @@ export function MetaPromptDialog({
             <div className="sm:col-span-1 flex flex-col justify-between space-y-1.5">
               <div>
                 <label className="text-xs font-medium text-muted-foreground">
-                  Имя файла (.md):
+                  {tr("Имя файла (.md):")}
                 </label>
                 <Input
-                  placeholder="авто-генерация или имя"
+                  placeholder={tr("авто-генерация или имя")}
                   value={presetName}
                   onChange={(e) => setPresetName(e.target.value)}
                   className="mt-1 h-9 text-xs font-mono"
                 />
               </div>
               <span className="text-[10px] text-muted-foreground/60 leading-tight">
-                Создаёт личный промпт, изолированный для вашего аккаунта
+                {tr("Создаёт личный промпт, изолированный для вашего аккаунта")}
               </span>
             </div>
             <div className="sm:col-span-2 space-y-1">
               <div className="flex items-center justify-between">
                 <label className="text-xs font-medium text-muted-foreground">
-                  Что должен делать этот промпт:
+                  {tr("Что должен делать этот промпт:")}
                 </label>
                 <Button
                   type="button"
@@ -175,10 +177,10 @@ export function MetaPromptDialog({
                   size="sm"
                   className="h-5 gap-1 px-2 text-[10px] text-muted-foreground hover:text-foreground"
                   onClick={() => fileInputRef.current?.click()}
-                  title="Загрузить текст из файла (.txt, .md)"
+                  title={tr("Загрузить текст из файла (.txt, .md)")}
                 >
                   <Upload className="h-3 w-3" />
-                  Из файла
+                  {tr("Из файла")}
                 </Button>
                 <input
                   ref={fileInputRef}
@@ -200,7 +202,7 @@ export function MetaPromptDialog({
                             .toLowerCase();
                           setPresetName(autoName);
                         }
-                        toast.success(`Текст из файла «${file.name}» загружен`);
+                        toast.success(tr("Текст из файла «{file}» загружен", { file: file.name }));
                       }
                     };
                     reader.readAsText(file, "utf-8");
@@ -209,7 +211,7 @@ export function MetaPromptDialog({
                 />
               </div>
               <Textarea
-                placeholder="Опишите желаемую логику, стиль, правила или вставьте свой черновик промпта..."
+                placeholder={tr("Опишите желаемую логику, стиль, правила или вставьте свой черновик промпта...")}
                 value={intent}
                 onChange={(e) => setIntent(e.target.value)}
                 className="mt-1 min-h-[90px] text-xs resize-none leading-relaxed"
@@ -227,12 +229,12 @@ export function MetaPromptDialog({
             {compileMutation.isPending ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                Компилируем промпт через ИИ-Агента...
+                {tr("Компилируем промпт через ИИ-Агента...")}
               </>
             ) : (
               <>
                 <Zap className="h-3.5 w-3.5 fill-current" />
-                Скомпилировать системный .md промпт
+                {tr("Скомпилировать системный .md промпт")}
               </>
             )}
           </Button>
@@ -243,13 +245,13 @@ export function MetaPromptDialog({
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
                   <CheckCircle2 className="h-3.5 w-3.5" />
-                  Готовый результат компиляции
+                  {tr("Готовый результат компиляции")}
                 </div>
                 {stats && (
                   <div className="flex items-center gap-2.5 text-[10px] text-muted-foreground">
-                    <span>{stats.lines_count} строк</span>
+                    <span>{tr("{n} строк", { n: stats.lines_count })}</span>
                     <span>·</span>
-                    <span>{stats.length_chars} символов</span>
+                    <span>{tr("{n} символов", { n: stats.length_chars })}</span>
                     {stats.has_guards && (
                       <span className="flex items-center gap-0.5 text-emerald-400 font-medium">
                         <ShieldCheck className="h-3 w-3" /> No-Chat Guard
@@ -276,7 +278,7 @@ export function MetaPromptDialog({
             onClick={() => setOpen(false)}
             className="text-xs"
           >
-            Отмена
+            {tr("Отмена")}
           </Button>
 
           {compiledPrompt && (
@@ -290,7 +292,7 @@ export function MetaPromptDialog({
               {saveMutation.isPending ? (
                 <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
               ) : null}
-              Сохранить
+              {tr("Сохранить")}
             </Button>
           )}
         </DialogFooter>

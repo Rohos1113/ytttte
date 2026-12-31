@@ -1,7 +1,7 @@
 """Adaptive split fat scene_design GPT-вызовов при 524/timeout.
 
 Один action/camera на весь ролик часто ловит Cloudflare 524. При capacity-failure:
-кадры пополам → ещё раз пополам (depth≤2); дальше — ошибка.
+непринятые кадры рекурсивно пополам до одного кадра.
 """
 
 from __future__ import annotations
@@ -20,12 +20,10 @@ from app.services.scene_design.assemble_chunks import (
 from app.services.scene_design.chronology import _norm, frame_offsets
 
 SPLITTABLE_AGENTS = frozenset({"action", "camera"})
-# depth 0 = целый запрос; 1 = /2; 2 = /4; дальше не дробим.
-MAX_SPLIT_DEPTH = 2
 
 
 class CapacitySplitExhausted(ag.SceneDesignAgentError):
-    """Уже дробили /2 и /4 — дальше только hard-fail, без повторного split."""
+    """Минимальный чанк исчерпан; оставлено для совместимости старых callers."""
 
 
 class ShortChunkAnswer(ag.SceneDesignAgentError):

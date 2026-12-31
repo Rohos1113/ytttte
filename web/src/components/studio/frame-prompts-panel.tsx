@@ -6,6 +6,7 @@ import { Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { FramePromptsView } from "@/components/canvas/node-result-views";
 import type { NodeResultItem } from "@/lib/node-result-resolver";
+import { useT } from "@/i18n/provider";
 
 export function FramePromptsPanel({
   projectId,
@@ -14,6 +15,7 @@ export function FramePromptsPanel({
   projectId: number;
   field: "image_prompt" | "animation_prompt";
 }) {
+  const t = useT("studio");
   const framesQuery = useQuery({
     queryKey: ["frames", projectId],
     queryFn: () => api.listFrames(projectId),
@@ -45,7 +47,7 @@ export function FramePromptsPanel({
       })
       .map((f) => ({
         id: `frame_${f.id}`,
-        label: `Кадр ${f.number}`,
+        label: t("Кадр {n}", { n: f.number }),
         kind: "text" as const,
         previewUrl:
           previewByNumber.get(f.number) ?? previewByFrameId.get(f.id) ?? null,
@@ -54,7 +56,7 @@ export function FramePromptsPanel({
           "",
         frameNumber: f.number,
       }));
-  }, [framesQuery.data, mediaReviewQuery.data, field]);
+  }, [framesQuery.data, mediaReviewQuery.data, field, t]);
 
   if (framesQuery.isLoading || mediaReviewQuery.isLoading) {
     return (
@@ -68,8 +70,8 @@ export function FramePromptsPanel({
     return (
       <p className="text-sm text-muted-foreground">
         {field === "image_prompt"
-          ? "Промты кадров пусты — сначала выполните шаг «Промты картинок» (6) или обновите данные проекта."
-          : "Промты анимации пусты — выполните шаг «Промты анимации»."}
+          ? t("Промты кадров пусты — сначала выполните шаг «Промты картинок» (6) или обновите данные проекта.")
+          : t("Промты анимации пусты — выполните шаг «Промты анимации».")}
       </p>
     );
   }
@@ -77,7 +79,7 @@ export function FramePromptsPanel({
   return (
     <div className="flex min-h-[50vh] flex-col gap-2">
       <p className="text-xs text-muted-foreground">
-        {items.length} кадр(ов) — эти тексты уходят в генератор при генерации.
+        {t("{n} кадр(ов) — эти тексты уходят в генератор при генерации.", { n: items.length })}
       </p>
       <FramePromptsView items={items} />
     </div>

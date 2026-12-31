@@ -22,15 +22,12 @@ class RuntimeStreamsPatch(BaseModel):
 @router.get("")
 async def get_runtime_streams() -> dict[str, Any]:
     cfg = rs.load_runtime_streams()
-    busy = 0
-    try:
-        from app.db import session_scope
-        from app.services.gen_queue import gen_queue_busy_count
+    from app.services.node_jobs import active_node_jobs
+    from app.services.step_cancel import active_advance_count
 
-        async with session_scope() as session:
-            busy = await gen_queue_busy_count(session)
-    except Exception:  # noqa: BLE001
-        busy = 0
+    # Нагрузка = продвижения проектов + параллельные ноды: они делят один
+    # бюджет, и панель должна показывать занятость именно его.
+    busy = active_advance_count() + active_node_jobs()
     return {
         **cfg,
         "worker_busy": busy,
@@ -53,4 +50,7 @@ async def patch_runtime_streams(body: RuntimeStreamsPatch, request: Request) -> 
 
         await require_engine_admin(request)
     rs.save_runtime_streams(changes)
+    from app.services.pipeline_worker import wake_worker
+
+    wake_worker()
     return await get_runtime_streams()

@@ -175,6 +175,7 @@ _OP_RU = {
     "image_regen_prompt": "новый промт картинки кадра {n}",
     "image_regen_correction": "исправление картинки кадра {n}",
     "image_ai_change": "ИИ-правка картинки кадра {n}",
+    "image_free_describe": "свободное описание картинки кадра {n}",
     "video_regen": "видео кадра {n} заново",
     "video_regen_prompt": "новый промт видео кадра {n}",
     "video_ai_change": "ИИ-правка видео кадра {n}",

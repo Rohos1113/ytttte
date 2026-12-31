@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useT } from "@/i18n/provider";
 import { subscribeWS } from "@/lib/api";
 import {
   listChatNotices,
@@ -15,6 +16,7 @@ import {
 const CATCH_UP_MS = 60_000;
 
 export function useChatNotices(projectId: number | null) {
+  const t = useT("orchestrator");
   const [notices, setNotices] = useState<ChatNotice[]>([]);
   const [loadError, setLoadError] = useState("");
   const lastId = useRef(0);
@@ -44,7 +46,7 @@ export function useChatNotices(projectId: number | null) {
         }));
         setLoadError("");
       } catch {
-        if (alive) setLoadError("Уведомления сейчас не загрузились. Они появятся, когда сервер снова ответит.");
+        if (alive) setLoadError(t("Уведомления сейчас не загрузились. Они появятся, когда сервер снова ответит."));
       }
     };
 
@@ -73,7 +75,7 @@ export function useChatNotices(projectId: number | null) {
       document.removeEventListener("visibilitychange", onVisible);
       for (const off of unsubs) off();
     };
-  }, [absorb, projectId]);
+  }, [absorb, projectId, t]);
 
   const markRead = useCallback(async (id: number) => {
     setNotices((cur) => markNoticeReadLocal(cur, id));

@@ -7,6 +7,7 @@ import {
 } from "@/lib/action-layer";
 import {attachmentHint, clarificationOptions, clarificationQuestion, RESEND_WITH_FILES} from "@/lib/clarification-view";
 import {cn} from "@/lib/utils";
+import {useT} from "@/i18n/provider";
 
 const RISK_CLASS: Record<RiskTier, string> = {
   read: "border-white/20 text-white/70",
@@ -16,8 +17,9 @@ const RISK_CLASS: Record<RiskTier, string> = {
 };
 
 export function RiskBadge({risk}: {risk: RiskTier | undefined}) {
-  if (!risk) return <span className="rounded border border-white/20 px-1.5 text-[10px] text-white/50">неизвестно</span>;
-  return <span className={cn("rounded border px-1.5 text-[10px]", RISK_CLASS[risk])}>{RISK_LABEL_RU[risk]}</span>;
+  const tr = useT("orchestrator");
+  if (!risk) return <span className="rounded border border-white/20 px-1.5 text-[10px] text-white/50">{tr("неизвестно")}</span>;
+  return <span className={cn("rounded border px-1.5 text-[10px]", RISK_CLASS[risk])}>{tr(RISK_LABEL_RU[risk])}</span>;
 }
 
 interface Props {
@@ -40,16 +42,17 @@ export function PlanCard(props: Props) {
 }
 
 function ClarificationCard({plan, onDismiss, onClarify, clarifying, clarifyError, hasFiles, onResend, onRetry}: Props) {
+  const tr = useT("orchestrator");
   const titles = useActionTitles();
   const question = clarificationQuestion(plan);
   const options = clarificationOptions(plan);
   const attach = plan.attachment_request;
   return (
-    <section aria-label="Уточнение" data-testid="action-plan-card" className="space-y-2 rounded border border-amber-400/30 bg-amber-500/10 p-2 text-xs">
-      <p className="font-semibold text-amber-100">Планировщик просит уточнить запрос. План не создан, ничего не запущено.</p>
+    <section aria-label={tr("Уточнение")} data-testid="action-plan-card" className="space-y-2 rounded border border-amber-400/30 bg-amber-500/10 p-2 text-xs">
+      <p className="font-semibold text-amber-100">{tr("Планировщик просит уточнить запрос. План не создан, ничего не запущено.")}</p>
       {question && <p className="text-amber-50/90" data-testid="clarification-question">{question}</p>}
       {options.length > 0 && onClarify && (
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Варианты ответа" data-testid="clarification-options">
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label={tr("Варианты ответа")} data-testid="clarification-options">
           {options.map((o) => (
             <Button key={o} type="button" size="sm" variant="outline" className="h-7 border-amber-400/50 text-xs text-amber-50"
               disabled={clarifying} onClick={() => onClarify(o)}>
@@ -72,17 +75,18 @@ function ClarificationCard({plan, onDismiss, onClarify, clarifying, clarifyError
       {plan.retryable && onRetry && (
         <Button type="button" size="sm" variant="outline" className="h-7 border-amber-400/50 text-xs text-amber-50"
           data-testid="planner-retry" disabled={clarifying} onClick={onRetry}>
-          Повторить
+          {tr("Повторить")}
         </Button>
       )}
-      {clarifying && <p className="text-white/60" data-testid="clarification-busy">Составляю план с уточнением…</p>}
+      {clarifying && <p className="text-white/60" data-testid="clarification-busy">{tr("Составляю план с уточнением…")}</p>}
       {clarifyError && <p role="alert" className="text-red-300">{clarifyError}</p>}
-      <Button size="sm" variant="ghost" className="h-7 text-xs" disabled={clarifying} onClick={onDismiss}>Закрыть</Button>
+      <Button size="sm" variant="ghost" className="h-7 text-xs" disabled={clarifying} onClick={onDismiss}>{tr("Закрыть")}</Button>
     </section>
   );
 }
 
 function PlanCardInner({plan, preview, busyElsewhere, onStarted, onDismiss}: Props & {preview: PlanPreview}) {
+  const tr = useT("orchestrator");
   const titles = useActionTitles();
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -110,14 +114,14 @@ function PlanCardInner({plan, preview, busyElsewhere, onStarted, onDismiss}: Pro
   const unknownCost = (preview.cost?.unknown_steps ?? 0) > 0;
 
   return (
-    <section aria-label="Предпросмотр плана" data-testid="action-plan-card" className="space-y-2 rounded border border-white/10 p-2 text-xs">
+    <section aria-label={tr("Предпросмотр плана")} data-testid="action-plan-card" className="space-y-2 rounded border border-white/10 p-2 text-xs">
       <div className="flex items-center justify-between gap-2">
-        <h5 className="font-semibold text-white/85">План до выполнения · ничего ещё не запущено</h5>
+        <h5 className="font-semibold text-white/85">{tr("План до выполнения · ничего ещё не запущено")}</h5>
         <RiskBadge risk={preview.risk_max} />
       </div>
       {plan.explanation_ru && <p className="text-white/70">{plan.explanation_ru}</p>}
       {preview.steps.length === 0 ? (
-        <p className="text-white/50">Модель не предложила ни одного шага.</p>
+        <p className="text-white/50">{tr("Модель не предложила ни одного шага.")}</p>
       ) : (
         <ol className="space-y-1.5">
           {preview.steps.map((s) => {
@@ -132,9 +136,9 @@ function PlanCardInner({plan, preview, busyElsewhere, onStarted, onDismiss}: Pro
                   <span className="text-white/60">{formatStepCost(s)}</span>
                 </div>
                 <p className="text-white/45">{describeParams(params)}</p>
-                {s.cost?.basis && s.spends_money && <p className="text-white/35">Основание оценки: {s.cost.basis}</p>}
-                {s.errors.map((er, i) => <p key={`e${i}`} className="text-red-300">Ошибка: {serverTextRu(er)}</p>)}
-                {s.precondition_failures.map((f) => <p key={f.id} className="text-red-300">Не выполнено условие: {serverTextRu(f.reason)}</p>)}
+                {s.cost?.basis && s.spends_money && <p className="text-white/35">{tr("Основание оценки: {basis}", {basis: s.cost.basis})}</p>}
+                {s.errors.map((er, i) => <p key={`e${i}`} className="text-red-300">{tr("Ошибка: {text}", {text: serverTextRu(er)})}</p>)}
+                {s.precondition_failures.map((f) => <p key={f.id} className="text-red-300">{tr("Не выполнено условие: {text}", {text: serverTextRu(f.reason)})}</p>)}
               </li>
             );
           })}
@@ -142,25 +146,25 @@ function PlanCardInner({plan, preview, busyElsewhere, onStarted, onDismiss}: Pro
       )}
 
       <p className={cn(unknownCost ? "text-amber-200" : "text-white/75")}>
-        Стоимость всего плана: <strong>{total}</strong>
-        {preview.budget && preview.budget.cap_credits > 0 && <span className="text-white/45"> · потолок {preview.budget.cap_credits} кр., осталось {preview.budget.remaining_credits} кр.</span>}
+        {tr("Стоимость всего плана:")} <strong>{total}</strong>
+        {preview.budget && preview.budget.cap_credits > 0 && <span className="text-white/45">{" · "}{tr("потолок {cap} кр., осталось {remaining} кр.", {cap: preview.budget.cap_credits, remaining: preview.budget.remaining_credits})}</span>}
       </p>
-      {preview.budget && !preview.budget.fits && !unknownCost && <p role="alert" className="text-red-300">План не помещается в потолок расходов (код: over_budget).</p>}
-      {unknownCost && <p className="text-amber-200">Цена части платных шагов неизвестна: сервер не запустит такой план.</p>}
+      {preview.budget && !preview.budget.fits && !unknownCost && <p role="alert" className="text-red-300">{tr("План не помещается в потолок расходов (код: over_budget).")}</p>}
+      {unknownCost && <p className="text-amber-200">{tr("Цена части платных шагов неизвестна: сервер не запустит такой план.")}</p>}
 
       {warnings.length > 0 && (
         <div data-testid="plan-warnings" className="rounded border border-amber-400/40 bg-amber-500/10 p-1.5">
-          <p className="font-semibold text-amber-100">Предупреждения:</p>
+          <p className="font-semibold text-amber-100">{tr("Предупреждения:")}</p>
           <ul className="list-disc pl-4 text-amber-50/90">
-            {warnings.map((w, i) => <li key={`${w.index}-${i}`}>Шаг {w.index + 1}: {w.text}</li>)}
+            {warnings.map((w, i) => <li key={`${w.index}-${i}`}>{tr("Шаг {n}: {text}", {n: w.index + 1, text: w.text})}</li>)}
           </ul>
         </div>
       )}
       {erasures.length > 0 && (
         <div className="rounded border border-red-400/30 bg-red-500/10 p-1.5">
-          <p className="font-semibold text-red-200">Будет стёрто безвозвратно:</p>
+          <p className="font-semibold text-red-200">{tr("Будет стёрто безвозвратно:")}</p>
           <ul className="list-disc pl-4 text-red-100/90">
-            {erasures.map((d) => <li key={`${d.index}-${d.action_id}`}>Шаг {d.index + 1}: {d.text}</li>)}
+            {erasures.map((d) => <li key={`${d.index}-${d.action_id}`}>{tr("Шаг {n}: {text}", {n: d.index + 1, text: d.text})}</li>)}
           </ul>
         </div>
       )}
@@ -169,22 +173,22 @@ function PlanCardInner({plan, preview, busyElsewhere, onStarted, onDismiss}: Pro
       )}
 
       {confirming && (
-        <div role="alertdialog" aria-label="Подтверждение выполнения" className="space-y-1 rounded border border-amber-400/40 bg-amber-500/10 p-2 text-amber-50">
+        <div role="alertdialog" aria-label={tr("Подтверждение выполнения")} className="space-y-1 rounded border border-amber-400/40 bg-amber-500/10 p-2 text-amber-50">
           <p>
-            Вы подтверждаете выполнение шагов: {preview.steps.length}.
-            {` Стоимость: ${total.replace(/\.$/, "")}${spends ? " (будет потрачено)" : ""}.`}
+            {tr("Вы подтверждаете выполнение шагов: {n}.", {n: preview.steps.length})}
+            {` ${tr("Стоимость:")} ${total.replace(/\.$/, "")}${spends ? ` ${tr("(будет потрачено)")}` : ""}.`}
           </p>
           {warnings.length > 0 && (
-            <p>Учтите: {warnings.map((w) => w.text.replace(/\.$/, "")).join("; ")}.</p>
+            <p>{tr("Учтите:")} {warnings.map((w) => w.text.replace(/\.$/, "")).join("; ")}.</p>
           )}
           {erasures.length > 0 && (
-            <p>Будет стёрто: {erasures.map((d) => d.text.replace(/\.$/, "")).join("; ")}.</p>
+            <p>{tr("Будет стёрто:")} {erasures.map((d) => d.text.replace(/\.$/, "")).join("; ")}.</p>
           )}
           <div className="flex gap-2">
             <Button size="sm" variant="destructive" className="h-7 text-xs" data-testid="plan-confirm" disabled={busy || busyElsewhere} onClick={() => void go(true)}>
-              {busy ? "Выполняю…" : "Подтвердить"}
+              {busy ? tr("Выполняю…") : tr("Подтвердить")}
             </Button>
-            <Button size="sm" variant="outline" className="h-7 text-xs" disabled={busy} onClick={() => setConfirming(false)}>Назад</Button>
+            <Button size="sm" variant="outline" className="h-7 text-xs" disabled={busy} onClick={() => setConfirming(false)}>{tr("Назад")}</Button>
           </div>
         </div>
       )}
@@ -193,17 +197,17 @@ function PlanCardInner({plan, preview, busyElsewhere, onStarted, onDismiss}: Pro
         <div className="flex flex-wrap items-center gap-2">
           {hasId && canRunWithoutApproval(preview) && (
             <Button size="sm" className="h-7 text-xs" disabled={busy || busyElsewhere} onClick={() => void go(false)}>
-              {busy ? "Запускаю…" : "Выполнить"}
+              {busy ? tr("Запускаю…") : tr("Выполнить")}
             </Button>
           )}
           {hasId && preview.needs_approval && (
             <Button size="sm" variant="outline" className="h-7 border-amber-400/50 text-xs text-amber-100"
               disabled={busy || busyElsewhere || !canApprove(preview)} onClick={() => setConfirming(true)}>
-              Подтвердить и выполнить…
+              {tr("Подтвердить и выполнить…")}
             </Button>
           )}
-          <Button size="sm" variant="ghost" className="h-7 text-xs" data-testid="plan-reject" disabled={busy} onClick={onDismiss}>Отклонить</Button>
-          {busyElsewhere && <span className="text-white/45">Дождитесь окончания текущего плана.</span>}
+          <Button size="sm" variant="ghost" className="h-7 text-xs" data-testid="plan-reject" disabled={busy} onClick={onDismiss}>{tr("Отклонить")}</Button>
+          {busyElsewhere && <span className="text-white/45">{tr("Дождитесь окончания текущего плана.")}</span>}
         </div>
       )}
       {error && <p role="alert" className="text-red-300">{error}</p>}

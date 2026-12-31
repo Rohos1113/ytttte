@@ -20,7 +20,13 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -83,6 +89,53 @@ class BalanceOut(BaseModel):
     held_micro: int = 0
     free_tier: FreeTierOut = FreeTierOut()
     entries: list[dict] = []
+
+
+class LedgerEntryOut(BaseModel):
+    """Одна проводка леджера. ``delta_credits`` — БЕЗ знака (знак в ``delta_micro``)."""
+
+    id: str
+    kind: str
+    delta_micro: int
+    delta_credits: str
+    memo: str | None = None
+    project_id: int | None = None
+    project_title: str | None = None
+    step_code: str | None = None
+    ref_table: str | None = None
+    created_at: str
+    balance_after_micro: int | None = None
+    status: str | None = None
+    ref_ids: list = []
+
+
+class LedgerSummaryOut(BaseModel):
+    """Сводка по ВСЕМ проводкам под фильтром, а не только по странице."""
+
+    spent_micro: int
+    spent_credits: str
+    topup_micro: int
+    topup_credits: str
+    promo_micro: int
+    promo_credits: str
+    released_micro: int
+    released_credits: str
+    balance_micro: int
+    balance_credits: str
+    held_micro: int
+    held_credits: str
+
+
+class LedgerResponse(BaseModel):
+    """История денег от леджера: проводки, страница, итог и состояние счёта."""
+
+    enabled: bool
+    unlimited: bool
+    entries: list[LedgerEntryOut]
+    total: int
+    limit: int
+    offset: int
+    summary: LedgerSummaryOut
 
 
 @router.get("/projects/{project_id}/steps/video/options")
@@ -286,6 +339,300 @@ async def balance(limit: int = 20, session: AsyncSession = Depends(get_session))
             }
             for r in rows
         ],
+    )
+
+
+_LEDGER_KINDS = ("topup", "settle", "release", "refund", "adjust", "promo")
+_LEDGER_STATUS = {
+    "settle": "charged",
+    "release": "released",
+    "promo": "free",
+    "topup": "topup",
+    "refund": "refunded",
+    "adjust": "adjusted",
+}
+
+
+def _ledger_bound(raw: str, *, is_end: bool) -> tuple[Any, bool] | None:
+    """Граница периода для леджера: день МСК или ISO-время (naive = UTC).
+
+    Возвращает ``(dt_naive_utc, date_only)``. Для даты ``to`` это начало
+    следующего дня (граница исключающая), чтобы день входил целиком.
+    """
+    from datetime import date as date_cls
+    from datetime import datetime, time, timedelta, timezone
+
+    text = (raw or "").strip()
+    if not text:
+        return None
+    msk = timezone(timedelta(hours=3))
+    try:
+        day = date_cls.fromisoformat(text)
+    except ValueError:
+        day = None
+    if day is not None:
+        base = datetime.combine(day + timedelta(days=1) if is_end else day, time.min, tzinfo=msk)
+        return base.astimezone(timezone.utc).replace(tzinfo=None), True
+    iso = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        dt = datetime.fromisoformat(iso)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"неверная дата: {raw!r}") from None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt, False
+
+
+def _ledger_kinds(raw: str | None) -> list[str] | None:
+    """CSV kind → список. ``None`` — без фильтра; незнакомый kind — 400."""
+    parts = [p.strip().lower() for p in str(raw or "").split(",") if p.strip()]
+    if not parts or "all" in parts:
+        return None
+    unknown = [p for p in parts if p not in _LEDGER_KINDS]
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail=f"неизвестный вид проводки: {', '.join(unknown)} (доступно: {', '.join(_LEDGER_KINDS)})",
+        )
+    # Порядок сохраняем, дубли убираем.
+    return list(dict.fromkeys(parts))
+
+
+@router.get("/billing/ledger", response_model=LedgerResponse)
+async def billing_ledger(
+    kind: str | None = None,
+    project_id: int | None = None,
+    from_: str | None = Query(None, alias="from"),
+    to: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+    session: AsyncSession = Depends(get_session),
+) -> LedgerResponse:
+    """Леджер-first история денег: проводки, фильтры, итог и состояние счёта.
+
+    Единственный источник правды по списаниям — `credit_entries`. В отличие
+    от `usage-history` (оценка по журналам вызовов), здесь видны реальные
+    проводки: пополнения, списания, снятые резервы, возвраты, корректировки и
+    промо. Поэтому «Списания» в интерфейсе считаются по леджеру, а не по
+    оценке, и не показывают ошибки/бесплатные шаги как минус.
+
+    **Фильтры.** ``kind`` — один вид или CSV (`settle`, `topup`, ...);
+    ``project_id`` — проект проводки; ``from``/``to`` — день МСК
+    (`YYYY-MM-DD`, включительно) или ISO-время (naive считается UTC).
+    ``total`` и ``summary`` считаются по ВСЕМ подходящим проводкам, а не по
+    странице. ``limit`` — 1..200 (по умолчанию 50).
+
+    **Режимы.** У участника ``enabled=true, unlimited=false``. У админа и в
+    режиме владельца кассы нет: ``enabled=false, unlimited=true``, но история
+    не пустая — у владельца это системный счёт (`_OWNER_TENANT`), у админа —
+    его собственный (обычно без проводок). Владелец не должен видеть пустую
+    историю только потому, что у него нет личности: его пополнения лежат на
+    системном счёте.
+
+    ``balance_after_micro`` — бегущий итог по всем проводкам арендатора
+    (включая те, что не попали в фильтр), чтобы «остаток после» был правдой.
+    """
+    from datetime import datetime as _dt
+    from typing import Any  # noqa: F401
+
+    from sqlalchemy import case, func, select
+
+    from app.models import CreditAccount, CreditEntry, CreditHold, Project
+    from app.services.credits import format_credits
+    from app.services.studio_auth import current_is_admin
+    from app.services.tenant import current_tenant
+
+    tenant = current_tenant()
+    admin = current_is_admin()
+    owner_mode = tenant is None
+    if owner_mode:
+        from app.web.routers.crypto_payments import _OWNER_TENANT
+
+        owner_ids = [_OWNER_TENANT, _OWNER_TENANT.replace("-", "")]
+        scope = CreditEntry.tenant_id.in_(owner_ids)
+        target = owner_ids[-1]
+    else:
+        owner_ids = []
+        scope = CreditEntry.tenant_id == tenant
+        target = tenant
+
+    kinds = _ledger_kinds(kind)
+    filters: list[Any] = [scope]
+    if kinds:
+        filters.append(CreditEntry.kind.in_(kinds))
+    if project_id is not None:
+        filters.append(CreditEntry.project_id == int(project_id))
+
+    from_bound = _ledger_bound(from_, is_end=False) if from_ else None
+    to_bound = _ledger_bound(to, is_end=True) if to else None
+    from_dt = from_bound[0] if from_bound else None
+    to_dt = to_bound[0] if to_bound else None
+    to_date_only = bool(to_bound[1]) if to_bound else False
+    if from_dt is not None and to_dt is not None:
+        if to_date_only:
+            if from_dt >= to_dt:
+                raise HTTPException(status_code=400, detail="from позже to")
+        elif from_dt > to_dt:
+            raise HTTPException(status_code=400, detail="from позже to")
+    if from_dt is not None:
+        filters.append(CreditEntry.created_at >= from_dt)
+    if to_dt is not None:
+        filters.append(CreditEntry.created_at < to_dt if to_date_only else CreditEntry.created_at <= to_dt)
+
+    limit_eff = max(1, min(int(limit), 200))
+    offset_eff = max(0, int(offset))
+
+    total = int(
+        (
+            await session.execute(select(func.count()).select_from(CreditEntry).where(*filters))
+        ).scalar_one()
+    )
+
+    # Бегущий итог считаем по всем проводкам арендатора ДО фильтров, иначе
+    # «остаток после» в отфильтрованной истории был бы не остатком.
+    running = func.sum(CreditEntry.delta_micro).over(
+        order_by=(CreditEntry.created_at.asc(), CreditEntry.id.asc()),
+        rows=(None, 0),
+    ).label("balance_after_micro")
+    tenant_ledger = select(CreditEntry.id.label("entry_id"), running).where(scope).subquery()
+    page_stmt = (
+        select(CreditEntry, tenant_ledger.c.balance_after_micro)
+        .join(tenant_ledger, tenant_ledger.c.entry_id == CreditEntry.id)
+        .where(*filters)
+        .order_by(CreditEntry.created_at.desc(), CreditEntry.id.desc())
+        .limit(limit_eff)
+        .offset(offset_eff)
+    )
+    page = (await session.execute(page_stmt)).all()
+
+    project_ids = {int(e.project_id) for e, _ in page if e.project_id}
+    titles: dict[int, str] = {}
+    if project_ids:
+        title_rows = (
+            await session.execute(select(Project.id, Project.title).where(Project.id.in_(project_ids)))
+        ).all()
+        titles = {int(pid): str(title or "") for pid, title in title_rows}
+
+    def _credits(micro: int) -> str:
+        return format_credits(int(micro), rounding="down")
+
+    entries = [
+        LedgerEntryOut(
+            id=str(e.id),
+            kind=str(e.kind or ""),
+            delta_micro=int(e.delta_micro or 0),
+            delta_credits=_credits(abs(int(e.delta_micro or 0))),
+            memo=(e.memo or None),
+            project_id=int(e.project_id) if e.project_id is not None else None,
+            project_title=titles.get(int(e.project_id)) if e.project_id else None,
+            step_code=(e.step_code or None),
+            ref_table=(e.ref_table or None),
+            created_at=e.created_at.isoformat() if e.created_at else "",
+            balance_after_micro=int(balance) if balance is not None else None,
+            status=_LEDGER_STATUS.get(str(e.kind or "")),
+            ref_ids=list(e.ref_ids or []),
+        )
+        for e, balance in page
+    ]
+
+    # Сводка по всем отфильтрованным проводкам.
+    agg = (
+        await session.execute(
+            select(
+                func.coalesce(
+                    func.sum(
+                        case(
+                            (
+                                CreditEntry.kind.in_(("settle", "refund", "adjust")),
+                                CreditEntry.delta_micro,
+                            ),
+                            else_=0,
+                        )
+                    ),
+                    0,
+                ),
+                func.coalesce(
+                    func.sum(case((CreditEntry.kind == "topup", CreditEntry.delta_micro), else_=0)), 0
+                ),
+                func.coalesce(
+                    func.sum(case((CreditEntry.kind == "promo", CreditEntry.delta_micro), else_=0)), 0
+                ),
+            ).where(*filters)
+        )
+    ).one()
+    spent_micro = -int(agg[0] or 0)
+    topup_micro = int(agg[1] or 0)
+    promo_micro = int(agg[2] or 0)
+
+    # Снятые резервы: сумма самого резерва по release-проводкам (delta у них 0,
+    # поэтому сумму движения денег из проводки не узнать — берём из холда).
+    released_micro = int(
+        (
+            await session.execute(
+                select(func.coalesce(func.sum(CreditHold.amount_micro), 0))
+                .select_from(CreditEntry)
+                .join(CreditHold, CreditHold.id == CreditEntry.hold_id)
+                .where(*filters, CreditEntry.kind == "release")
+            )
+        ).scalar_one()
+    )
+
+    if owner_mode:
+        balance_micro = int(
+            (
+                await session.execute(
+                    select(func.coalesce(func.sum(CreditAccount.balance_micro), 0)).where(
+                        CreditAccount.tenant_id.in_(owner_ids)
+                    )
+                )
+            ).scalar_one()
+        )
+        held_micro = int(
+            (
+                await session.execute(
+                    select(func.coalesce(func.sum(CreditHold.amount_micro), 0)).where(
+                        CreditHold.tenant_id.in_(owner_ids), CreditHold.state == "held"
+                    )
+                )
+            ).scalar_one()
+        )
+    else:
+        from app.services.credit_ledger import balance_micro as _balance_micro
+
+        balance_micro = int(await _balance_micro(session, target))
+        held_micro = int(
+            (
+                await session.execute(
+                    select(func.coalesce(func.sum(CreditHold.amount_micro), 0)).where(
+                        CreditHold.tenant_id == target, CreditHold.state == "held"
+                    )
+                )
+            ).scalar_one()
+        )
+
+    unlimited = owner_mode or admin
+    enabled = not unlimited
+    return LedgerResponse(
+        enabled=enabled,
+        unlimited=unlimited,
+        entries=entries,
+        total=total,
+        limit=limit_eff,
+        offset=offset_eff,
+        summary=LedgerSummaryOut(
+            spent_micro=spent_micro,
+            spent_credits=_credits(spent_micro),
+            topup_micro=topup_micro,
+            topup_credits=_credits(topup_micro),
+            promo_micro=promo_micro,
+            promo_credits=_credits(promo_micro),
+            released_micro=released_micro,
+            released_credits=_credits(released_micro),
+            balance_micro=balance_micro,
+            balance_credits=_credits(balance_micro),
+            held_micro=held_micro,
+            held_credits=_credits(held_micro),
+        ),
     )
 
 
@@ -521,6 +868,10 @@ class RecentUsageEntry(BaseModel):
     status: str
     duration_sec: int | None = None
     preview_url: str | None = None
+    #: Явная классификация: списано ли на самом деле и почему нет.
+    charged: bool = True
+    charge_reason: str = ""
+    free: bool = False
 
 
 class UsageSummary(BaseModel):
@@ -528,6 +879,19 @@ class UsageSummary(BaseModel):
     total_spent_micro: int
     total_cost_usd: float | None = None
     by_kind: dict[str, KindSummaryItem]
+    #: Суммы по леджеру (факт), а не оценка по журналам вызовов.
+    spent_micro: int = 0
+    spent_credits: str = "0"
+    topup_micro: int = 0
+    topup_credits: str = "0"
+    promo_micro: int = 0
+    promo_credits: str = "0"
+    released_micro: int = 0
+    released_credits: str = "0"
+    balance_micro: int = 0
+    balance_credits: str = "0"
+    held_micro: int = 0
+    held_credits: str = "0"
 
 
 class UsageHistoryResponse(BaseModel):
@@ -624,6 +988,8 @@ def _clean_model_name(raw: str) -> tuple[str, str]:
         "nano-banana-pro": "Nano Banana Pro",
         "nano-banana": "Nano Banana",
         "seedream-5-pro": "Seedream 5 Pro",
+        "seedream-5.5": "Seedream 5.5",
+        "gemini-nano-banana-3": "Gemini Nano Banana 3",
         "z-image": "Z-Image",
         "qwen3-image": "Alibaba Qwen Image 3",
         "alibaba-qwen-image-3": "Alibaba Qwen Image 3",
@@ -695,6 +1061,175 @@ def _unit_label(kind: str, unit: str = "") -> str:
     return unit or "шт."
 
 
+def _usage_ref_targets(entry: Any) -> list[tuple[str, int]]:
+    """Какие вызовы (`media` / `llm`) упоминает проводка леджера.
+
+    Новые проводки хранят типизированные ссылки `{"table", "id"}`. Старые
+    голые id разбираем по `ref_table`: точная подсказка сужает до одного
+    журнала, пустая или смешанная — как раньше, оба (иначе старые списания
+    потеряют привязку, а новые не должны цеплять одноимённый чужой вызов).
+    """
+    raw = list(getattr(entry, "ref_ids", None) or [])
+    hint = str(getattr(entry, "ref_table", "") or "").lower()
+    hint_media = "media" in hint
+    hint_llm = "llm" in hint
+    out: list[tuple[str, int]] = []
+    for ref in raw:
+        if isinstance(ref, dict):
+            table = str(ref.get("table", ref.get("t", ref.get("type", "")))).lower()
+            try:
+                row_id = int(ref.get("id", ref.get("row_id", 0)) or 0)
+            except (TypeError, ValueError):
+                row_id = 0
+            if not row_id:
+                continue
+            if "media" in table:
+                out.append(("media", row_id))
+            elif "llm" in table:
+                out.append(("llm", row_id))
+            continue
+        try:
+            row_id = int(ref or 0)
+        except (TypeError, ValueError):
+            row_id = 0
+        if not row_id:
+            continue
+        if hint_media and not hint_llm:
+            out.append(("media", row_id))
+        elif hint_llm and not hint_media:
+            out.append(("llm", row_id))
+        else:
+            out.extend((("media", row_id), ("llm", row_id)))
+    return out
+
+
+def _usage_call_evidence(
+    ce_rows: list[Any],
+) -> tuple[
+    dict[tuple[str, int], Any],
+    dict[tuple[str, int], Any],
+    dict[tuple[str, int], Any],
+]:
+    """Карты «вызов → проводка»: списание, промо и снятый резерв."""
+    settle: dict[tuple[str, int], Any] = {}
+    promo: dict[tuple[str, int], Any] = {}
+    release: dict[tuple[str, int], Any] = {}
+    for entry in ce_rows:
+        kind = str(getattr(entry, "kind", "") or "").lower()
+        target = {"settle": settle, "promo": promo, "release": release}.get(kind)
+        if target is None:
+            continue
+        for key in _usage_ref_targets(entry):
+            target.setdefault(key, entry)
+    return settle, promo, release
+
+
+def _usage_parse_utc(raw: Any) -> datetime | None:
+    """ISO/«ГГГГ-ММ-ДД ЧЧ:ММ:СС» → naive UTC (как хранится в БД)."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    iso = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        dt = datetime.fromisoformat(iso)
+    except ValueError:
+        try:
+            dt = datetime.fromisoformat(text.replace(" ", "T"))
+        except ValueError:
+            return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+def _usage_sidecar_ids(g: dict[str, Any]) -> set[str]:
+    """Идентификаторы sidecar'а: id, job_id, имя файла и числа из raw_url."""
+    ids: set[str] = set()
+    for key in ("id", "job_id"):
+        val = str(g.get(key) or "").strip()
+        if val:
+            ids.add(val)
+            if val.startswith("gen-"):
+                ids.add(val[4:])
+    raw_url = str(g.get("raw_url") or "")
+    ids.update(re.findall(r"\d{4,}", raw_url))
+    path = str(g.get("path") or "")
+    if path:
+        stem = Path(path).stem
+        if stem:
+            ids.add(stem)
+            if stem.startswith("gen-"):
+                ids.add(stem[4:])
+    return ids
+
+
+def _usage_sidecar_matches_media(g: dict[str, Any], media_calls: list[Any]) -> bool:
+    """Sidecar — тот же вызов, что уже пришёл из `media_calls`?
+
+    Сначала точные id (`external_id`, id вызова, числа из raw_url). Если их
+    нет — мягкое совпадение по времени (±15с), модели, провайдеру и проекту.
+    Раньше сверяли только `job_id`/`id` с `external_id`, поэтому один и тот
+    же вызов показывался дважды и удваивал «оценку».
+    """
+    ids = _usage_sidecar_ids(g)
+    for mc in media_calls:
+        if str(mc.id) in ids:
+            return True
+        if mc.external_id and str(mc.external_id) in ids:
+            return True
+
+    g_at = _usage_parse_utc(g.get("created_at") or g.get("started_at"))
+    if g_at is None:
+        return False
+    g_model = _clean_model_name(str(g.get("model") or "unknown"))[0].lower()
+    g_provider = str(g.get("provider") or "outsee").lower()
+    params = g.get("params") if isinstance(g.get("params"), dict) else {}
+    try:
+        g_pid = int(params.get("project_id")) if params.get("project_id") is not None else None
+    except (TypeError, ValueError):
+        g_pid = None
+    for mc in media_calls:
+        if mc.created_at is None:
+            continue
+        if g_pid is not None and (mc.project_id is None or int(mc.project_id) != g_pid):
+            continue
+        if _clean_model_name(str(mc.model or "unknown"))[0].lower() != g_model:
+            continue
+        if str(mc.provider or "outsee").lower() != g_provider:
+            continue
+        if abs((mc.created_at - g_at).total_seconds()) <= 15:
+            return True
+    return False
+
+
+def _usage_sidecar_quote(g: dict[str, Any]) -> tuple[float, float]:
+    """Смета sidecar'а: `quote.credits` / `quote.usd`. Нет сметы — (0, 0).
+
+    `list_generation_files` не отдаёт quote, поэтому читаем рядом лежащий
+    `.json` (только чтение). Выдуманные 500k/5M за «одну картинку» убраны:
+    без сметы вызов не списан и не должен рисовать минус.
+    """
+    quote = g.get("quote") if isinstance(g.get("quote"), dict) else {}
+    if not quote:
+        path = str(g.get("path") or "")
+        if path:
+            try:
+                side = Path(path).with_suffix(".json")
+                meta = json.loads(side.read_text(encoding="utf-8"))
+                quote = meta.get("quote") if isinstance(meta.get("quote"), dict) else {}
+            except (OSError, ValueError):
+                quote = {}
+    try:
+        credits = float(quote.get("credits") or 0.0)
+    except (TypeError, ValueError):
+        credits = 0.0
+    try:
+        usd = float(quote.get("usd") or 0.0)
+    except (TypeError, ValueError):
+        usd = 0.0
+    return credits, usd
+
+
 @router.get("/billing/usage-history", response_model=UsageHistoryResponse)
 async def usage_history(
     project_id: int | None = None,
@@ -707,13 +1242,14 @@ async def usage_history(
     """История расходов и использования всех моделей (изображения, видео, аудио, LLM)."""
     from typing import Any
 
-    from sqlalchemy import or_, select
+    from sqlalchemy import func, or_, select
 
-    from app.models import CreditEntry, LlmCall, MediaCall, Project
+    from app.models import CreditAccount, CreditEntry, CreditHold, LlmCall, MediaCall, Project
     from app.services.credits import MICRO, format_credits, price_micro
     from app.services.generation_storage import list_generation_files
     from app.services.studio_auth import current_is_admin
     from app.services.tenant import current_tenant
+    from app.settings import settings
 
     tenant = current_tenant()
     is_admin = current_is_admin() or (tenant is None)
@@ -773,153 +1309,208 @@ async def usage_history(
     # Агрегаты по моделям
     models_dict: dict[str, dict[str, Any]] = {}
     recent_entries: list[RecentUsageEntry] = []
-    seen_external_ids: set[str] = set()
+    owner_mode = tenant is None
+    accounts_on = bool(getattr(settings, "accounts_enabled", False))
+    settle_refs, promo_refs, release_refs = _usage_call_evidence(list(ce_rows))
 
+    # Сначала собираем все вызовы, потом размечаем их по леджеру: списание
+    # относится к конкретным строкам, а не ко всей оценке журнала.
+    call_records: list[dict[str, Any]] = []
     for mc in mc_rows:
-        if mc.external_id:
-            seen_external_ids.add(str(mc.external_id))
         raw_model, display_name = _clean_model_name(mc.model or "unknown")
         m_kind = (mc.kind or "image").lower()
         if m_kind == "tts":
             m_kind = "audio"
-        key = f"{m_kind}:{raw_model}"
-
         # Себестоимость может быть неизвестна (`unpriced`): не врём нулём —
         # admin увидит «—», а не «$0.00, значит бесплатно».
         cost_val = None if mc.unpriced else float(mc.cost_usd or 0.0)
-        if cost_val is not None and cost_val > 0:
-            micro = price_micro(cost_val)
-        elif m_kind == "image":
-            micro = 500_000
-        elif m_kind == "video":
-            micro = int(max(1.0, float(mc.units or 1.0)) * 625_000)
-        else:
-            micro = 500_000
+        est_micro = price_micro(cost_val) if cost_val and cost_val > 0 else 0
+        ref = ("media", int(mc.id))
+        call_records.append(
+            {
+                "table": "media",
+                "id": f"mc-{mc.id}",
+                "kind": m_kind,
+                "raw_model": raw_model,
+                "display_name": display_name,
+                "provider": mc.provider or "outsee",
+                "cost_val": cost_val,
+                "unpriced": bool(mc.unpriced) or cost_val is None,
+                "est_micro": est_micro,
+                "ok": mc.result == "ok",
+                "created_at": mc.created_at.isoformat() if mc.created_at else "",
+                "duration_sec": int(mc.duration_ms / 1000) if mc.duration_ms else None,
+                "units": round(float(mc.units or 0.0), 1),
+                "unit": mc.unit or "",
+                "settle_ce": settle_refs.get(ref),
+                "promo_ce": promo_refs.get(ref),
+                "release_ce": release_refs.get(ref),
+            }
+        )
 
+    for llm in llm_rows:
+        raw_model, display_name = _clean_model_name(llm.served_model or llm.model or "unknown-llm")
+        # NULL = цена неизвестна (миграция 0018), ноль = реально бесплатный вызов.
+        cost_val = float(llm.cost_usd) if llm.cost_usd is not None else None
+        est_micro = price_micro(cost_val) if cost_val and cost_val > 0 else 0
+        tokens = int(llm.total_tokens or ((llm.prompt_tokens or 0) + (llm.completion_tokens or 0)))
+        ref = ("llm", int(llm.id))
+        call_records.append(
+            {
+                "table": "llm",
+                "id": f"llm-{llm.id}",
+                "kind": "llm",
+                "raw_model": raw_model,
+                "display_name": display_name,
+                "provider": "relay",
+                "cost_val": cost_val,
+                "unpriced": cost_val is None,
+                "est_micro": est_micro,
+                "ok": llm.result == "ok",
+                "created_at": llm.created_at.isoformat() if llm.created_at else "",
+                "duration_sec": int(llm.duration_ms / 1000) if llm.duration_ms else None,
+                "units": float(tokens),
+                "unit": "tokens",
+                "tokens": tokens,
+                "settle_ce": settle_refs.get(ref),
+                "promo_ce": promo_refs.get(ref),
+                "release_ce": release_refs.get(ref),
+            }
+        )
+
+    # Одна проводка `settle` может ссылаться на несколько вызовов. Делим
+    # фактическую сумму проводки между ними (пропорционально оценке, с
+    # точным остатком) — так сумма строк не разойдётся с леджером.
+    settle_groups: dict[int, list[dict[str, Any]]] = {}
+    for rec in call_records:
+        ce = rec["settle_ce"]
+        if ce is not None:
+            settle_groups.setdefault(id(ce), []).append(rec)
+    for group in settle_groups.values():
+        ce = group[0]["settle_ce"]
+        actual = abs(int(ce.delta_micro or 0))
+        if len(group) == 1:
+            group[0]["charged_micro"] = actual
+            continue
+        estimates = [int(r["est_micro"]) for r in group]
+        total_est = sum(estimates)
+        remaining = actual
+        for i, rec in enumerate(group):
+            if i == len(group) - 1:
+                alloc = remaining
+            elif total_est > 0:
+                alloc = min(remaining, int(round(actual * estimates[i] / total_est)))
+            else:
+                alloc = min(remaining, actual // len(group))
+            rec["charged_micro"] = alloc
+            remaining -= alloc
+
+    def _classify(rec: dict[str, Any]) -> tuple[bool, str, bool, int]:
+        """(charged, reason, free, micro) — списано ли вызов и почему."""
+        if not rec["ok"]:
+            return False, "not_charged_error", False, 0
+        if rec["settle_ce"] is not None:
+            return True, "charged", False, int(rec.get("charged_micro") or 0)
+        if rec["release_ce"] is not None:
+            return False, "not_charged_released", False, 0
+        if rec["promo_ce"] is not None:
+            return False, "free_tier", True, 0
+        if owner_mode:
+            return False, "not_charged_owner", False, 0
+        if is_admin and accounts_on:
+            return False, "not_charged_unlimited", False, 0
+        if rec["unpriced"]:
+            return False, "not_charged_unpriced", False, 0
+        return False, "not_charged_unlinked", False, 0
+
+    for rec in call_records:
+        charged, reason, free, micro = _classify(rec)
+        raw_model = rec["raw_model"]
+        display_name = rec["display_name"]
+        m_kind = rec["kind"]
+        key = f"{'llm' if rec['table'] == 'llm' else m_kind}:{raw_model}"
         entry = models_dict.setdefault(
             key,
             {
                 "model": raw_model,
                 "display_name": display_name,
                 "kind": m_kind,
-                "provider": mc.provider or "outsee",
+                "provider": rec["provider"],
                 "calls": 0,
                 "success_calls": 0,
                 "error_calls": 0,
                 "units": 0.0,
-                "unit": mc.unit or "",
+                "unit": rec["unit"],
                 "credits_spent_micro": 0,
                 "cost_usd": None,
             },
         )
         entry["calls"] += 1
-        if mc.result == "ok":
+        if rec["ok"]:
             entry["success_calls"] += 1
         else:
             entry["error_calls"] += 1
-        entry["units"] += float(mc.units or 0.0)
+        entry["units"] += float(rec["units"] or 0.0)
         entry["credits_spent_micro"] += micro
-        if cost_val is not None:
-            entry["cost_usd"] = (entry["cost_usd"] or 0.0) + cost_val
+        if rec["cost_val"] is not None:
+            entry["cost_usd"] = (entry["cost_usd"] or 0.0) + rec["cost_val"]
 
-        dur_s = int(mc.duration_ms / 1000) if mc.duration_ms else None
-        units_count = round(float(mc.units or 0.0), 1)
+        if rec["table"] == "llm":
+            tokens = int(rec["tokens"])
+            description = f"Текстовый запрос ({tokens:,} токенов)".replace(",", " ")
+            units_label = f"{tokens:,} токенов".replace(",", " ")
+        else:
+            units_count = rec["units"]
+            description = f"Генерация {m_kind} ({units_count} {_unit_label(m_kind, rec['unit'])})"
+            units_label = f"{units_count} {_unit_label(m_kind, rec['unit'])}"
+
         recent_entries.append(
             RecentUsageEntry(
-                id=f"mc-{mc.id}",
-                created_at=mc.created_at.isoformat() if mc.created_at else "",
+                id=rec["id"],
+                created_at=rec["created_at"],
                 kind=m_kind,
                 model=display_name,
-                provider=mc.provider or "outsee",
-                description=f"Генерация {m_kind} ({units_count} {_unit_label(m_kind, mc.unit)})",
-                units_label=f"{units_count} {_unit_label(m_kind, mc.unit)}",
-                credits_delta=f"-{format_credits(micro, rounding='up')}",
-                credits_delta_micro=-micro,
-                cost_usd=cost_val if is_admin else None,
-                status="ok" if mc.result == "ok" else "error",
-                duration_sec=dur_s,
-                preview_url=None,
-            )
-        )
-
-    for llm in llm_rows:
-        raw_model, display_name = _clean_model_name(llm.served_model or llm.model or "unknown-llm")
-        key = f"llm:{raw_model}"
-        # NULL = цена неизвестна (миграция 0018), ноль = реально бесплатный вызов.
-        cost_val = float(llm.cost_usd) if llm.cost_usd is not None else None
-        micro = price_micro(cost_val) if cost_val and cost_val > 0 else 0
-        tokens = int(llm.total_tokens or ((llm.prompt_tokens or 0) + (llm.completion_tokens or 0)))
-
-        entry = models_dict.setdefault(
-            key,
-            {
-                "model": raw_model,
-                "display_name": display_name,
-                "kind": "llm",
-                "provider": "relay",
-                "calls": 0,
-                "success_calls": 0,
-                "error_calls": 0,
-                "units": 0.0,
-                "unit": "tokens",
-                "credits_spent_micro": 0,
-                "cost_usd": None,
-            },
-        )
-        entry["calls"] += 1
-        if llm.result == "ok":
-            entry["success_calls"] += 1
-        else:
-            entry["error_calls"] += 1
-        entry["units"] += float(tokens)
-        entry["credits_spent_micro"] += micro
-        if cost_val is not None:
-            entry["cost_usd"] = (entry["cost_usd"] or 0.0) + cost_val
-
-        dur_s = int(llm.duration_ms / 1000) if llm.duration_ms else None
-        recent_entries.append(
-            RecentUsageEntry(
-                id=f"llm-{llm.id}",
-                created_at=llm.created_at.isoformat() if llm.created_at else "",
-                kind="llm",
-                model=display_name,
-                provider="relay",
-                description=f"Текстовый запрос ({tokens:,} токенов)".replace(",", " "),
-                units_label=f"{tokens:,} токенов".replace(",", " "),
+                provider=rec["provider"],
+                description=description,
+                units_label=units_label,
                 credits_delta=f"-{format_credits(micro, rounding='up')}" if micro > 0 else "0",
                 credits_delta_micro=-micro,
-                cost_usd=cost_val if is_admin else None,
-                status="ok" if llm.result == "ok" else "error",
-                duration_sec=dur_s,
+                cost_usd=rec["cost_val"] if is_admin else None,
+                status="ok" if rec["ok"] else "error",
+                duration_sec=rec["duration_sec"],
                 preview_url=None,
+                charged=charged,
+                charge_reason=reason,
+                free=free,
             )
         )
 
     for g in create_gens:
+        # Тот же вызов уже пришёл из media_calls — не показываем его дважды.
+        if _usage_sidecar_matches_media(g, mc_rows):
+            continue
         jid = str(g.get("job_id") or "")
         gid = str(g.get("id") or "").removeprefix("gen-")
-        if (jid and jid in seen_external_ids) or (gid and gid in seen_external_ids):
-            continue
 
         raw_model, display_name = _clean_model_name(str(g.get("model") or "unknown"))
         m_kind = str(g.get("kind") or "image").lower()
-        if m_kind == "audio":
-            m_kind = "audio"
         key = f"{m_kind}:{raw_model}"
 
-        quote = g.get("quote") or {}
-        cr_quote = float(quote.get("credits") or 0.0)
-        usd_quote = float(quote.get("usd") or 0.0)
-        if cr_quote > 0:
-            micro = int(cr_quote * MICRO)
-        elif usd_quote > 0:
-            micro = price_micro(usd_quote)
-        elif m_kind == "image":
-            micro = 500_000
-        elif m_kind == "video":
-            micro = 5_000_000
+        cr_quote, usd_quote = _usage_sidecar_quote(g)
+        quoted = cr_quote > 0 or usd_quote > 0
+        sidecar_cost = usd_quote if usd_quote > 0 else None
+        is_ok = g.get("status") == "done"
+
+        if not is_ok:
+            reason = "not_charged_error"
+        elif owner_mode:
+            reason = "not_charged_owner"
+        elif is_admin and accounts_on:
+            reason = "not_charged_unlimited"
+        elif not quoted:
+            reason = "not_charged_unpriced"
         else:
-            micro = 500_000
+            reason = "not_charged_unlinked"
 
         entry = models_dict.setdefault(
             key,
@@ -934,36 +1525,40 @@ async def usage_history(
                 "units": 0.0,
                 "unit": "item",
                 "credits_spent_micro": 0,
-                "cost_usd": 0.0,
+                "cost_usd": None,
             },
         )
         entry["calls"] += 1
-        is_ok = g.get("status") == "done"
         if is_ok:
             entry["success_calls"] += 1
         else:
             entry["error_calls"] += 1
         entry["units"] += 1.0
-        entry["credits_spent_micro"] += micro
-        entry["cost_usd"] += usd_quote
+        if sidecar_cost is not None:
+            entry["cost_usd"] = (entry["cost_usd"] or 0.0) + sidecar_cost
 
         prompt_str = str(g.get("prompt") or "")[:70]
         desc = f"Генерация {m_kind}: «{prompt_str}…»" if prompt_str else f"Генерация {m_kind} (Create)"
+        g_at = _usage_parse_utc(g.get("created_at") or g.get("started_at"))
+        created_at = g_at.isoformat() if g_at else str(g.get("created_at") or g.get("started_at") or "")
         recent_entries.append(
             RecentUsageEntry(
                 id=f"gen-{gid or jid}",
-                created_at=str(g.get("created_at") or g.get("started_at") or ""),
+                created_at=created_at,
                 kind=m_kind,
                 model=display_name,
                 provider=g.get("provider") or "kie",
                 description=desc,
                 units_label="1 кадр" if m_kind == "image" else ("1 клип" if m_kind == "video" else "1 трек"),
-                credits_delta=f"-{format_credits(micro, rounding='up')}",
-                credits_delta_micro=-micro,
-                cost_usd=usd_quote if is_admin else None,
+                credits_delta="0",
+                credits_delta_micro=0,
+                cost_usd=sidecar_cost if is_admin else None,
                 status="ok" if is_ok else "error",
                 duration_sec=g.get("elapsed_sec"),
                 preview_url=g.get("preview_url"),
+                charged=False,
+                charge_reason=reason,
+                free=False,
             )
         )
 
@@ -1063,6 +1658,86 @@ async def usage_history(
         for m in models_sorted
     ]
 
+    # Фактические суммы — по проводкам леджера (как /billing/ledger), а не по
+    # оценке журналов: иначе ошибки/бесплатные шаги/несвязанные вызовы снова
+    # превращаются в фантомные «списания».
+    ledger_spent_micro = -sum(
+        int(c.delta_micro or 0) for c in ce_rows if c.kind in ("settle", "refund", "adjust")
+    )
+    topup_micro = sum(int(c.delta_micro or 0) for c in ce_rows if c.kind == "topup")
+    promo_micro = sum(int(c.delta_micro or 0) for c in ce_rows if c.kind == "promo")
+    release_hold_ids = [c.hold_id for c in ce_rows if c.kind == "release" and c.hold_id]
+    released_micro = 0
+    if release_hold_ids:
+        released_micro = int(
+            (
+                await session.execute(
+                    select(func.coalesce(func.sum(CreditHold.amount_micro), 0)).where(
+                        CreditHold.id.in_(release_hold_ids)
+                    )
+                )
+            ).scalar_one()
+        )
+
+    if scope_all:
+        balance_micro = int(
+            (
+                await session.execute(
+                    select(func.coalesce(func.sum(CreditAccount.balance_micro), 0))
+                )
+            ).scalar_one()
+        )
+        held_micro = int(
+            (
+                await session.execute(
+                    select(func.coalesce(func.sum(CreditHold.amount_micro), 0)).where(
+                        CreditHold.state == "held"
+                    )
+                )
+            ).scalar_one()
+        )
+    elif owner_mode:
+        from app.web.routers.crypto_payments import _OWNER_TENANT
+
+        owner_ids = [_OWNER_TENANT, _OWNER_TENANT.replace("-", "")]
+        balance_micro = int(
+            (
+                await session.execute(
+                    select(func.coalesce(func.sum(CreditAccount.balance_micro), 0)).where(
+                        CreditAccount.tenant_id.in_(owner_ids)
+                    )
+                )
+            ).scalar_one()
+        )
+        held_micro = int(
+            (
+                await session.execute(
+                    select(func.coalesce(func.sum(CreditHold.amount_micro), 0)).where(
+                        CreditHold.tenant_id.in_(owner_ids), CreditHold.state == "held"
+                    )
+                )
+            ).scalar_one()
+        )
+    else:
+        balance_micro = int(
+            (
+                await session.execute(
+                    select(func.coalesce(func.sum(CreditAccount.balance_micro), 0)).where(
+                        CreditAccount.tenant_id == tenant
+                    )
+                )
+            ).scalar_one()
+        )
+        held_micro = int(
+            (
+                await session.execute(
+                    select(func.coalesce(func.sum(CreditHold.amount_micro), 0)).where(
+                        CreditHold.tenant_id == tenant, CreditHold.state == "held"
+                    )
+                )
+            ).scalar_one()
+        )
+
     paged_recent = recent_sorted[offset : offset + max(1, min(limit, 500))]
 
     return UsageHistoryResponse(
@@ -1071,6 +1746,18 @@ async def usage_history(
             total_spent_micro=total_spent_micro,
             total_cost_usd=round(total_cost_usd, 4) if (is_admin and cost_known) else None,
             by_kind=by_kind_map,
+            spent_micro=ledger_spent_micro,
+            spent_credits=format_credits(ledger_spent_micro, rounding="down"),
+            topup_micro=topup_micro,
+            topup_credits=format_credits(topup_micro, rounding="down"),
+            promo_micro=promo_micro,
+            promo_credits=format_credits(promo_micro, rounding="down"),
+            released_micro=released_micro,
+            released_credits=format_credits(released_micro, rounding="down"),
+            balance_micro=balance_micro,
+            balance_credits=format_credits(balance_micro, rounding="down"),
+            held_micro=held_micro,
+            held_credits=format_credits(held_micro, rounding="down"),
         ),
         models=models_out,
         recent=paged_recent,

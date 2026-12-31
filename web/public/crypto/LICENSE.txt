@@ -1,0 +1,4 @@
+Иконки монет: cryptocurrency-icons 0.18.1, лицензия CC0-1.0.
+Источник: https://github.com/spothq/cryptocurrency-icons
+Файлы взяты из svg/color/{btc,ltc,bch,eth,trx,bnb,pol,usdt,usdc,dai,xmr}.svg
+Изменений в самих логотипах нет.

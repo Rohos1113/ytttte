@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { FlowCanvas } from "@/components/canvas/flow-canvas";
 import {
@@ -13,12 +13,18 @@ import { AiNodeDialog } from "@/components/canvas/ai-node-dialog";
 import { AssetTray } from "@/components/studio/asset-tray";
 import { NodeStudio } from "@/components/studio/node-studio";
 import { api } from "@/lib/api";
+import { runProjectCommand } from "@/lib/project-command-state";
+import {
+  beginNodeStart,
+  cancelProjectPolls,
+  storeProjectDetail,
+} from "@/lib/project-run-cache";
 import { errorMessageFromUnknown } from "@/lib/error-message";
 import { gptTextSlotForNode, resolvePromptSlots, resolvePromptSlotsForNode, type NodePromptSlot } from "@/lib/node-prompts";
 import { isExcelGptNode, isShotsReportNode, EXCEL_GPT_STEP_CODE } from "@/lib/excel-gpt-config";
 import { withSlotVariant } from "@/lib/prompt-slot-storage";
 import { stepCodeForNodeType } from "@/lib/node-step-map";
-import { getNodeSpec } from "@/lib/node-catalog";
+import { getNodeSpec, isLightImageNodeType } from "@/lib/node-catalog";
 import { nodeTypeFromKey } from "@/lib/node-key";
 import { shouldShowStopBar } from "@/lib/project-running";
 import { useMontageBusy } from "@/hooks/use-montage-busy";
@@ -34,6 +40,7 @@ import {
 import { NodeResultPanel } from "@/components/canvas/node-result-panel";
 import { AssembleMontageBoard } from "@/components/canvas/assemble-montage-board";
 import { ShotMenuBoard } from "@/components/canvas/shot-menu-board";
+import { useT } from "@/i18n/provider";
 
 export function StudioWorkspace({
   projectId,
@@ -48,6 +55,7 @@ export function StudioWorkspace({
   studioOpen: boolean;
   onStudioOpenChange: (open: boolean) => void;
 }) {
+  const t = useT("studio-extra");
   const [assetTray, setAssetTray] = useState<{ kind: AssetTrayKind; nodeType: string } | null>(
     null,
   );
@@ -238,7 +246,7 @@ export function StudioWorkspace({
   useEffect(() => {
     const onOpenPrompts = (ev: Event) => {
       if (!projectId) {
-        toast.error("Сначала выберите проект");
+        toast.error(t("Сначала выберите проект"));
         return;
       }
       if (Date.now() < suppressStudioOpenUntil.current) {
@@ -255,12 +263,12 @@ export function StudioWorkspace({
       }>).detail ?? {};
       const nodeKey = d.nodeKey ?? selectedNodeKeyRef.current;
       if (!nodeKey) {
-        toast.error("Выберите ноду на канвасе");
+        toast.error(t("Выберите ноду на канвасе"));
         return;
       }
       const nodeType = nodeTypeFromKey(nodeKey);
       if (nodeType === "topic" && d.initialTab !== "settings") {
-        toast.message("У ноды «Тема» нет файловых промтов");
+        toast.message(t("У ноды «Тема» нет файловых промтов"));
         return;
       }
       setVMenuNodeKey(null);
@@ -268,56 +276,93 @@ export function StudioWorkspace({
     };
     window.addEventListener("studio-open-node-prompts", onOpenPrompts);
     return () => window.removeEventListener("studio-open-node-prompts", onOpenPrompts);
-  }, [projectId, openStudioInline]);
+  }, [projectId, openStudioInline, t]);
 
   const project = useQuery({
     queryKey: ["project", projectId],
     queryFn: () => api.getProject(projectId!),
     enabled: projectId != null,
     refetchInterval: (q) =>
-      shouldShowStopBar(q.state.data?.status, q.state.data?.generation_active) ? 1500 : false,
+      shouldShowStopBar(q.state.data?.status, q.state.data?.generation_active) ? 15000 : false,
   });
+
+  // Пока проект стоит, каждые 4–8 секунд опрашивать тяжёлые выборки незачем:
+  // они держат соединения и БД, и клик «Стоп/Запуск» ждёт за ними минуту.
+  // Во время работы обновляем часто, в покое — редко (+ WS/инвалидации).
+  const projectBusy = shouldShowStopBar(
+    project.data?.status,
+    project.data?.generation_active,
+  );
+
+  // Не запускаем восемь тяжёлых списков одновременно с /project и /run:
+  // они занимают все 6 соединений браузера и задерживают появление канваса.
+  // Ждём, пока проект и run один раз загрузятся, затем подтягиваем списки.
+  const runFetching = useIsFetching({ queryKey: ["project-run", projectId] });
+  const [auxReadyFor, setAuxReadyFor] = useState<number | null>(null);
+  useEffect(() => {
+    if (projectId != null && project.data && runFetching === 0) {
+      setAuxReadyFor(projectId);
+    }
+  }, [projectId, project.data, runFetching]);
+  const auxEnabled = projectId != null && auxReadyFor === projectId;
 
   const hitlList = useQuery({
     queryKey: ["hitl", projectId],
-    queryFn: () => api.listProjectHitl(projectId!),
-    enabled: projectId != null,
-    refetchInterval: 4000,
+    queryFn: ({ signal }) => api.listProjectHitl(projectId!, { signal }),
+    enabled: auxEnabled,
+    refetchInterval: projectBusy ? 20000 : 60000,
   });
 
   const artifacts = useQuery({
     queryKey: ["artifacts", projectId],
-    queryFn: () => api.listArtifacts({ project_id: projectId! }),
-    enabled: projectId != null,
-    refetchInterval: 8000,
+    queryFn: ({ signal }) => api.listArtifacts({ project_id: projectId! }, { signal }),
+    enabled: auxEnabled,
+    refetchInterval: projectBusy ? 30000 : 120000,
   });
 
   const projectAssets = useQuery({
     queryKey: ["project-assets", projectId, "all"],
-    queryFn: () => api.listProjectAssets(projectId!, "all"),
-    enabled: projectId != null,
-    refetchInterval: 8000,
+    queryFn: ({ signal }) => api.listProjectAssets(projectId!, "all", { signal }),
+    enabled: auxEnabled,
+    refetchInterval: projectBusy ? 30000 : 120000,
   });
 
+  // Канвасу нужны только номера/тексты кадров. Тяжёлый attrs (списки «кадры»
+  // на десятки мегабайт) читают редакторы по требованию своим ключом ["frames"].
   const frames = useQuery({
-    queryKey: ["frames", projectId],
-    queryFn: () => api.listFrames(projectId!),
-    enabled: projectId != null,
-    refetchInterval: 8000,
+    queryKey: ["frames-light", projectId],
+    queryFn: ({ signal }) => api.listFrames(projectId!, { signal, light: true }),
+    enabled: auxEnabled,
+    refetchInterval: projectBusy ? 30000 : 120000,
   });
 
   const mediaImages = useQuery({
     queryKey: ["media-review", projectId, "images"],
-    queryFn: () => api.listMediaReview(projectId!, "images"),
-    enabled: projectId != null,
-    refetchInterval: 5000,
+    queryFn: ({ signal }) => api.listMediaReview(projectId!, "images", { signal }),
+    enabled: auxEnabled,
+    refetchInterval: projectBusy ? 20000 : 60000,
   });
 
   const mediaVideos = useQuery({
     queryKey: ["media-review", projectId, "videos"],
-    queryFn: () => api.listMediaReview(projectId!, "videos"),
-    enabled: projectId != null,
-    refetchInterval: 5000,
+    queryFn: ({ signal }) => api.listMediaReview(projectId!, "videos", { signal }),
+    enabled: auxEnabled,
+    refetchInterval: projectBusy ? 20000 : 60000,
+  });
+
+  // Компактное превью световых image-нод в карточке. Те же ключи, что у
+  // полноэкранных галерей, поэтому данные не дублируются.
+  const lightLocations = useQuery({
+    queryKey: ["light-locations", projectId],
+    queryFn: ({ signal }) => api.listLitLocations(projectId!, { signal }),
+    enabled: auxEnabled,
+    refetchInterval: projectBusy ? 20000 : 60000,
+  });
+  const lightFrames = useQuery({
+    queryKey: ["light-frames", projectId],
+    queryFn: ({ signal }) => api.listLitFrames(projectId!, { signal }),
+    enabled: auxEnabled,
+    refetchInterval: projectBusy ? 20000 : 60000,
   });
 
   const montageBusy = useMontageBusy(projectId, project.data?.status);
@@ -333,7 +378,7 @@ export function StudioWorkspace({
           kind,
           path: r.file_path,
           preview_url: r.preview_url,
-          label: `Кадр ${r.number}`,
+          label: t("Кадр {n}", { n: r.number }),
           frame_id: r.frame_id,
           voiceover: r.voiceover_text,
         }));
@@ -344,8 +389,20 @@ export function StudioWorkspace({
       frames: frames.data ?? [],
       mediaImages: mapMedia(mediaImages.data ?? [], "images"),
       mediaVideos: mapMedia(mediaVideos.data ?? [], "videos"),
+      lightLocations: lightLocations.data ?? null,
+      lightFrames: lightFrames.data ?? null,
     };
-  }, [project.data, artifacts.data, projectAssets.data, frames.data, mediaImages.data, mediaVideos.data]);
+  }, [
+    project.data,
+    artifacts.data,
+    projectAssets.data,
+    frames.data,
+    mediaImages.data,
+    mediaVideos.data,
+    lightLocations.data,
+    lightFrames.data,
+    t,
+  ]);
 
   const getNodeResult = useCallback(
     (
@@ -460,11 +517,11 @@ export function StudioWorkspace({
             /* файл может уже существовать */
           }
         }
-        toast.success("Промт добавлен в схему ноды");
+        toast.success(t("Промт добавлен в схему ноды"));
       },
       onRemovePrompt: async (nodeKey: string, nodeType: string, slot: NodePromptSlot) => {
         if (slot.kind === "excel" || slot.id === "excel") {
-          toast.error("Сценарий нельзя удалить — он обязателен первым в каждой ноде");
+          toast.error(t("Сценарий нельзя удалить — он обязателен первым в каждой ноде"));
           return;
         }
         const meta = (project.data?.meta || {}) as {
@@ -476,100 +533,148 @@ export function StudioWorkspace({
         );
         custom[nodeKey] = list;
         await persistMeta({ custom_prompts: custom });
-        toast.success("Промт удалён");
+        toast.success(t("Промт удалён"));
       },
       onRunNode: async (nodeKey: string, nodeType: string, mode: "full" | "resume" = "resume") => {
         if (!projectId) return;
         if (nodeType === "publish" || nodeKey === "publish") {
-          toast.message("Публикация находится в разработке");
+          toast.message(t("Публикация находится в разработке"));
           return;
         }
         if (disabledNodes.has(nodeKey)) {
-          toast.error("Нода отключена — включите её в настройках ноды");
+          toast.error(t("Нода отключена — включите её в настройках ноды"));
+          return;
+        }
+        if (isLightImageNodeType(nodeType)) {
+          await runProjectCommand(projectId, { kind: "start", nodeKey }, async (isCurrent) => {
+            if (!isCurrent()) return;
+            cancelProjectPolls(qc, projectId);
+            // Нода показывает запуск сразу, ещё до ответа сервера.
+            const rollback = beginNodeStart(qc, projectId, nodeKey);
+            try {
+              await api.runLightNode(projectId, nodeKey, mode === "full");
+              if (!isCurrent()) return;
+              toast.success(t("Запущен: {node}", { node: getNodeSpec(nodeType).label }));
+              void qc.invalidateQueries({ queryKey: ["project", projectId] });
+              void qc.invalidateQueries({ queryKey: ["project-run", projectId] });
+              void qc.invalidateQueries({ queryKey: ["light-locations", projectId] });
+              void qc.invalidateQueries({ queryKey: ["light-frames", projectId] });
+            } catch (e) {
+              if (isCurrent()) rollback();
+              toast.error(errorMessageFromUnknown(e));
+            }
+          });
           return;
         }
         const step = stepCodeForNodeType(nodeType);
         if (!step) {
-          toast.error("У этой ноды нет шага для запуска");
+          toast.error(t("У этой ноды нет шага для запуска"));
           return;
         }
-        try {
-          await api.reloadProjectXlsx(projectId).catch(() => undefined);
-          if (nodeType === "excel_gpt" || nodeType.startsWith("enrich_")) {
-            await api.patchExcelGptConfig(projectId, nodeKey, {}).catch(() => undefined);
+        await runProjectCommand(projectId, { kind: "start", nodeKey }, async (isCurrent) => {
+          if (!isCurrent()) return;
+          // Старые опросы могут держать соединения/БД — снимаем их до POST.
+          cancelProjectPolls(qc, projectId);
+          // Нода показывает запуск сразу, ещё до ответа сервера.
+          const rollback = beginNodeStart(qc, projectId, nodeKey);
+          try {
+            // Run from canonical DB state; XLSX import and empty config patches are not prerequisites.
+            const detail = await api.runProjectStep(projectId, step, { nodeKey, mode });
+            if (!isCurrent()) return;
+            // Ответ POST уже несёт новое состояние проекта; тяжёлый /run
+            // подтвердит прогресс фоном.
+            storeProjectDetail(qc, detail);
+            toast.success(
+              mode === "full"
+                ? t("Запущен начисто: {node}", { node: getNodeSpec(nodeType).label })
+                : t("Запущен: {node}", { node: getNodeSpec(nodeType).label }),
+            );
+            void qc.invalidateQueries({ queryKey: ["project-run", projectId] });
+          } catch (e) {
+            if (isCurrent()) rollback();
+            toast.error(errorMessageFromUnknown(e));
           }
-          await api.runProjectStep(projectId, step, { nodeKey, mode });
-          toast.success(
-            mode === "full"
-              ? `Запущен начисто: ${getNodeSpec(nodeType).label}`
-              : `Запущен: ${getNodeSpec(nodeType).label}`,
-          );
-          qc.invalidateQueries({ queryKey: ["project", projectId] });
-          qc.invalidateQueries({ queryKey: ["project-run", projectId] });
-          await Promise.all([
-            qc.refetchQueries({ queryKey: ["project", projectId] }),
-            qc.refetchQueries({ queryKey: ["project-run", projectId] }),
-          ]);
-        } catch (e) {
-          toast.error(errorMessageFromUnknown(e));
-        }
+        });
       },
       onRestartNode: async (nodeKey: string, nodeType: string) => {
         if (!projectId) return;
         if (nodeType === "publish" || nodeKey === "publish") {
-          toast.message("Публикация находится в разработке");
+          toast.message(t("Публикация находится в разработке"));
           return;
         }
         if (disabledNodes.has(nodeKey)) {
-          toast.error("Нода отключена — включите её в настройках ноды");
+          toast.error(t("Нода отключена — включите её в настройках ноды"));
+          return;
+        }
+        if (isLightImageNodeType(nodeType)) {
+          await runProjectCommand(projectId, { kind: "start", nodeKey }, async (isCurrent) => {
+            if (!isCurrent()) return;
+            cancelProjectPolls(qc, projectId);
+            const rollback = beginNodeStart(qc, projectId, nodeKey);
+            try {
+              await api.runLightNode(projectId, nodeKey, true);
+              if (!isCurrent()) return;
+              toast.success(t("Перезапущен: {node}", { node: getNodeSpec(nodeType).label }));
+              for (const key of [
+                ["project", projectId],
+                ["project-run", projectId],
+                ["light-locations", projectId],
+                ["light-frames", projectId],
+              ] as const) {
+                void qc.invalidateQueries({ queryKey: key });
+              }
+            } catch (e) {
+              if (isCurrent()) rollback();
+              toast.error(errorMessageFromUnknown(e));
+            }
+          });
           return;
         }
         const step = stepCodeForNodeType(nodeType);
         if (!step) {
-          toast.error("У этой ноды нет шага для запуска");
+          toast.error(t("У этой ноды нет шага для запуска"));
           return;
         }
-        try {
-          await api.reloadProjectXlsx(projectId).catch(() => undefined);
-          if (nodeType === "excel_gpt" || nodeType.startsWith("enrich_")) {
-            await api.patchExcelGptConfig(projectId, nodeKey, {}).catch(() => undefined);
+        await runProjectCommand(projectId, { kind: "start", nodeKey }, async (isCurrent) => {
+          if (!isCurrent()) return;
+          cancelProjectPolls(qc, projectId);
+          const rollback = beginNodeStart(qc, projectId, nodeKey);
+          try {
+            // force_wipe=true — сервер стирает прежние выходы шага перед запуском.
+            const detail = await api.runProjectStep(projectId, step, {
+              nodeKey,
+              mode: "full",
+              forceWipe: true,
+            });
+            if (!isCurrent()) return;
+            storeProjectDetail(qc, detail);
+            toast.success(t("Перезапущен начисто: {node}", { node: getNodeSpec(nodeType).label }));
+            for (const key of [
+              ["project-run", projectId],
+              ["node-tables", projectId],
+              ["node-llm-docs", projectId],
+              ["node-llm-doc", projectId],
+            ] as const) {
+              void qc.invalidateQueries({ queryKey: key });
+            }
+          } catch (e) {
+            if (isCurrent()) rollback();
+            toast.error(errorMessageFromUnknown(e));
           }
-          // force_wipe=true — сервер стирает прежние выходы шага перед запуском.
-          await api.runProjectStep(projectId, step, {
-            nodeKey,
-            mode: "full",
-            forceWipe: true,
-          });
-          toast.success(`Перезапущен начисто: ${getNodeSpec(nodeType).label}`);
-          for (const key of [
-            ["project", projectId],
-            ["project-run", projectId],
-            ["node-tables", projectId],
-            ["node-llm-docs", projectId],
-            ["node-llm-doc", projectId],
-          ] as const) {
-            qc.invalidateQueries({ queryKey: key });
-          }
-          await Promise.all([
-            qc.refetchQueries({ queryKey: ["project", projectId] }),
-            qc.refetchQueries({ queryKey: ["project-run", projectId] }),
-          ]);
-        } catch (e) {
-          toast.error(errorMessageFromUnknown(e));
-        }
+        });
       },
       onCopyNode: (nodeKey: string) => {
         window.dispatchEvent(
           new CustomEvent("canvas-copy-node", { detail: { nodeKey, autoSave: true } }),
         );
-        toast.success("Нода скопирована");
+        toast.success(t("Нода скопирована"));
       },
       onToggleDisable: async (nodeKey: string, disabled: boolean) => {
         const next = new Set(disabledNodes);
         if (disabled) next.add(nodeKey);
         else next.delete(nodeKey);
         await persistMeta({ disabled_nodes: [...next] });
-        toast.message(disabled ? "Нода отключена" : "Нода включена");
+        toast.message(t(disabled ? "Нода отключена" : "Нода включена"));
       },
       onDeleteNode: (nodeKey: string) => {
         window.dispatchEvent(
@@ -584,7 +689,7 @@ export function StudioWorkspace({
         window.dispatchEvent(
           new CustomEvent("canvas-detach-node", { detail: { nodeKey, autoSave: true } }),
         );
-        toast.success("Связи ноды откреплены");
+        toast.success(t("Связи ноды откреплены"));
       },
       onOpenAssets: (kind: AssetTrayKind, nodeType: string) => {
         if (!projectId) return;
@@ -620,12 +725,12 @@ export function StudioWorkspace({
           setHitlModalId(latest.id);
           setHitlModalOpen(true);
           if (latest.decision !== "pending") {
-            toast.message("Карточка уже обработана — можно посмотреть решение");
+            toast.message(t("Карточка уже обработана — можно посмотреть решение"));
           }
           return;
         }
         toast.info(
-          "Ручная проверка: сначала завершите шаг — затем одобрите результат, как в Telegram",
+          t("Ручная проверка: сначала завершите шаг — затем одобрите результат, как в Telegram"),
         );
         const trayKind = assetTrayKindForNodeType(nodeType);
         if (trayKind && projectId) {
@@ -676,9 +781,9 @@ export function StudioWorkspace({
           });
           const a = document.createElement("a");
           a.href = URL.createObjectURL(blob);
-          a.download = `${getNodeSpec(nodeType).label}-промты.txt`;
+          a.download = t("{node}-промты.txt", { node: getNodeSpec(nodeType).label });
           a.click();
-          toast.success("Промты скачаны");
+          toast.success(t("Промты скачаны"));
         } catch (e) {
           toast.error(errorMessageFromUnknown(e));
         }
@@ -705,6 +810,7 @@ export function StudioWorkspace({
       selectedNodeKey,
       openStudioForNode,
       qc,
+      t,
     ],
   );
 
@@ -813,7 +919,7 @@ export function StudioWorkspace({
                 const next = new Set(disabledNodes);
                 next.delete(effectiveNodeKey);
                 void persistMeta({ disabled_nodes: [...next] }).then(() => {
-                  toast.message("Нода включена");
+                  toast.message(t("Нода включена"));
                 });
               }
             : undefined

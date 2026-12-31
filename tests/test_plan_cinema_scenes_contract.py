@@ -56,18 +56,15 @@ def test_insert_scene_with_two_shots_is_valid() -> None:
     assert nodes._scene_style_problems([insert]) == []
 
 
-def test_insert_scene_with_three_shots_is_rejected() -> None:
-    insert = _scene(сцена=_INSERT_TEXT, сцена_вставка=True, кадров_макс=3)
+def test_insert_scene_has_no_shot_budget_check() -> None:
+    # Поле бюджета кадров удалено из проекта: врезка не ограничивается числом кадров.
+    insert = _scene(сцена=_INSERT_TEXT, сцена_вставка=True)
 
-    problems = nodes._scene_style_problems([insert])
-
-    assert any("врезка" in item and "1–2" in item for item in problems)
+    assert not any("кадров_макс" in item for item in nodes._scene_style_problems([insert]))
 
 
-def test_normal_scene_shot_budget_still_4_to_10() -> None:
-    assert nodes._scene_style_problems([_scene(кадров_макс=4)]) == []
-    assert nodes._scene_style_problems([_scene(кадров_макс=10)]) == []
-    assert nodes._scene_style_problems([_scene(кадров_макс=3)])
+def test_shot_budget_is_not_validated_anymore() -> None:
+    assert not any("кадров_макс" in item for item in nodes._scene_style_problems([_scene()]))
 
 
 def test_prompt_keeps_owner_wording() -> None:

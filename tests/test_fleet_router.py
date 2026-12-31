@@ -28,6 +28,7 @@ from app.web.routers import fleet as fleet_router
 
 REMOTE_NAME = "agent-остров"
 REMOTE_URL = "http://10.0.0.77:8765"
+AGENT_AUTH = {"Authorization": "Bearer test-token"}
 
 
 @pytest_asyncio.fixture
@@ -41,7 +42,8 @@ async def client(monkeypatch):
     """
     # Очередь монтажа в тестах не должна ничего запускать сама.
     monkeypatch.setattr(settings, "fleet_montage_hub", False)
-    monkeypatch.setattr(settings, "fleet_agent_token", "")
+    # S-05: агентские ручки fail-closed, поэтому тестовому «агенту» нужен токен.
+    monkeypatch.setattr(settings, "fleet_agent_token", "test-token")
     app = create_app()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         yield c
@@ -120,6 +122,7 @@ async def test_register_creates_node_when_unknown(client) -> None:
     res = await client.post(
         "/api/fleet/register",
         json={"name": REMOTE_NAME, "base_url": REMOTE_URL + "/", "hostname": "ост-1", "role": "agent"},
+        headers=AGENT_AUTH,
     )
     assert res.status_code == 200, res.text
     body = res.json()
@@ -143,6 +146,7 @@ async def test_register_updates_the_existing_node(client) -> None:
             "role": "worker",
             "is_main": True,
         },
+        headers=AGENT_AUTH,
     )
     assert res.status_code == 200, res.text
     assert int(res.json()["id"]) == node_id, "heartbeat завёл вторую строку вместо обновления"
@@ -349,9 +353,19 @@ async def test_pull_to_main_прокидывает_ошибку_агента(cli
 # ── local agent ─────────────────────────────────────────────────────────────
 
 
+async def test_register_empty_token_is_fail_closed(client, monkeypatch) -> None:
+    """S-05: пустой FLEET_AGENT_TOKEN больше не открывает регистрацию."""
+    monkeypatch.setattr(settings, "fleet_agent_token", "")
+    res = await client.post("/api/fleet/register", json={"name": REMOTE_NAME, "base_url": REMOTE_URL})
+    assert res.status_code == 503
+    assert "FLEET_AGENT_TOKEN" in res.json()["detail"]
+
+
 async def test_local_mark_montage_ready_writes_the_flag(client) -> None:
     project_id = await _make_project("mark-ready", status=ProjectStatus.new)
-    res = await client.post(f"/api/fleet/local/projects/{project_id}/mark-montage-ready")
+    res = await client.post(
+        f"/api/fleet/local/projects/{project_id}/mark-montage-ready", headers=AGENT_AUTH
+    )
     assert res.status_code == 200, res.text
     assert res.json() == {"ok": True, "project_id": project_id, "slug": "mark-ready"}
 
@@ -361,5 +375,26 @@ async def test_local_mark_montage_ready_writes_the_flag(client) -> None:
 
 
 async def test_local_mark_montage_ready_404_on_unknown_project(client) -> None:
-    res = await client.post("/api/fleet/local/projects/4242/mark-montage-ready")
+    res = await client.post(
+        "/api/fleet/local/projects/4242/mark-montage-ready", headers=AGENT_AUTH
+    )
     assert res.status_code == 404
+
+
+async def test_local_endpoints_reject_missing_and_wrong_token(client) -> None:
+    res = await client.get("/api/fleet/local/pipeline")
+    assert res.status_code == 401
+    res = await client.get(
+        "/api/fleet/local/pipeline", headers={"Authorization": "Bearer wrong-token"}
+    )
+    assert res.status_code == 403
+    res = await client.get("/api/fleet/local/pipeline", headers=AGENT_AUTH)
+    assert res.status_code == 200
+
+
+async def test_local_endpoints_fail_closed_without_configured_token(client, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "fleet_agent_token", "")
+    res = await client.get("/api/fleet/local/pipeline")
+    assert res.status_code == 503
+    res = await client.get("/api/fleet/local/pipeline", headers=AGENT_AUTH)
+    assert res.status_code == 503

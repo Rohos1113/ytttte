@@ -117,7 +117,10 @@ async def test_sheet_passes_path_and_fingerprint_tracks_reference(tmp_path, monk
 @pytest.mark.asyncio
 async def test_pay52_attaches_exact_png_bytes_to_edits(tmp_path, monkeypatch):
     from app.bots import pay52_images
+    from app.settings import settings
 
+    # Explicit multipart fallback coverage; hosting path is tested separately.
+    monkeypatch.setattr(settings, 'pay52_refs_via_hosting', False)
     image_path = tmp_path / 'canonical.png'
     Image.new('RGB', (64, 48), 'red').save(image_path)
     raw = image_path.read_bytes()

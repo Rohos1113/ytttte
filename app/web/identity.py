@@ -69,9 +69,22 @@ PUBLIC_PATHS: frozenset[str] = frozenset(
     }
 )
 
-#: Схема API. Открыта в режиме владельца и закрыта, когда есть учётные записи:
-#: участнику студии она не нужна ни разу, а описание всех тридцати роутеров —
-#: готовая карта для того, кто ищет, за что подёргать.
+#: Префиксы путей, которым токен не нужен. Отдельно от `PUBLIC_PATHS`, потому
+#: что часть пути — параметр (секрет вебхука Bitcart), и точным значением его
+#: не перечислить. Список так же короток намеренно.
+PUBLIC_PREFIXES: tuple[str, ...] = (
+    # Каталог голосов и аудио-сэмплы: браузер воспроизводит их без входа.
+    "/api/voices/",
+    # Вебхук крипто-шлюза: Bitcart зовёт его без токена студии, «свой» он
+    # доказывает секретом в пути. Только вебхук, не весь `/api/crypto/`:
+    # остальные крипто-ручки остаются за личностью.
+    "/api/crypto/webhook/",
+)
+
+#: Схема API. Инструмент владельца: в режиме учётных записей открыта только
+#: админу, участнику — 404, как и остальные owner-only ручки. Описание всех
+#: тридцати роутеров — готовая карта для того, кто ищет, за что подёргать;
+#: рядовому участнику она не нужна. В режиме владельца, как и раньше, открыта.
 DOC_PATHS: frozenset[str] = frozenset({"/api/docs", "/api/openapi.json", "/api/docs/oauth2-redirect"})
 
 #: Что закрывается. Остальное — оболочка SPA и статика: без неё пользователю
@@ -105,6 +118,9 @@ TENANT_ALLOWED_PREFIXES: tuple[str, ...] = (
     "/api/auth/logout",
     "/api/auth/password",
     "/api/billing/",
+    # Вебхук крипто-шлюза: его зовёт Bitcart без токена студии, «свой» он
+    # доказывает секретом в пути (app/web/routers/crypto_payments.py).
+    "/api/crypto/",
     "/api/chat",
     # Чат оркестратора — для каждого клиента студии. Его история, планы,
     # одобрения, журнал действий и откат закрыты RLS (ревизия 0023), имя
@@ -159,7 +175,7 @@ def path_is_owner_only(path: str) -> bool:
     """Инструмент владельца, а не продукт. Для роли `member` закрыт наглухо."""
     if not path.startswith(PROTECTED_PREFIXES):
         return False
-    if path in PUBLIC_PATHS or path in DOC_PATHS:
+    if path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES):
         return False
     return not path.startswith(TENANT_ALLOWED_PREFIXES)
 
@@ -174,7 +190,7 @@ def identity_from_scope(scope: dict) -> StudioIdentity | None:
 
 def path_requires_identity(path: str) -> bool:
     """Нужен ли токен для этого пути."""
-    if path in PUBLIC_PATHS or path.startswith("/api/voices/"):
+    if path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES):
         return False
     return path.startswith(PROTECTED_PREFIXES)
 

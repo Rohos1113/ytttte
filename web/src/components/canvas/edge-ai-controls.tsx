@@ -8,6 +8,7 @@ import type { PipelineNodeData } from "./pipeline-node";
 import { AiControlEdgeDialog } from "./ai-control-edge-dialog";
 import { defaultPromptSlots } from "@/lib/node-prompts";
 import { autoReviewKindForNodeType } from "@/lib/control-mode";
+import { useT } from "@/i18n/provider";
 
 type EdgeHit = {
   edgeId: string;
@@ -23,6 +24,7 @@ function EdgeAiMarker({
   edge: Edge;
   onSelect: (hit: EdgeHit) => void;
 }) {
+  const t = useT("canvas");
   const source = useInternalNode(edge.source);
   const target = useInternalNode(edge.target);
   if (!source?.internals?.positionAbsolute || !target?.internals?.positionAbsolute) {
@@ -47,7 +49,7 @@ function EdgeAiMarker({
   return (
     <button
       type="button"
-      title="ИИ-контроль между нодами"
+      title={t("ИИ-контроль между нодами")}
       className="nodrag nopan pointer-events-auto absolute flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-red-500/50 bg-gradient-to-br from-red-600/80 to-violet-600/70 text-white shadow-lg shadow-red-500/20 transition hover:scale-110"
       style={{ left: x, top: y, zIndex: 1000 }}
       onMouseDown={(e) => e.stopPropagation()}

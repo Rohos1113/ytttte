@@ -40,6 +40,68 @@ from app.services.media_ledger import compute_cost as media_compute_cost
 _EPS = 1e-9
 
 
+#: Имена таблиц-источников в типизированных ссылках проводки. Ссылка
+#: `{"table": "media_calls", "id": 7}` говорит, где именно искать факт:
+#: у `llm_calls` и `media_calls` id нумеруются независимо, и голое число
+#: раньше могло сложить чужую строку с тем же id.
+MEDIA_TABLE = "media_calls"
+LLM_TABLE = "llm_calls"
+
+_MEDIA_ALIASES = frozenset({"media", "media_calls", "media_call"})
+_LLM_ALIASES = frozenset({"llm", "llm_calls", "llm_call"})
+
+
+def media_ref(row_id: int) -> dict[str, Any]:
+    """Типизированная ссылка на строку `media_calls`."""
+    return {"table": MEDIA_TABLE, "id": int(row_id)}
+
+
+def llm_ref(row_id: int) -> dict[str, Any]:
+    """Типизированная ссылка на строку `llm_calls`."""
+    return {"table": LLM_TABLE, "id": int(row_id)}
+
+
+def _table_of_ref(ref: Any) -> str | None:
+    """Таблица типизированной ссылки: ``None`` — ссылка старая, голый id.
+
+    Пустая строка — ссылка типизированная, но с незнакомой таблицей: такой
+    факт не ищем вовсе, чтобы не подмешать чужую строку.
+    """
+    if not isinstance(ref, dict):
+        return None
+    raw = ref.get("table", ref.get("t", ref.get("type", "")))
+    key = str(raw or "").strip().lower()
+    if key in _MEDIA_ALIASES:
+        return "media"
+    if key in _LLM_ALIASES:
+        return "llm"
+    return ""
+
+
+def _id_of_ref(ref: Any) -> int:
+    raw = ref.get("id", ref.get("row_id", 0)) if isinstance(ref, dict) else ref
+    try:
+        return int(raw or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _hint_tables(ref_table: str) -> set[str]:
+    """Какие журналы смотреть для старых голых id по маркеру пути списания.
+
+    Точная подсказка (`media_calls` / `llm_calls`) сужает поиск до одной
+    таблицы — так Create не цепляет одноимённый LLM-вызов. `create_generations`
+    и смешанный `llm_calls+media_calls` — старый путь, ищем в обеих (как до
+    типизации), чтобы не потерять факт.
+    """
+    rt = str(ref_table or "").strip().lower()
+    if rt in _MEDIA_ALIASES:
+        return {"media"}
+    if rt in _LLM_ALIASES:
+        return {"llm"}
+    return {"media", "llm"}
+
+
 @dataclass
 class FactTotals:
     """Итог по конкретным строкам журналов — для списания по факту."""
@@ -48,7 +110,8 @@ class FactTotals:
     priced_calls: int = 0
     unpriced_calls: int = 0
     cost_usd: float = 0.0
-    ref_ids: list[int] = field(default_factory=list)
+    #: Голые id (старый формат) или типизированные `{"table", "id"}`.
+    ref_ids: list[Any] = field(default_factory=list)
 
 
 @dataclass
@@ -73,7 +136,12 @@ class RecountResult:
         }
 
 
-async def facts_for_rows(session: Any, row_ids: list[int]) -> FactTotals:
+async def facts_for_rows(
+    session: Any,
+    row_ids: list[Any] | None = None,
+    *,
+    ref_table: str = "",
+) -> FactTotals:
     """Сумма фактов по id строк `media_calls` и `llm_calls`.
 
     Этим касса списывает ровно свои вызовы, а не оценку каталога: id собраны
@@ -82,43 +150,75 @@ async def facts_for_rows(session: Any, row_ids: list[int]) -> FactTotals:
     `unpriced_calls`, и вызывающий решает, что писать в memo. `NULL` в
     `llm_calls` — тот же случай «цены не знаем»: в сумму идёт 0, но вызов
     честно считается нерасцененным.
+
+    **Чужая таблица не подмешивается.** id в двух журналах независимы
+    (media id=7 и llm id=7 — разные вызовы), поэтому ссылки нового образца
+    типизированы: `{"table": "media_calls", "id": 7}` ищется только в
+    `media_calls`. Старые голые id поддержаны: точный `ref_table`
+    (`media_calls` / `llm_calls`) сужает поиск до своей таблицы, а пустой или
+    смешанный `llm_calls+media_calls` — прежний путь «искать в обеих».
+    Старые голые id возвращаются в `ref_ids` как есть (формат проводки не
+    меняется), типизированные — типизированными.
     """
-    ids = [int(i) for i in row_ids if i]
-    if not ids:
+    raw = list(row_ids or [])
+    if not raw:
         return FactTotals()
+    typed_out = any(isinstance(ref, dict) for ref in raw)
+    hint = _hint_tables(ref_table)
+    media_ids: list[int] = []
+    llm_ids: list[int] = []
+    for ref in raw:
+        rid = _id_of_ref(ref)
+        if not rid:
+            continue
+        table = _table_of_ref(ref)
+        if table is None:
+            # Старый голый id: таблицу задаёт подсказка пути списания.
+            if "media" in hint:
+                media_ids.append(rid)
+            if "llm" in hint:
+                llm_ids.append(rid)
+        elif table == "media":
+            media_ids.append(rid)
+        elif table == "llm":
+            llm_ids.append(rid)
+        # table == "" — типизированная ссылка с незнакомой таблицей: пропускаем.
+
     totals = FactTotals()
-    media_rows = (
-        await session.execute(
-            select(MediaCall.id, MediaCall.cost_usd, MediaCall.unpriced).where(
-                MediaCall.id.in_(ids),
-                MediaCall.result == "ok",
+    if media_ids:
+        media_rows = (
+            await session.execute(
+                select(MediaCall.id, MediaCall.cost_usd, MediaCall.unpriced).where(
+                    MediaCall.id.in_(media_ids),
+                    MediaCall.result == "ok",
+                )
             )
-        )
-    ).all()
-    for row_id, cost, unpriced in media_rows:
-        totals.calls += 1
-        totals.ref_ids.append(int(row_id))
-        totals.cost_usd += float(cost or 0.0)
-        if unpriced:
-            totals.unpriced_calls += 1
-        else:
-            totals.priced_calls += 1
-    llm_rows = (
-        await session.execute(
-            select(LlmCall.id, LlmCall.cost_usd).where(
-                LlmCall.id.in_(ids),
-                LlmCall.result == "ok",
+        ).all()
+        for row_id, cost, unpriced in media_rows:
+            totals.calls += 1
+            totals.ref_ids.append(media_ref(row_id) if typed_out else int(row_id))
+            totals.cost_usd += float(cost or 0.0)
+            if unpriced:
+                totals.unpriced_calls += 1
+            else:
+                totals.priced_calls += 1
+    if llm_ids:
+        llm_rows = (
+            await session.execute(
+                select(LlmCall.id, LlmCall.cost_usd).where(
+                    LlmCall.id.in_(llm_ids),
+                    LlmCall.result == "ok",
+                )
             )
-        )
-    ).all()
-    for row_id, cost in llm_rows:
-        totals.calls += 1
-        totals.ref_ids.append(int(row_id))
-        totals.cost_usd += float(cost or 0.0)
-        if cost is None:
-            totals.unpriced_calls += 1
-        else:
-            totals.priced_calls += 1
+        ).all()
+        for row_id, cost in llm_rows:
+            totals.calls += 1
+            totals.ref_ids.append(llm_ref(row_id) if typed_out else int(row_id))
+            totals.cost_usd += float(cost or 0.0)
+            if cost is None:
+                totals.unpriced_calls += 1
+            else:
+                totals.priced_calls += 1
     totals.cost_usd = round(totals.cost_usd, 6)
     return totals
 

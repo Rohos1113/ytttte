@@ -32,6 +32,7 @@ import type {
   PipelineMode,
   ProjectDetail,
   ProjectSummary,
+  VoiceCastPayload,
   SidebarLayout,
   PromptDTO,
   WorkflowDetail,
@@ -44,6 +45,20 @@ import type {
 } from "./types";
 import type { BlockSelection } from "./prompt-styles";
 import type { ShotMenuDTO } from "./shot-menu";
+import type {
+  LightProfilesResponse,
+  LitFrameGallery,
+  LitLocationGallery,
+} from "./light-types";
+import { readUserPrefs } from "./user-prefs.ts";
+
+function labelLang(): "ru" | "en" {
+  try {
+    return readUserPrefs().lang === "en" ? "en" : "ru";
+  } catch {
+    return "ru";
+  }
+}
 
 export interface StepTemplateBlock {
   number: number;
@@ -417,8 +432,9 @@ export async function http<T>(
     return res.json() as Promise<T>;
   } catch (e) {
     if (e instanceof DOMException && e.name === "AbortError") {
+      const en = labelLang() === "en";
       if (external?.aborted) {
-        throw new ApiError(0, "Отменено");
+        throw new ApiError(0, en ? "Cancelled" : "Отменено");
       }
       const sec = Math.max(1, Math.round(timeoutMs / 1000));
       const isGptLong = timeoutMs >= 120_000;
@@ -428,10 +444,16 @@ export async function http<T>(
       throw new ApiError(
         0,
         isGptLong
-          ? `GPT не ответил за ${sec} с (vision/длинный ответ). Смотри окно BACKEND / лог; можно повторить.`
+          ? (en
+            ? `GPT did not answer within ${sec} s (vision/long response). Check the BACKEND window / log; you can retry.`
+            : `GPT не ответил за ${sec} с (vision/длинный ответ). Смотри окно BACKEND / лог; можно повторить.`)
           : looksOperator
-            ? `Пульт не сохранился за ${sec} с: БД занята воркером (hero/img/GPT). Подождите конец шага или повторите — бэкенд на :8765 обычно жив.`
-            : `Сервер не ответил за ${sec} с — проверьте окно BACKEND (Uvicorn на :8765)`,
+            ? (en
+              ? `The operator console was not saved within ${sec} s: the DB is busy with a worker (hero/img/GPT). Wait for the step to finish or retry — the backend on :8765 is usually alive.`
+              : `Пульт не сохранился за ${sec} с: БД занята воркером (hero/img/GPT). Подождите конец шага или повторите — бэкенд на :8765 обычно жив.`)
+            : (en
+              ? `The server did not answer within ${sec} s — check the BACKEND window (Uvicorn on :8765)`
+              : `Сервер не ответил за ${sec} с — проверьте окно BACKEND (Uvicorn на :8765)`),
       );
     }
     throw e;
@@ -447,6 +469,9 @@ export interface MontagePendingOp {
     | "image_regen_prompt"
     | "image_regen_correction"
     | "image_ai_change"
+    | "image_free_describe"
+    | "image_regen_shot"
+    | "image_ai_change_shot"
     | "video_regen"
     | "video_regen_prompt"
     | "video_ai_change"
@@ -473,12 +498,16 @@ export interface MontagePendingOp {
     | "coverage_scene_action";
   frame_number: number;
   shot: 1 | 2;
+  /** Карточка шота для image_regen_shot / image_ai_change_shot / image_free_describe (S1-K1 / S1-K1-END). */
+  shot_id?: string;
   /** Общий план: отдельный still, не shot1. */
   slot?: "parent";
   prompt?: string;
   correction?: string;
   /** Заметка оператора для ИИзменения — агент img_pr пишет по ней новый промт. */
   instruction?: string;
+  /** Редакция рассуждением: тот же AI-change, но с повышенным reasoning.effort. */
+  reasoning?: boolean;
   plan?: string;
   action?: string;
   angle?: string;
@@ -693,7 +722,9 @@ export function formatApiError(
   status?: number,
 ): string {
   if (status === 405) {
-    return "API устарел (Method not allowed) — закройте Studio и запустите RUN-STUDIO.ps1 после git pull / UPDATE";
+    return labelLang() === "en"
+      ? "The API is outdated (Method not allowed) — close Studio and run RUN-STUDIO.ps1 after git pull / UPDATE"
+      : "API устарел (Method not allowed) — закройте Studio и запустите RUN-STUDIO.ps1 после git pull / UPDATE";
   }
   if (typeof detail === "string") {
     let parsed: unknown;
@@ -730,11 +761,13 @@ export function formatApiError(
       }
     }
   }
-  if (status === 422) return VALIDATION_GENERIC;
-  return "Ошибка операции";
+  if (status === 422) return validationGeneric();
+  return labelLang() === "en" ? "Operation error" : "Ошибка операции";
 }
 
-const VALIDATION_GENERIC = "Сервер не принял запрос.";
+function validationGeneric(): string {
+  return labelLang() === "en" ? "The server did not accept the request." : "Сервер не принял запрос.";
+}
 
 /** Частые английские фразы pydantic → по-русски. Неизвестный английский не показываем. */
 const PYDANTIC_MSG_RU: Array<[RegExp, string]> = [
@@ -755,6 +788,24 @@ const PYDANTIC_MSG_RU: Array<[RegExp, string]> = [
   [/^input should be /i, "недопустимое значение"],
 ];
 
+const PYDANTIC_MSG_EN: Array<[RegExp, string]> = [
+  [/^field required$/i, "a required field is missing"],
+  [/^extra inputs are not permitted$/i, "an unexpected field in the request"],
+  [/^input should be a valid integer/i, "an integer is required"],
+  [/^input should be a valid number/i, "a number is required"],
+  [/^input should be a valid string/i, "text is required"],
+  [/^input should be a valid boolean/i, "true or false is required"],
+  [/^input should be a valid (list|array)/i, "a list is required"],
+  [/^input should be a valid dictionary/i, "a set of fields is required"],
+  [/^input should be greater than/i, "the value is too small"],
+  [/^input should be less than/i, "the value is too large"],
+  [/^string should have at most/i, "the text is too long"],
+  [/^string should have at least/i, "the text is too short"],
+  [/^list should have at most/i, "too many items"],
+  [/^list should have at least/i, "too few items"],
+  [/^input should be /i, "invalid value"],
+];
+
 function validationItemText(item: unknown): string {
   let raw = "";
   if (typeof item === "string") raw = item;
@@ -766,7 +817,7 @@ function validationItemText(item: unknown): string {
   raw = raw.trim().replace(/^value error,\s*/i, "");
   if (!raw) return "";
   if (/[А-Яа-яЁё]/.test(raw)) return raw;
-  for (const [re, ru] of PYDANTIC_MSG_RU) {
+  for (const [re, ru] of labelLang() === "en" ? PYDANTIC_MSG_EN : PYDANTIC_MSG_RU) {
     if (re.test(raw)) return ru;
   }
   return "";
@@ -778,9 +829,11 @@ function validationItemText(item: unknown): string {
  */
 function validationErrorText(items: unknown[], rejected = false): string {
   const parts = [...new Set(items.map(validationItemText).filter(Boolean))];
-  if (parts.length === 0) return VALIDATION_GENERIC;
+  if (parts.length === 0) return validationGeneric();
   const text = parts.join("; ");
-  return rejected ? `Сервер не принял запрос: ${text}` : text;
+  return rejected
+    ? (labelLang() === "en" ? `The server did not accept the request: ${text}` : `Сервер не принял запрос: ${text}`)
+    : text;
 }
 
 // ── База (DB v2) типы ─────────────────────────────────────────────
@@ -1140,7 +1193,7 @@ export const api = {
                 callbacks?.onDone?.(finalResult);
               } else if (data.type === "error") {
                 gotError = true;
-                callbacks?.onError?.(data.error || "Ошибка генерации");
+                callbacks?.onError?.(data.error || (labelLang() === "en" ? "Generation error" : "Ошибка генерации"));
               }
             } catch {
               // ignore json parse error on incomplete chunks
@@ -1154,14 +1207,18 @@ export const api = {
       // двойные действия), а честно говорим, что связь оборвалась.
       if (!finalResult && !gotError) {
         gotError = true;
-        callbacks?.onError?.("Связь оборвалась во время ответа. Проверьте результат в проекте и повторите, если нужно.");
+        callbacks?.onError?.(labelLang() === "en"
+          ? "The connection dropped during the response. Check the result in the project and retry if needed."
+          : "Связь оборвалась во время ответа. Проверьте результат в проекте и повторите, если нужно.");
       }
     } finally {
       reader.releaseLock();
     }
 
     if (!finalResult && !gotError && !signal?.aborted) {
-      callbacks?.onError?.("Ответ не пришёл до конца. Проверьте проект и повторите просьбу.");
+      callbacks?.onError?.(labelLang() === "en"
+        ? "The response did not arrive to the end. Check the project and repeat the request."
+        : "Ответ не пришёл до конца. Проверьте проект и повторите просьбу.");
     }
     return finalResult;
   },
@@ -1248,7 +1305,10 @@ export const api = {
     http<WorkflowDetail>(`/api/workflows/default/reset`, { method: "POST" }),
 
   // ── Группы нод (пресеты канваса) ──────────────────────────────────
-  listNodeGroups: () => http<NodeGroupSummary[]>(`/api/node-groups`),
+  listNodeGroups: (pipelineMode?: PipelineMode | string) =>
+    http<NodeGroupSummary[]>(
+      pipelineMode ? `/api/node-groups?pipeline_mode=${encodeURIComponent(pipelineMode)}` : "/api/node-groups",
+    ),
   getNodeGroup: (groupId: string) =>
     http<NodeGroupDetail>(`/api/node-groups/${encodeURIComponent(groupId)}`),
   insertNodeGroup: (projectId: number, groupId: string, after?: string) =>
@@ -1295,9 +1355,20 @@ export const api = {
     const q = isMine ? "?mine_only=true" : "";
     return http<ProjectSummary[]>(`/api/projects${q}`);
   },
-  getProject: (id: number) => http<ProjectDetail>(`/api/projects/${id}`),
-  getProjectRun: (projectId: number) =>
-    http<WorkflowRunDetail>(`/api/projects/${projectId}/run`),
+  getProject: (id: number, opts?: { signal?: AbortSignal }) =>
+    http<ProjectDetail>(`/api/projects/${id}`, { signal: opts?.signal }),
+  getProjectRun: (projectId: number, opts?: { signal?: AbortSignal }) =>
+    http<WorkflowRunDetail>(`/api/projects/${projectId}/run`, { signal: opts?.signal }),
+  getVoiceCast: (projectId: number) =>
+    http<VoiceCastPayload>(`/api/projects/${projectId}/voice-cast`),
+  putVoiceCast: (
+    projectId: number,
+    voices: Record<string, { voice_id: string; voice_name?: string; approved?: boolean | null }>,
+  ) =>
+    http<VoiceCastPayload>(`/api/projects/${projectId}/voice-cast`, {
+      method: "PUT",
+      body: JSON.stringify({ voices }),
+    }),
   createProject: (body: {
     title: string;
     topic?: string;
@@ -1305,6 +1376,8 @@ export const api = {
     auto_mode?: boolean;
     pipeline_mode?: PipelineMode | string;
     sidebar_folder_id?: string | null;
+    /** Вставить совместимую группу нод сразу при создании проекта. */
+    start_group_id?: string | null;
   }) =>
     http<ProjectDetail>(`/api/projects`, { method: "POST", body: JSON.stringify(body) }),
   patchProject: (id: number, body: Partial<ProjectDetail>) =>
@@ -1741,8 +1814,10 @@ export const api = {
     `/api/projects/${projectId}/style-agent/sheet?video=${encodeURIComponent(video)}&name=${encodeURIComponent(name)}`,
 
   // ── Frames ───────────────────────────────────────────────────────
-  listFrames: (projectId: number) =>
-    http<FrameDTO[]>(`/api/projects/${projectId}/frames`),
+  listFrames: (projectId: number, opts?: { signal?: AbortSignal; light?: boolean }) => {
+    const q = opts?.light ? "?light=true" : "";
+    return http<FrameDTO[]>(`/api/projects/${projectId}/frames${q}`, { signal: opts?.signal });
+  },
   patchFrame: (projectId: number, frameId: number, body: Partial<FrameDTO>) =>
     http<FrameDTO>(`/api/projects/${projectId}/frames/${frameId}`, {
       method: "PATCH",
@@ -2036,6 +2111,7 @@ export const api = {
           type: string;
           frame_number: number;
           shot?: number | string;
+          shot_id?: string;
           slot?: string;
           instruction?: string;
         }>;
@@ -2101,13 +2177,7 @@ export const api = {
 
   runMontageCheck: (
     projectId: number,
-    body: {
-      frame_numbers?: number[];
-      scene?: number;
-      kind?: "images";
-      /** Проверка без перегенерации: режим auto не трогает картинки. */
-      check_only?: boolean;
-    } = {},
+    body: { frame_numbers?: number[]; scene?: number; kind?: "images" } = {},
   ) =>
     http<{
       started: boolean;
@@ -2218,10 +2288,47 @@ export const api = {
       120_000,
     ),
 
+  selectNodeCheckVariant: (
+    projectId: number,
+    scope: NodeCheckScope,
+    body: { unit_key: string; variant_id: string; approve: boolean },
+  ) =>
+    http<{ selected_variant_id: string; needs_variant_approval?: boolean }>(
+      `/api/projects/${projectId}/node-check/${scope}/select`,
+      { method: "POST", body: JSON.stringify(body) },
+      120_000,
+    ),
+
   cancelNodeCheck: (projectId: number, scope: NodeCheckScope) =>
     http<{ cancelled: boolean }>(
       `/api/projects/${projectId}/node-check/${scope}/cancel`,
       { method: "POST" },
+    ),
+
+  /** Выбрать любую прошлую версию картинки текущей; промт и описание не меняются. */
+  selectImageHistory: (
+    projectId: number,
+    body: {
+      scope: NodeCheckScope;
+      unit_key: string;
+      image_sha256?: string | null;
+      path?: string | null;
+    },
+  ) =>
+    http<{
+      scope: NodeCheckScope;
+      unit_key: string;
+      path: string;
+      image_sha256: string;
+      artifact_id: number | null;
+      source?: string | null;
+      upload?: Record<string, unknown> | null;
+      active?: boolean;
+      unchanged?: boolean;
+    }>(
+      `/api/projects/${projectId}/image-history/select`,
+      { method: "POST", body: JSON.stringify(body) },
+      120_000,
     ),
 
   /** История референсов ноды: все версии картинок, свежие сверху. */
@@ -2485,6 +2592,26 @@ export const api = {
       { method: "POST" },
     ),
 
+  /** Включить/снять реф кадра чекбоксом (обратимо, без удаления). */
+  selectMontageFrameRef: (
+    projectId: number,
+    frameNumber: number,
+    code: string,
+    selected: boolean,
+  ) =>
+    http<{
+      ok: boolean;
+      frame_number: number;
+      code: string;
+      selected: boolean;
+      hidden_refs: string[];
+    }>(
+      `/api/projects/${projectId}/montage-board/select-ref` +
+        `?frame_number=${frameNumber}&code=${encodeURIComponent(code)}` +
+        `&selected=${selected ? "true" : "false"}`,
+      { method: "POST" },
+    ),
+
   uploadMontageVideo: async (projectId: number, frameNumber: number, shot: 1 | 2, file: File) => {
     const fd = new FormData();
     fd.append("file", file);
@@ -2531,8 +2658,8 @@ export const api = {
 
   // ── HITL ─────────────────────────────────────────────────────────
   listPendingHitl: () => http<HITLDTO[]>(`/api/hitl/pending`),
-  listProjectHitl: (projectId: number) =>
-    http<HITLDTO[]>(`/api/hitl/project/${projectId}`),
+  listProjectHitl: (projectId: number, opts?: { signal?: AbortSignal }) =>
+    http<HITLDTO[]>(`/api/hitl/project/${projectId}`, { signal: opts?.signal }),
   submitHitlDecision: (
     hitlId: number,
     body: { decision: string; edited_prompt?: string }
@@ -2551,12 +2678,15 @@ export const api = {
     }),
 
   // ── Artifacts ────────────────────────────────────────────────────
-  listArtifacts: (params: { project_id?: number; frame_id?: number; kind?: string }) => {
+  listArtifacts: (
+    params: { project_id?: number; frame_id?: number; kind?: string },
+    opts?: { signal?: AbortSignal },
+  ) => {
     const q = new URLSearchParams();
     if (params.project_id != null) q.set("project_id", String(params.project_id));
     if (params.frame_id != null) q.set("frame_id", String(params.frame_id));
     if (params.kind) q.set("kind", params.kind);
-    return http<ArtifactDTO[]>(`/api/artifacts?${q.toString()}`);
+    return http<ArtifactDTO[]>(`/api/artifacts?${q.toString()}`, { signal: opts?.signal });
   },
   artifactFileUrl: (uuid: string) => `/api/artifacts/${uuid}/file`,
 
@@ -3198,8 +3328,8 @@ export const api = {
   ensureProjectRun: (projectId: number) =>
     http<{ run_id: number }>(`/api/projects/${projectId}/ensure-run`, { method: "POST" }),
 
-  listProjectAssets: (projectId: number, kind = "all") =>
-    http<ProjectAsset[]>(`/api/projects/${projectId}/assets?kind=${kind}`),
+  listProjectAssets: (projectId: number, kind = "all", opts?: { signal?: AbortSignal }) =>
+    http<ProjectAsset[]>(`/api/projects/${projectId}/assets?kind=${kind}`, { signal: opts?.signal }),
 
   replaceHeroImage: async (
     projectId: number,
@@ -3245,6 +3375,122 @@ export const api = {
       };
       variants: { name: string; path: string; chars: number }[];
     }>(`/api/projects/${projectId}/backgrounds/styles`),
+
+  listLocations: (projectId: number) =>
+    http<{
+      total: number;
+      ready: number;
+      counts?: Record<string, number>;
+      locations?: number;
+      children?: number;
+      children_ready?: number;
+      children_blocked?: number;
+      items: {
+        code: string;
+        name?: string;
+        location_id?: string;
+        state?: string;
+        preview_url?: string | null;
+        error?: string | null;
+        dimensions?: number[];
+        prompt?: string;
+        selected_prompt?: string;
+        child?: boolean;
+        child_code?: string | null;
+        parent?: string | null;
+        parent_name?: string | null;
+        ancestors?: string[];
+        scene_numbers?: number[];
+        exists?: boolean;
+        stale?: boolean;
+        stale_reason?: string | null;
+        current_settings_match?: boolean;
+        blocked?: boolean;
+        blocked_reason?: string | null;
+      }[];
+    }>(`/api/projects/${projectId}/locations`),
+
+  generateChildLocations: (projectId: number, codes?: string[] | null, sync = false) =>
+    http<{ started: boolean; codes: string[]; rendered?: number; skipped?: number; status?: string }>(
+      `/api/projects/${projectId}/locations/children/run${sync ? "?sync=true" : ""}`,
+      { method: "POST", body: JSON.stringify({ codes: codes ?? null, sync }) },
+    ),
+
+  replaceLocationImage: async (projectId: number, file: File, code: string) => {
+    const fd = new FormData(); fd.append("file", file);
+    const res = await fetch(`/api/projects/${projectId}/locations/${encodeURIComponent(code)}/image`, { method: "POST", body: fd });
+    if (!res.ok) throw new ApiError(res.status, await res.text());
+    return res.json();
+  },
+
+  regenerateLocation: (projectId: number, code: string) =>
+    http<{ item: unknown }>(`/api/projects/${projectId}/locations/${encodeURIComponent(code)}/regenerate`, { method: "POST" }),
+
+  // ── Свет и эффекты локаций ──────────────────────────────────────────────
+  getLightProfiles: (projectId: number) =>
+    http<LightProfilesResponse>(`/api/projects/${projectId}/lighting/profiles`),
+
+  listLitLocations: (projectId: number, opts?: { signal?: AbortSignal }) =>
+    http<LitLocationGallery>(`/api/projects/${projectId}/lighting/locations`, { signal: opts?.signal }),
+
+  listLitFrames: (projectId: number, opts?: { signal?: AbortSignal }) =>
+    http<LitFrameGallery>(`/api/projects/${projectId}/lighting/frames`, { signal: opts?.signal }),
+
+  runLightNode: (projectId: number, nodeKey: string, force = false) =>
+    http<{ started: boolean; node_key: string }>(
+      `/api/projects/${projectId}/lighting/nodes/${encodeURIComponent(nodeKey)}/run${force ? "?force=true" : ""}`,
+      { method: "POST" },
+    ),
+
+  regenerateLitLocation: (projectId: number, code: string, nodeKey?: string | null) =>
+    http<{ item: unknown }>(
+      `/api/projects/${projectId}/lighting/locations/${encodeURIComponent(code)}/regenerate${
+        nodeKey ? `?node_key=${encodeURIComponent(nodeKey)}` : ""
+      }`,
+      { method: "POST" },
+    ),
+
+  regenerateLitFrame: (projectId: number, shotId: string, nodeKey?: string | null) =>
+    http<{ item: unknown }>(
+      `/api/projects/${projectId}/lighting/frames/${encodeURIComponent(shotId)}/regenerate${
+        nodeKey ? `?node_key=${encodeURIComponent(nodeKey)}` : ""
+      }`,
+      { method: "POST" },
+    ),
+
+  /** Выбрать любую прошлую версию световой локации текущей. */
+  selectLitLocation: (
+    projectId: number,
+    code: string,
+    body: { image_path: string; image_sha256?: string | null },
+  ) =>
+    http<{
+      selected: boolean;
+      sub: string;
+      unit_key: string;
+      image_path: string;
+      image_sha256: string;
+    }>(
+      `/api/projects/${projectId}/lighting/locations/${encodeURIComponent(code)}/select`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+
+  /** Выбрать любую прошлую версию светового кадра текущей. */
+  selectLitFrame: (
+    projectId: number,
+    shotId: string,
+    body: { image_path: string; image_sha256?: string | null },
+  ) =>
+    http<{
+      selected: boolean;
+      sub: string;
+      unit_key: string;
+      image_path: string;
+      image_sha256: string;
+    }>(
+      `/api/projects/${projectId}/lighting/frames/${encodeURIComponent(shotId)}/select`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
 
   /** Перерисовать PNG одного фона сразу (карточка + STYLE-блок). */
   regenerateBackground: (projectId: number, code: string) =>
@@ -3318,6 +3564,8 @@ export const api = {
       excel_mode: boolean;
       removed_artifacts: number;
       removed_files: string[];
+      started: boolean;
+      regen_prompt?: string | null;
     }>(`/api/projects/${projectId}/hero/characters/${encodeURIComponent(code)}/regenerate`, {
       method: "POST",
     }),
@@ -3333,11 +3581,16 @@ export const api = {
       method: "DELETE",
     }),
 
-  listMediaReview: (projectId: number, kind: "images" | "videos") =>
+  listMediaReview: (
+    projectId: number,
+    kind: "images" | "videos",
+    opts?: { signal?: AbortSignal },
+  ) =>
     http<
       {
         frame_id: number;
         number: number;
+        label?: string | null;
         voiceover_text: string;
         image_prompt: string | null;
         animation_prompt: string | null;
@@ -3346,7 +3599,7 @@ export const api = {
         file_path: string | null;
         preview_url: string | null;
       }[]
-    >(`/api/projects/${projectId}/media-review?kind=${kind}`),
+    >(`/api/projects/${projectId}/media-review?kind=${kind}`, { signal: opts?.signal }),
 
   // ── Prompt files (prompts/<step>/*.md на диске) ────────────────────
   getGlobalActivePrompts: () =>
@@ -3373,14 +3626,9 @@ export const api = {
     if (opts?.nodeKey) qs.set("node_key", opts.nodeKey);
     if (opts?.slotId) qs.set("slot_id", opts.slotId);
     const q = qs.toString();
-    return http<{
-      name: string;
-      source: string;
-      source_label: string;
-      modified: number | null;
-      /** Где лежит файл варианта: `library` (05_excel_gpt) или `group`. */
-      folder?: string | null;
-    }>(`/api/prompt-files/${stepCode}/resolve${q ? `?${q}` : ""}`);
+    return http<{ name: string; source: string; source_label: string; modified: number | null; folder?: string | null }>(
+      `/api/prompt-files/${stepCode}/resolve${q ? `?${q}` : ""}`,
+    );
   },
   getPromptFile: (
     stepCode: string,
@@ -3665,7 +3913,7 @@ export const api = {
       throw err;
     }
     if (!doneReceived && !errorReceived && !signal?.aborted) {
-      callbacks?.onError?.("Стрим оборвался без ответа от модели");
+      callbacks?.onError?.(labelLang() === "en" ? "The stream ended without a response from the model" : "Стрим оборвался без ответа от модели");
     }
   },
   gptSaveToProject: (

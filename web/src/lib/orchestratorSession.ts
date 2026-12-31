@@ -4,6 +4,7 @@
  */
 
 import { readActionEnvelope, type ActionResultView } from "./orchestratorActionCards.ts";
+import { readUserPrefs } from "./user-prefs.ts";
 import {
   AGENT_ROLES,
   BLOCK_OUTCOMES,
@@ -20,6 +21,28 @@ import {
   type TaskStatus,
   type ValidatorResultPayload,
 } from "./orchestratorTypes.ts";
+
+function labelLang(): "ru" | "en" {
+  try {
+    return readUserPrefs().lang === "en" ? "en" : "ru";
+  } catch {
+    return "ru";
+  }
+}
+
+function pickMap<T extends Record<string, unknown>>(ru: T, en: T): T {
+  return new Proxy(ru, {
+    get(target, prop, receiver) {
+      if (labelLang() === "en" && typeof prop === "string" && Object.prototype.hasOwnProperty.call(en, prop)) return en[prop];
+      return Reflect.get(target, prop, receiver);
+    },
+  }) as T;
+}
+
+/** Языковая строка для fallback-значений, которые не являются данными сервера. */
+function own(ru: string, en: string): string {
+  return labelLang() === "en" ? en : ru;
+}
 
 const NODE_RESULT_ACTIONS = new Set([
   "get_node",
@@ -234,11 +257,18 @@ export interface ApprovalView {
 }
 
 /** Подписи `APPROVAL_DECISION_LABELS`. В массиве `actions` их нет. */
-export const PAID_DECISION_LABEL = {
-  approve: "Шаг выполнен, продолжить",
-  retry_step: "Перезапустить шаг",
-  deny: "Остановить задачу",
-} as const;
+export const PAID_DECISION_LABEL = pickMap(
+  {
+    approve: "Шаг выполнен, продолжить",
+    retry_step: "Перезапустить шаг",
+    deny: "Остановить задачу",
+  } as const,
+  {
+    approve: "Step completed, continue",
+    retry_step: "Restart step",
+    deny: "Stop task",
+  } as const,
+);
 
 export type PaidDecision = keyof typeof PAID_DECISION_LABEL;
 
@@ -401,17 +431,30 @@ export function resumeButtonVisible(task: TaskView | null): boolean {
   return canResumeTask(task);
 }
 
-export const TASK_STATUS_LABEL: Record<TaskStatus, string> = {
-  queued: "в очереди",
-  planning: "планирование",
-  critic_review: "ревью критика",
-  executing: "выполнение",
-  paused: "пауза",
-  waiting_approval: "ждёт подтверждения",
-  done: "готово",
-  failed: "ошибка",
-  cancelled: "отменено",
-};
+export const TASK_STATUS_LABEL: Record<TaskStatus, string> = pickMap(
+  {
+    queued: "в очереди",
+    planning: "планирование",
+    critic_review: "ревью критика",
+    executing: "выполнение",
+    paused: "пауза",
+    waiting_approval: "ждёт подтверждения",
+    done: "готово",
+    failed: "ошибка",
+    cancelled: "отменено",
+  },
+  {
+    queued: "queued",
+    planning: "planning",
+    critic_review: "critic review",
+    executing: "execution",
+    paused: "paused",
+    waiting_approval: "awaiting confirmation",
+    done: "done",
+    failed: "error",
+    cancelled: "cancelled",
+  },
+);
 
 export const AGENT_LABEL: Record<AgentRole, string> = {
   supervisor: "supervisor",
@@ -700,14 +743,17 @@ function noteKillRequested(
   }
   if (stopKey === false) {
     if (next.killNotice?.phase === "stopped") {
-      const honest = "Не остановлено: стоп-ключ не установлен, платный шаг может продолжаться";
+      const honest = own(
+        "Не остановлено: стоп-ключ не установлен, платный шаг может продолжаться",
+        "Not stopped: the stop key is not set, the paid step may continue",
+      );
       next.killNotice = {
         ...next.killNotice,
         lateStopWarning: detail ? `${honest} ${detail}` : honest,
       };
       return;
     }
-    markKill(next, "error", detail || "Стоп-ключ не установлен", false, target);
+    markKill(next, "error", detail || own("Стоп-ключ не установлен", "Stop key is not set"), false, target);
     return;
   }
   if (next.killNotice?.phase === "stopped" || next.killNotice?.phase === "error") return;
@@ -723,7 +769,10 @@ function noteTaskCancelled(next: OrchScreenState, event: OrchEvent): void {
   if (event.session_id !== notice.sessionId) return;
   next.killNotice = {
     phase: "unconfirmed",
-    text: "Задача отменена, стоп-ключ не подтверждён.",
+    text: own(
+      "Задача отменена, стоп-ключ не подтверждён.",
+      "The task was cancelled; the stop key was not confirmed.",
+    ),
     paidBoundary: false,
     taskId: notice.taskId,
     sessionId: notice.sessionId,
@@ -765,7 +814,7 @@ function absorbLlmSignal(
       changeId: approvalWireChangeId(body),
       sessionId,
       taskId: taskKey(body.task_id) || taskId,
-      title: str(body.title, "Нужно подтверждение"),
+      title: str(body.title, own("Нужно подтверждение", "Confirmation required")),
       reason,
       risk: str(body.risk),
       action: str(body.action),
@@ -778,12 +827,16 @@ function absorbLlmSignal(
   }
 }
 
+function isDefaultTaskTitle(title: string): boolean {
+  return title === "Задача" || title === "Task";
+}
+
 function ensureTask(tasks: TaskView[], id: string, title?: string): TaskView {
   let task = tasks.find((item) => item.id === id);
   if (!task) {
     task = {
       id,
-      title: title || "Задача",
+      title: title || own("Задача", "Task"),
       status: "queued",
       sessionId: null,
       steps: [],
@@ -795,7 +848,7 @@ function ensureTask(tasks: TaskView[], id: string, title?: string): TaskView {
       resumeAllowed: null,
     };
     tasks.push(task);
-  } else if (title && task.title === "Задача") {
+  } else if (title && isDefaultTaskTitle(task.title)) {
     task.title = title;
   }
   return task;
@@ -1082,7 +1135,7 @@ function reduceOrchScreenRaw(state: OrchScreenState, action: OrchScreenAction): 
     const echoed = str(payload.echo) || (accepted ? str(payload.text) : "");
     next.ack = {
       echo: echoed,
-      text: accepted || !str(payload.text) ? "принял, разбираю" : str(payload.text),
+      text: accepted || !str(payload.text) ? own("принял, разбираю", "received, working on it") : str(payload.text),
       seq: event.seq,
     };
     // Повтор истории после перезагрузки: вопрос человека приходит только в ack. Без этого в
@@ -1215,7 +1268,7 @@ function reduceOrchScreenRaw(state: OrchScreenState, action: OrchScreenAction): 
       task.checkpoints.push({
         id,
         stepId: str(body.step_id),
-        summary: str(body.summary, plan.length ? "план" : "чекпоинт"),
+        summary: str(body.summary, plan.length ? own("план", "plan") : own("чекпоинт", "checkpoint")),
         spend: typeof body.spend === "number" ? body.spend : null,
         changeIds: readChangeIds(body.change_ids),
       });
@@ -1256,7 +1309,7 @@ function reduceOrchScreenRaw(state: OrchScreenState, action: OrchScreenAction): 
         changeId: approvalWireChangeId(body),
         sessionId,
         taskId,
-        title: str(body.title, "Нужно подтверждение"),
+        title: str(body.title, own("Нужно подтверждение", "Confirmation required")),
         reason,
         risk: str(body.risk, "medium"),
         action: str(body.action),
@@ -1282,7 +1335,7 @@ function reduceOrchScreenRaw(state: OrchScreenState, action: OrchScreenAction): 
     const task = applyTaskStatus(next, taskId, "failed", event.session_id || null);
     if (!task) return next;
     task.resumeAllowed = false;
-    const error = str(payload.error, str(payload.summary, "задача упала"));
+    const error = str(payload.error, str(payload.summary, own("задача упала", "the task failed")));
     task.error = error;
     if (isTerminalBlock(error) && !next.approvals.some((item) => item.id === `block-${event.seq}`)) {
       next.approvals.push({

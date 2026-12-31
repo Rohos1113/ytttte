@@ -13,7 +13,7 @@ import { useCallback, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { api } from "@/lib/api";
-import type { PipelineMode } from "@/lib/types";
+import type { GroupPipelineMode, PipelineMode } from "@/lib/types";
 import { usePersistedState } from "./use-persisted-state";
 
 export const WORKSPACE_MODE_KEY = "studio.pipeline_mode";
@@ -22,6 +22,26 @@ export const WORKSPACE_MODE_EVENT = "studio-pipeline-mode-sync";
 
 export function normalizeMode(raw: unknown): PipelineMode {
   return raw === "v2" ? "v2" : "v1";
+}
+
+/**
+ * Совместима ли группа с механикой проекта.
+ * Группа `both` подходит всем; неизвестный/пустой режим считается `both`
+ * (старые группы до появления поля).
+ */
+export function groupMatchesPipelineMode(
+  groupMode: GroupPipelineMode | string | null | undefined,
+  projectMode: PipelineMode,
+): boolean {
+  const mode = groupMode === "v1" || groupMode === "v2" ? groupMode : "both";
+  return mode === "both" || mode === projectMode;
+}
+
+/** Короткий бейдж режима группы для карточек и шапки детали. */
+export function groupPipelineModeBadge(groupMode: GroupPipelineMode | string | null | undefined): string {
+  if (groupMode === "v1") return "v1";
+  if (groupMode === "v2") return "v2";
+  return "v1+v2";
 }
 
 /**

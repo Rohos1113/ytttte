@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { adminApi, isUnauthorized } from "@/lib/admin-api";
+import { useT } from "@/i18n/provider";
 import { A, Badge, Btn, ErrorBox, FONT, Spinner } from "./admin-kit";
 import { AdminCostsTab } from "./admin-costs";
 import { AdminOverviewTab } from "./admin-overview";
@@ -52,6 +53,7 @@ const linkBtnCls =
 const accentLinkCls = "inline-flex items-center justify-center gap-2 rounded-[10px] px-3.5 py-2 text-[14px] transition-opacity hover:opacity-90";
 
 export function AdminPanel() {
+  const t = useT("admin");
   const qc = useQueryClient();
   const [tab, setTab] = useState<TabId>("users");
   const [refreshing, setRefreshing] = useState(false);
@@ -95,7 +97,7 @@ export function AdminPanel() {
       <div className="flex min-h-screen items-center justify-center bg-[#141518] text-zinc-200" style={FONT}>
         <div className="flex items-center gap-3 text-[14px] text-zinc-500">
           <Spinner className="h-5 w-5" />
-          Проверяем доступ…
+          {t("Проверяем доступ…")}
         </div>
       </div>
     );
@@ -110,11 +112,11 @@ export function AdminPanel() {
           <div className="mt-4 flex flex-wrap justify-center gap-2">
             {needsLogin ? (
               <a href="/login?next=%2Fadmin" className={accentLinkCls} style={{ background: A + "24", color: A }}>
-                Войти
+                {t("Войти")}
               </a>
             ) : null}
             <a href="/" className={linkBtnCls}>
-              <ArrowLeft className="h-4 w-4" />В студию
+              <ArrowLeft className="h-4 w-4" />{t("В студию")}
             </a>
           </div>
         </div>
@@ -134,30 +136,30 @@ export function AdminPanel() {
               <ShieldAlert className="h-5 w-5" />
             </span>
             <div className="min-w-0">
-              <div className="text-[19px] font-medium text-white">Нужен вход администратора</div>
+              <div className="text-[19px] font-medium text-white">{t("Нужен вход администратора")}</div>
               <div className="mt-0.5 text-[13px] text-zinc-500">
-                Раздел доступен только аккаунтам с ролью admin
+                {t("Раздел доступен только аккаунтам с ролью admin")}
               </div>
             </div>
           </div>
 
           <div className="mt-4 rounded-[10px] bg-black/25 px-3 py-2.5 text-[13px] leading-relaxed text-zinc-400">
             {access.data?.reason ||
-              "Текущий аккаунт не имеет прав администратора. Войди под админским аккаунтом — или попроси владельца студии выдать роль admin."}
+              t("Текущий аккаунт не имеет прав администратора. Войди под админским аккаунтом — или попроси владельца студии выдать роль admin.")}
           </div>
 
           {access.data?.bootstrap ? (
             <div className="mt-2 text-[12px] text-zinc-600">
-              Студия ещё не инициализирована: первый зарегистрированный пользователь становится администратором.
+              {t("Студия ещё не инициализирована: первый зарегистрированный пользователь становится администратором.")}
             </div>
           ) : null}
 
           <div className="mt-5 flex flex-wrap gap-2">
             <a href="/login?next=%2Fadmin" className={accentLinkCls} style={{ background: A + "24", color: A }}>
-              Войти
+              {t("Войти")}
             </a>
             <a href="/" className={linkBtnCls}>
-              <ArrowLeft className="h-4 w-4" />В студию
+              <ArrowLeft className="h-4 w-4" />{t("В студию")}
             </a>
           </div>
         </div>
@@ -178,7 +180,7 @@ export function AdminPanel() {
           <img src="/via-logo.png" alt="VIA" className="h-7 opacity-90" />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-[22px] font-medium leading-tight text-white">Админ-панель</h1>
+              <h1 className="text-[22px] font-medium leading-tight text-white">{t("Админ-панель")}</h1>
               <Badge tone="ok">{me?.role ?? "admin"}</Badge>
               {me?.plan ? <Badge tone="neutral">{me.plan}</Badge> : null}
             </div>
@@ -188,30 +190,30 @@ export function AdminPanel() {
           </div>
           <div className="flex-1" />
           <a href="/" className={linkBtnCls}>
-            <ArrowLeft className="h-4 w-4" />В студию
+            <ArrowLeft className="h-4 w-4" />{t("В студию")}
           </a>
-          <Btn onClick={() => void refresh()} disabled={refreshing} title="Обновить все данные админки">
+          <Btn onClick={() => void refresh()} disabled={refreshing} title={t("Обновить все данные админки")}>
             <RefreshCw className={refreshing ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
-            Обновить
+            {t("Обновить")}
           </Btn>
         </header>
 
         <div className="grid gap-4 lg:grid-cols-[240px_1fr]">
           <nav className="flex flex-row gap-1 overflow-x-auto lg:sticky lg:top-4 lg:flex-col lg:self-start">
-            {TABS.map((t) => {
-              const Icon = t.i;
-              const active = tab === t.id;
+            {TABS.map((tabItem) => {
+              const Icon = tabItem.i;
+              const active = tab === tabItem.id;
               return (
                 <button
-                  key={t.id}
+                  key={tabItem.id}
                   type="button"
-                  data-admin-tab={t.id}
-                  onClick={() => go(t.id)}
+                  data-admin-tab={tabItem.id}
+                  onClick={() => go(tabItem.id)}
                   className="flex shrink-0 items-center gap-2.5 rounded-[11px] px-3.5 py-2.5 text-left text-[15px] transition-all duration-200"
                   style={active ? { background: A + "1f", color: A } : { color: "#a1a1aa" }}
                 >
                   <Icon className="h-4 w-4" />
-                  {t.t}
+                  {t(tabItem.t)}
                 </button>
               );
             })}

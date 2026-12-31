@@ -7,13 +7,23 @@ import {
   Film, Gauge, Image as ImageIcon, KeyRound, LayoutGrid, Lock, LogOut, Mic, Monitor, Pencil, Rocket, Settings2,
   ShieldCheck, Sparkles, Star, Trash2, Trophy, Upload, Workflow, X,
 } from "lucide-react";
-import { UserPrefsApplier, applyUserPrefs } from "@/components/panels/top/user-panel";
 import { logout as authLogout, useAuthUser } from "@/components/auth/auth-pages";
+import { useFormat, useT } from "@/i18n/provider";
+import { useUserPrefs } from "@/hooks/use-user-prefs";
 import { toThumbnailUrl } from "@/lib/thumbnail-url";
 
 const A = "#2dd4bf";
 const FONT = { fontFamily: "Rubik, sans-serif" } as const;
-const PREFS_KEY = "vp-user-prefs";
+
+/** «5 статусов» / «5 statuses»: числительное + форма из словаря. */
+function countWord(
+  t: ReturnType<typeof useT>,
+  fmt: ReturnType<typeof useFormat>,
+  n: number,
+  forms: { one: string; few: string; many: string },
+): string {
+  return `${fmt.number(n)} ${t(fmt.plural(n, { one: forms.one, few: forms.few, many: forms.many, other: forms.many }))}`;
+}
 
 /* ---------- types ---------- */
 type Profile = { name: string; handle: string; bio?: string; plan: string; avatar_url: string | null; created_at?: string; notifications?: Record<string, boolean> };
@@ -37,7 +47,8 @@ async function j<T>(url: string, init?: RequestInit): Promise<T> {
 
 /* ---------- small UI ---------- */
 function Sample() {
-  return <span className="ml-1.5 rounded-md bg-white/[0.07] px-1.5 py-0.5 align-middle text-[11px] font-normal text-zinc-400">пример</span>;
+  const t = useT("profile");
+  return <span className="ml-1.5 rounded-md bg-white/[0.07] px-1.5 py-0.5 align-middle text-[11px] font-normal text-zinc-400">{t("пример")}</span>;
 }
 function Card({ title, icon, right, children, className = "" }: { title?: string; icon?: React.ReactNode; right?: React.ReactNode; children: React.ReactNode; className?: string }) {
   return (
@@ -100,19 +111,15 @@ function Empty({ text, action }: { text: string; action?: React.ReactNode }) {
   return <div className="flex flex-col items-center gap-2 rounded-[12px] bg-black/20 px-4 py-8 text-center text-[14px] text-zinc-500">{text}{action}</div>;
 }
 function ErrorBox({ err, retry }: { err: unknown; retry: () => void }) {
-  return <div className="flex items-center gap-3 rounded-[12px] bg-red-500/[0.07] px-4 py-3 text-[14px] text-red-300"><CircleAlert className="h-4 w-4" />{String((err as Error)?.message || err)}<div className="flex-1" /><Btn onClick={retry}>Повторить</Btn></div>;
+  const t = useT("profile");
+  return <div className="flex items-center gap-3 rounded-[12px] bg-red-500/[0.07] px-4 py-3 text-[14px] text-red-300"><CircleAlert className="h-4 w-4" />{String((err as Error)?.message || err)}<div className="flex-1" /><Btn onClick={retry}>{t("Повторить")}</Btn></div>;
 }
 function Stars({ value }: { value: number }) {
   return <span className="inline-flex gap-0.5">{[1, 2, 3, 4, 5].map((i) => <Star key={i} className="h-3.5 w-3.5" style={{ color: i <= value ? A : "#3f3f46", fill: i <= value ? A : "transparent" }} />)}</span>;
 }
 
-const STATUS_RU: Record<string, string> = { new: "Новый", published: "Опубликован", done: "Готов", failed: "Ошибка", paused: "Пауза" };
+const STATUS_RU: Record<string, string> = { new: "Новый", published: "Опубликован", done: "Готов", failed: "Ошибка", paused: "На паузе" };
 const statusLabel = (s: string) => STATUS_RU[s] ?? s.replace(/_/g, " ");
-const fmtDate = (s?: string) => {
-  if (!s) return "—";
-  const str = s.includes("T") && !/(?:Z|[+-]\d{2}(?::?\d{2})?)$/i.test(s) ? s + "Z" : s;
-  return new Date(str).toLocaleDateString("ru-RU", { timeZone: "Europe/Moscow", day: "numeric", month: "short" });
-};
 const NODE_TYPES: { id: string; label: string }[] = [
   { id: "topic", label: "Тема" }, { id: "plan", label: "План" }, { id: "script", label: "Сценарий" }, { id: "hero", label: "Персонажи" },
   { id: "items", label: "Предметы" }, { id: "excel_gpt", label: "Excel GPT" }, { id: "image_prompts", label: "Промты картинок" },
@@ -123,19 +130,22 @@ const NODE_TYPES: { id: string; label: string }[] = [
 
 /* ---------- chart ---------- */
 function UsageChart({ days }: { days: Day[] }) {
+  const t = useT("profile");
+  const fmt = useFormat();
   const [hover, setHover] = useState<number | null>(null);
   const max = Math.max(1, ...days.map((d) => d.images + d.videos + d.audio));
   const h = 150;
   const spend = (d: Day) => d.images * 0.04 + d.videos * 0.35 + d.audio * 0.02; // образец тарифов
   const hd = hover != null ? days[hover] : null;
+  const mskDate = (s?: string) => fmt.date(s, { timeZone: "Europe/Moscow", day: "numeric", month: "short" });
   return (
     <div>
       <div className="mb-2 flex flex-wrap items-center gap-4 text-[13px] text-zinc-400">
-        <span className="flex items-center gap-1.5"><i className="inline-block h-2.5 w-2.5 rounded-sm" style={{ background: A }} />Картинки</span>
-        <span className="flex items-center gap-1.5"><i className="inline-block h-2.5 w-2.5 rounded-sm bg-sky-400" />Видео</span>
-        <span className="flex items-center gap-1.5"><i className="inline-block h-2.5 w-2.5 rounded-sm bg-violet-400" />Аудио</span>
+        <span className="flex items-center gap-1.5"><i className="inline-block h-2.5 w-2.5 rounded-sm" style={{ background: A }} />{t("Картинки")}</span>
+        <span className="flex items-center gap-1.5"><i className="inline-block h-2.5 w-2.5 rounded-sm bg-sky-400" />{t("Видео")}</span>
+        <span className="flex items-center gap-1.5"><i className="inline-block h-2.5 w-2.5 rounded-sm bg-violet-400" />{t("Аудио")}</span>
         <div className="flex-1" />
-        <span className="text-zinc-500">{hd ? `${fmtDate(hd.date)}: ${hd.images} карт. · ${hd.videos} видео · ${hd.audio} ауд. · ≈$${spend(hd).toFixed(2)}` : "наведи на столбец"}</span>
+        <span className="text-zinc-500">{hd ? `${mskDate(hd.date)}: ${fmt.number(hd.images)} ${t("карт.")} · ${fmt.number(hd.videos)} ${t("Видео")} · ${fmt.number(hd.audio)} ${t("ауд.")} · ≈$${fmt.number(spend(hd), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : t("наведи на столбец")}</span>
       </div>
       <div className="flex items-end gap-[3px]" style={{ height: h }} onMouseLeave={() => setHover(null)}>
         {days.map((d, i) => {
@@ -152,7 +162,7 @@ function UsageChart({ days }: { days: Day[] }) {
           );
         })}
       </div>
-      <div className="mt-1.5 flex justify-between text-[12px] text-zinc-600"><span>{fmtDate(days[0]?.date)}</span><span>сегодня</span></div>
+      <div className="mt-1.5 flex justify-between text-[12px] text-zinc-600"><span>{mskDate(days[0]?.date)}</span><span>{t("сегодня")}</span></div>
     </div>
   );
 }
@@ -183,6 +193,8 @@ function useData() {
 type D = ReturnType<typeof useData>;
 
 function Overview({ d, go }: { d: D; go: (t: TabId) => void }) {
+  const t = useT("profile");
+  const fmt = useFormat();
   const s = d.stats.data;
   const days = s?.daily ?? [];
   const last30 = days.reduce((a, x) => a + x.images + x.videos + x.audio, 0);
@@ -193,21 +205,21 @@ function Overview({ d, go }: { d: D; go: (t: TabId) => void }) {
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {d.stats.isLoading ? [0, 1, 2, 3].map((i) => <Skel key={i} />) : (
           <>
-            <Stat label="Проектов" value={s?.projects ?? 0} hint={`${Object.keys(s?.status_counts ?? {}).length} статусов`} />
-            <Stat label="Готовых видео" value={s?.completed_videos ?? 0} hint="финальные ролики" />
-            <Stat label="Генераций всего" value={(s?.generations_total ?? 0).toLocaleString("ru-RU")} hint={`за 30 дней: ${last30.toLocaleString("ru-RU")}`} />
-            <Stat label="Расход за 30 дней" value={`≈$${spend30.toFixed(0)}`} hint="оценка по числу генераций" sample />
+            <Stat label={t("Проектов")} value={s?.projects ?? 0} hint={countWord(t, fmt, Object.keys(s?.status_counts ?? {}).length, { one: "статус", few: "статуса", many: "статусов" })} />
+            <Stat label={t("Готовых видео")} value={s?.completed_videos ?? 0} hint={t("финальные ролики")} />
+            <Stat label={t("Генераций всего")} value={fmt.number(s?.generations_total ?? 0)} hint={t("за 30 дней: {n}", { n: fmt.number(last30) })} />
+            <Stat label={t("Расход за 30 дней")} value={`≈$${fmt.number(Math.round(spend30))}`} hint={t("оценка по числу генераций")} sample />
           </>
         )}
       </div>
-      <Card title="Генерации и расход · 30 дней" icon={<Activity className="h-4 w-4" />} right={<span className="text-[12px] text-zinc-500">объёмы — реальные, $ — по тарифам-образцам<Sample /></span>}>
-        {d.stats.isLoading ? <Skel h={170} /> : days.length ? <UsageChart days={days} /> : <Empty text="Нет данных за 30 дней" />}
+      <Card title={t("Генерации и расход · 30 дней")} icon={<Activity className="h-4 w-4" />} right={<span className="text-[12px] text-zinc-500">{t("объёмы — реальные, $ — по тарифам-образцам")}<Sample /></span>}>
+        {d.stats.isLoading ? <Skel h={170} /> : days.length ? <UsageChart days={days} /> : <Empty text={t("Нет данных за 30 дней")} />}
       </Card>
       <div className="grid gap-3 lg:grid-cols-2">
-        <Card title="Последние проекты" icon={<Clapperboard className="h-4 w-4" />} right={<button className="text-[13px] hover:underline" style={{ color: A }} onClick={() => go("projects")}>Все →</button>}>
+        <Card title={t("Последние проекты")} icon={<Clapperboard className="h-4 w-4" />} right={<button className="text-[13px] hover:underline" style={{ color: A }} onClick={() => go("projects")}>{t("Все →")}</button>}>
           <ProjectList d={d} limit={4} />
         </Card>
-        <Card title="Подключения" icon={<KeyRound className="h-4 w-4" />} right={<button className="text-[13px] hover:underline" style={{ color: A }} onClick={() => go("keys")}>Управлять →</button>}>
+        <Card title={t("Подключения")} icon={<KeyRound className="h-4 w-4" />} right={<button className="text-[13px] hover:underline" style={{ color: A }} onClick={() => go("keys")}>{t("Управлять →")}</button>}>
           <ConnSummary d={d} />
         </Card>
       </div>
@@ -216,16 +228,18 @@ function Overview({ d, go }: { d: D; go: (t: TabId) => void }) {
 }
 
 function ProjectList({ d, limit }: { d: D; limit: number }) {
+  const t = useT("profile");
+  const fmt = useFormat();
   const list = [...(d.projects.data ?? [])].sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at))).slice(0, limit);
   if (d.projects.isLoading) return <Skel h={150} />;
-  if (!list.length) return <Empty text="Проектов пока нет" />;
+  if (!list.length) return <Empty text={t("Проектов пока нет")} />;
   return (
     <div className="flex flex-col gap-1.5">
       {list.map((p) => (
         <a key={p.id} href="/" onClick={() => { try { localStorage.setItem("vp-studio-selected-project-id", String(p.id)); } catch {} }}
           className="flex items-center gap-3 rounded-[10px] bg-black/20 px-3 py-2 transition-colors hover:bg-white/[0.05]">
           <Cover id={p.id} className="h-10 w-16 rounded-[7px]" />
-          <div className="min-w-0 flex-1"><div className="truncate text-[14px] text-white">{p.title || p.topic || p.slug}</div><div className="text-[12px] text-zinc-500">{statusLabel(p.status)} · {fmtDate(p.updated_at)}</div></div>
+          <div className="min-w-0 flex-1"><div className="truncate text-[14px] text-white">{p.title || p.topic || p.slug}</div><div className="text-[12px] text-zinc-500">{t(statusLabel(p.status))} · {fmt.date(p.updated_at, { timeZone: "Europe/Moscow", day: "numeric", month: "short" })}</div></div>
         </a>
       ))}
     </div>
@@ -245,23 +259,25 @@ function Cover({ id, className = "" }: { id: number; className?: string }) {
 }
 
 function Projects({ d, onlyPublished }: { d: D; onlyPublished?: boolean }) {
+  const t = useT("profile");
+  const fmt = useFormat();
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<"new" | "az">("new");
   const per = d.stats.data?.per_project ?? {};
   let list = d.projects.data ?? [];
   if (onlyPublished) list = list.filter((p) => p.status === "published" || (per[p.id]?.final_video ?? 0) > 0);
   if (q) list = list.filter((p) => `${p.title} ${p.topic} ${p.slug}`.toLowerCase().includes(q.toLowerCase()));
-  list = [...list].sort((a, b) => (sort === "az" ? String(a.title).localeCompare(String(b.title), "ru") : String(b.updated_at).localeCompare(String(a.updated_at))));
+  list = [...list].sort((a, b) => (sort === "az" ? fmt.compare(String(a.title), String(b.title)) : String(b.updated_at).localeCompare(String(a.updated_at))));
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Поиск по названию…" className="h-10 min-w-[240px] flex-1 rounded-[10px] border border-white/[0.08] bg-black/30 px-3.5 text-[14px] text-white outline-none transition-colors placeholder:text-zinc-600 focus:border-[#2dd4bf]/60" />
-        <div className="w-[220px]"><Seg value={sort} onChange={setSort} options={[{ v: "new", t: "Новые" }, { v: "az", t: "А–Я" }]} /></div>
-        <span className="text-[13px] text-zinc-500">{list.length} шт.</span>
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("Поиск по названию…")} className="h-10 min-w-[240px] flex-1 rounded-[10px] border border-white/[0.08] bg-black/30 px-3.5 text-[14px] text-white outline-none transition-colors placeholder:text-zinc-600 focus:border-[#2dd4bf]/60" />
+        <div className="w-[220px]"><Seg value={sort} onChange={setSort} options={[{ v: "new", t: t("Новые") }, { v: "az", t: t("А–Я") }]} /></div>
+        <span className="text-[13px] text-zinc-500">{fmt.number(list.length)} {t("шт.")}</span>
       </div>
       {d.projects.isError ? <ErrorBox err={d.projects.error} retry={() => d.projects.refetch()} /> : null}
       {d.projects.isLoading ? <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">{[0, 1, 2, 3, 4, 5, 6, 7].map((i) => <Skel key={i} h={170} />)}</div> : list.length === 0 ? (
-        <Empty text={onlyPublished ? "Опубликованных и готовых роликов пока нет" : q ? "Ничего не найдено" : "Проектов пока нет"} action={q ? <Btn onClick={() => setQ("")}>Сбросить поиск</Btn> : undefined} />
+        <Empty text={onlyPublished ? t("Опубликованных и готовых роликов пока нет") : q ? t("Ничего не найдено") : t("Проектов пока нет")} action={q ? <Btn onClick={() => setQ("")}>{t("Сбросить поиск")}</Btn> : undefined} />
       ) : (
         <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
           {list.map((p, i) => {
@@ -274,13 +290,13 @@ function Projects({ d, onlyPublished }: { d: D; onlyPublished?: boolean }) {
                 <div className="p-3">
                   <div className="truncate text-[15px] font-medium text-white">{p.title || p.topic || p.slug}</div>
                   <div className="mt-1 flex items-center gap-2 text-[12px] text-zinc-500">
-                    <span className="rounded-md px-1.5 py-0.5" style={p.status === "published" ? { background: A + "22", color: A } : { background: "rgba(255,255,255,0.06)" }}>{statusLabel(p.status)}</span>
-                    <span>{fmtDate(p.updated_at)}</span>
+                    <span className="rounded-md px-1.5 py-0.5" style={p.status === "published" ? { background: A + "22", color: A } : { background: "rgba(255,255,255,0.06)" }}>{t(statusLabel(p.status))}</span>
+                    <span>{fmt.date(p.updated_at, { timeZone: "Europe/Moscow", day: "numeric", month: "short" })}</span>
                   </div>
                   <div className="mt-2 flex gap-3 text-[12px] text-zinc-400">
                     <span className="flex items-center gap-1"><ImageIcon className="h-3.5 w-3.5" />{k.scene_image ?? 0}</span>
                     <span className="flex items-center gap-1"><Film className="h-3.5 w-3.5" />{k.scene_video ?? 0}</span>
-                    {onlyPublished ? <span className="flex items-center gap-1" style={{ color: A }}><CheckCircle2 className="h-3.5 w-3.5" />{k.final_video ?? 0} финал</span> : null}
+                    {onlyPublished ? <span className="flex items-center gap-1" style={{ color: A }}><CheckCircle2 className="h-3.5 w-3.5" />{k.final_video ?? 0} {t("финал")}</span> : null}
                   </div>
                 </div>
               </a>
@@ -293,6 +309,8 @@ function Projects({ d, onlyPublished }: { d: D; onlyPublished?: boolean }) {
 }
 
 function MyNodes() {
+  const t = useT("profile");
+  const fmt = useFormat();
   const ratings = useQuery({ queryKey: ["profile", "ratings-node"], queryFn: () => j<{ default: number; ratings: Record<string, number> }>("/api/ratings?kind=node") });
   const pratings = useQuery({ queryKey: ["profile", "ratings-prompt"], queryFn: () => j<{ default: number; ratings: Record<string, number> }>("/api/ratings?kind=prompt") });
   const lib = useQuery({ queryKey: ["profile", "library"], queryFn: () => j<LibItem[]>("/api/library/items") });
@@ -300,19 +318,19 @@ function MyNodes() {
   const items = lib.data ?? [];
   return (
     <div className="flex flex-col gap-3">
-      <Card title="Ноды студии" icon={<Workflow className="h-4 w-4" />} right={<span className="text-[12px] text-zinc-500">оценки — реальные (ratings.json)</span>}>
+      <Card title={t("Ноды студии")} icon={<Workflow className="h-4 w-4" />} right={<span className="text-[12px] text-zinc-500">{t("оценки — реальные (ratings.json)")}</span>}>
         <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4 xl:grid-cols-8">
           {NODE_TYPES.map((n) => (
             <div key={n.id} className="overflow-hidden rounded-[12px] border border-white/[0.06] bg-black/25">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={`/prompt-bg/node/${n.id}.webp`} alt="" className="aspect-[16/9] w-full object-cover opacity-90" />
-              <div className="px-2.5 py-2"><div className="truncate text-[13px] text-white">{n.label}</div><Stars value={ratings.data?.ratings?.[n.id] ?? def} /></div>
+              <div className="px-2.5 py-2"><div className="truncate text-[13px] text-white">{t(n.label)}</div><Stars value={ratings.data?.ratings?.[n.id] ?? def} /></div>
             </div>
           ))}
         </div>
       </Card>
-      <Card title="Мои элементы библиотеки" icon={<Sparkles className="h-4 w-4" />} right={<span className="text-[12px] text-zinc-500">{items.length} шт.</span>}>
-        {lib.isLoading ? <Skel h={120} /> : lib.isError ? <ErrorBox err={lib.error} retry={() => lib.refetch()} /> : items.length === 0 ? <Empty text="Сохранённых нод и промтов в библиотеке пока нет" /> : (
+      <Card title={t("Мои элементы библиотеки")} icon={<Sparkles className="h-4 w-4" />} right={<span className="text-[12px] text-zinc-500">{fmt.number(items.length)} {t("шт.")}</span>}>
+        {lib.isLoading ? <Skel h={120} /> : lib.isError ? <ErrorBox err={lib.error} retry={() => lib.refetch()} /> : items.length === 0 ? <Empty text={t("Сохранённых нод и промтов в библиотеке пока нет")} /> : (
           <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
             {items.slice(0, 30).map((it) => {
               const name = String(it.name ?? it.title ?? it.slug ?? `#${it.id}`);
@@ -321,7 +339,7 @@ function MyNodes() {
               return (
                 <div key={it.id} className="flex items-center gap-3 rounded-[10px] bg-black/20 px-3 py-2.5">
                   <span className="flex h-9 w-9 items-center justify-center rounded-[9px]" style={{ background: A + "18", color: A }}><Workflow className="h-4 w-4" /></span>
-                  <div className="min-w-0 flex-1"><div className="truncate text-[14px] text-white">{name}</div><div className="truncate text-[12px] text-zinc-500">{kind || "элемент"}{it.updated_at ? ` · ${fmtDate(String(it.updated_at))}` : ""}</div></div>
+                  <div className="min-w-0 flex-1"><div className="truncate text-[14px] text-white">{name}</div><div className="truncate text-[12px] text-zinc-500">{kind || t("элемент")}{it.updated_at ? ` · ${fmt.date(String(it.updated_at), { timeZone: "Europe/Moscow", day: "numeric", month: "short" })}` : ""}</div></div>
                   <Stars value={r} />
                 </div>
               );
@@ -334,18 +352,21 @@ function MyNodes() {
 }
 
 function ConnState({ s }: { s: "ok" | "off" | "loading" | "error" }) {
-  const m = { ok: [<CheckCircle2 key="i" className="h-4 w-4" style={{ color: A }} />, "подключено"], off: [<CircleAlert key="i" className="h-4 w-4 text-amber-400" />, "нет ключа"], error: [<CircleAlert key="i" className="h-4 w-4 text-red-400" />, "ошибка"], loading: [<CircleDashed key="i" className="h-4 w-4 animate-spin text-zinc-500" />, "проверка…"] }[s];
+  const t = useT("profile");
+  const m = { ok: [<CheckCircle2 key="i" className="h-4 w-4" style={{ color: A }} />, t("подключено")], off: [<CircleAlert key="i" className="h-4 w-4 text-amber-400" />, t("нет ключа")], error: [<CircleAlert key="i" className="h-4 w-4 text-red-400" />, t("ошибка")], loading: [<CircleDashed key="i" className="h-4 w-4 animate-spin text-zinc-500" />, t("проверка…")] }[s];
   return <span className="flex items-center gap-1.5 whitespace-nowrap text-[13px] text-zinc-400">{m[0]}{m[1]}</span>;
 }
 
 function ConnSummary({ d }: { d: D }) {
+  const t = useT("profile");
+  const fmt = useFormat();
   const keyOf = (id: string) => d.keys.data?.find((k) => k.id === id);
   const llmOk = Boolean(d.llm.data?.models?.some((m) => m.active && m.key_configured));
   const rows: { n: string; i: React.ReactNode; s: "ok" | "off" | "loading" | "error"; det: string }[] = [
-    { n: "GPT / текст", i: <Bot className="h-4 w-4" />, s: d.llm.isLoading ? "loading" : d.llm.isError ? "error" : llmOk ? "ok" : "off", det: d.llm.data?.active_label ?? "модель не выбрана" },
-    { n: "Kie", i: <Sparkles className="h-4 w-4" />, s: d.keys.isLoading ? "loading" : keyOf("kie")?.configured ? "ok" : "off", det: keyOf("kie")?.masked || "ключ не задан" },
-    { n: "VIA Render", i: <ImageIcon className="h-4 w-4" />, s: d.outsee.isLoading ? "loading" : d.outsee.isError ? "error" : d.outsee.data?.configured ? "ok" : "off", det: d.outsee.data?.balance?.balance_credits != null ? `${d.outsee.data.balance.balance_credits.toLocaleString("ru-RU")} кредитов` : "картинки и видео" },
-    { n: "ElevenLabs", i: <Mic className="h-4 w-4" />, s: d.keys.isLoading ? "loading" : keyOf("elevenlabs")?.configured ? "ok" : "off", det: keyOf("elevenlabs")?.masked || "ключ не задан" },
+    { n: t("GPT / текст"), i: <Bot className="h-4 w-4" />, s: d.llm.isLoading ? "loading" : d.llm.isError ? "error" : llmOk ? "ok" : "off", det: d.llm.data?.active_label ?? t("модель не выбрана") },
+    { n: "Kie", i: <Sparkles className="h-4 w-4" />, s: d.keys.isLoading ? "loading" : keyOf("kie")?.configured ? "ok" : "off", det: keyOf("kie")?.masked || t("ключ не задан") },
+    { n: "VIA Render", i: <ImageIcon className="h-4 w-4" />, s: d.outsee.isLoading ? "loading" : d.outsee.isError ? "error" : d.outsee.data?.configured ? "ok" : "off", det: d.outsee.data?.balance?.balance_credits != null ? `${fmt.number(d.outsee.data.balance.balance_credits)} ${t("кредитов")}` : t("картинки и видео") },
+    { n: "ElevenLabs", i: <Mic className="h-4 w-4" />, s: d.keys.isLoading ? "loading" : keyOf("elevenlabs")?.configured ? "ok" : "off", det: keyOf("elevenlabs")?.masked || t("ключ не задан") },
   ];
   return (
     <div className="flex flex-col gap-1.5">
@@ -361,6 +382,7 @@ function ConnSummary({ d }: { d: D }) {
 }
 
 function Keys({ d }: { d: D }) {
+  const t = useT("profile");
   const qc = useQueryClient();
   const [edit, setEdit] = useState<string | null>(null);
   const [val, setVal] = useState("");
@@ -372,29 +394,29 @@ function Keys({ d }: { d: D }) {
   });
   return (
     <div className="flex flex-col gap-3">
-      <Card title="Статус сервисов" icon={<Activity className="h-4 w-4" />}><ConnSummary d={d} /></Card>
-      <Card title="API-ключи" icon={<KeyRound className="h-4 w-4" />} right={<span className="text-[12px] text-zinc-500">хранятся в .env на этом ПК, перед записью делается бэкап</span>}>
+      <Card title={t("Статус сервисов")} icon={<Activity className="h-4 w-4" />}><ConnSummary d={d} /></Card>
+      <Card title={t("API-ключи")} icon={<KeyRound className="h-4 w-4" />} right={<span className="text-[12px] text-zinc-500">{t("хранятся в .env на этом ПК, перед записью делается бэкап")}</span>}>
         {d.keys.isLoading ? <Skel h={200} /> : d.keys.isError ? <ErrorBox err={d.keys.error} retry={() => d.keys.refetch()} /> : (
           <div className="flex flex-col gap-1.5">
             {(d.keys.data ?? []).map((k) => (
               <div key={k.id} className="rounded-[10px] bg-black/20 px-3 py-2.5 transition-all">
                 <div className="flex items-center gap-3">
                   <Lock className="h-4 w-4 text-zinc-500" />
-                  <div className="min-w-0 flex-1"><div className="text-[14px] text-white">{k.label}</div><div className="font-mono text-[12px] text-zinc-500">{k.env} · {k.masked || "не задан"}</div></div>
+                  <div className="min-w-0 flex-1"><div className="text-[14px] text-white">{k.label}</div><div className="font-mono text-[12px] text-zinc-500">{k.env} · {k.masked || t("не задан")}</div></div>
                   <ConnState s={k.configured ? "ok" : "off"} />
-                  <Btn onClick={() => { setEdit(edit === k.id ? null : k.id); setVal(""); setErr(null); }}><Pencil className="h-3.5 w-3.5" />{k.configured ? "Изменить" : "Добавить"}</Btn>
+                  <Btn onClick={() => { setEdit(edit === k.id ? null : k.id); setVal(""); setErr(null); }}><Pencil className="h-3.5 w-3.5" />{k.configured ? t("Изменить") : t("Добавить")}</Btn>
                 </div>
                 {edit === k.id ? (
                   <form className="mt-2.5 flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (val.trim()) save.mutate({ id: k.id, value: val }); }}>
-                    <input autoFocus type="password" value={val} onChange={(e) => setVal(e.target.value)} placeholder={`Новый ${k.env}`} className="h-10 flex-1 rounded-[10px] border border-white/[0.08] bg-black/40 px-3 font-mono text-[13px] text-white outline-none focus:border-[#2dd4bf]/60" />
-                    <Btn type="submit" accent disabled={!val.trim() || save.isPending}><Check className="h-4 w-4" />Сохранить</Btn>
+                    <input autoFocus type="password" value={val} onChange={(e) => setVal(e.target.value)} placeholder={t("Новый {env}", { env: k.env })} className="h-10 flex-1 rounded-[10px] border border-white/[0.08] bg-black/40 px-3 font-mono text-[13px] text-white outline-none focus:border-[#2dd4bf]/60" />
+                    <Btn type="submit" accent disabled={!val.trim() || save.isPending}><Check className="h-4 w-4" />{t("Сохранить")}</Btn>
                     <Btn onClick={() => setEdit(null)}><X className="h-4 w-4" /></Btn>
                   </form>
                 ) : null}
                 {edit === k.id && err ? <div className="mt-1.5 text-[13px] text-red-300">{err}</div> : null}
               </div>
             ))}
-            <div className="pt-1 text-[12px] text-zinc-600">Новые ключи подхватываются сразу; часть сервисов применит их после перезапуска студии.</div>
+            <div className="pt-1 text-[12px] text-zinc-600">{t("Новые ключи подхватываются сразу; часть сервисов применит их после перезапуска студии.")}</div>
           </div>
         )}
       </Card>
@@ -403,8 +425,10 @@ function Keys({ d }: { d: D }) {
 }
 
 function Usage({ d }: { d: D }) {
+  const t = useT("profile");
+  const fmt = useFormat();
   const credits = d.outsee.data?.balance?.balance_credits;
-  const t = d.stats.data?.totals_by_kind ?? {};
+  const totals = d.stats.data?.totals_by_kind ?? {};
   const bars = [
     { l: "Хранилище", used: 38, max: 100, u: "ГБ", sample: true },
     { l: "Генераций в месяц", used: (d.stats.data?.daily ?? []).reduce((a, x) => a + x.images + x.videos + x.audio, 0), max: 5000, u: "", sample: false },
@@ -414,18 +438,18 @@ function Usage({ d }: { d: D }) {
   return (
     <div className="flex flex-col gap-3">
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="Баланс VIA" value={d.outsee.isLoading ? "…" : credits != null ? credits.toLocaleString("ru-RU") : "—"} hint="реальный баланс" />
-        <Stat label="Картинок" value={(t.scene_image ?? 0).toLocaleString("ru-RU")} hint={`+ ${((t.hero_reference ?? 0) + (t.item_reference ?? 0))} референсов`} />
-        <Stat label="Видео-сцен" value={(t.scene_video ?? 0).toLocaleString("ru-RU")} />
-        <Stat label="Аудио" value={((t.audio ?? 0) + (t.music ?? 0)).toLocaleString("ru-RU")} />
+        <Stat label={t("Баланс VIA")} value={d.outsee.isLoading ? "…" : credits != null ? fmt.number(credits) : "—"} hint={t("реальный баланс")} />
+        <Stat label={t("Картинок")} value={fmt.number(totals.scene_image ?? 0)} hint={t("+ {n} референсов", { n: (totals.hero_reference ?? 0) + (totals.item_reference ?? 0) })} />
+        <Stat label={t("Видео-сцен")} value={fmt.number(totals.scene_video ?? 0)} />
+        <Stat label={t("Аудио")} value={fmt.number((totals.audio ?? 0) + (totals.music ?? 0))} />
       </div>
-      <Card title="Лимиты тарифа" icon={<Gauge className="h-4 w-4" />} right={<span className="text-[12px] text-zinc-500">лимиты — образец<Sample /></span>}>
+      <Card title={t("Лимиты тарифа")} icon={<Gauge className="h-4 w-4" />} right={<span className="text-[12px] text-zinc-500">{t("лимиты — образец")}<Sample /></span>}>
         <div className="flex flex-col gap-3.5">
           {bars.map((b) => {
             const pct = Math.min(100, (b.used / b.max) * 100);
             return (
               <div key={b.l}>
-                <div className="mb-1.5 flex justify-between text-[14px]"><span className="text-zinc-300">{b.l}{b.sample ? <Sample /> : null}</span><span className="text-zinc-400">{b.used.toLocaleString("ru-RU")} / {b.max.toLocaleString("ru-RU")} {b.u}</span></div>
+                <div className="mb-1.5 flex justify-between text-[14px]"><span className="text-zinc-300">{t(b.l)}{b.sample ? <Sample /> : null}</span><span className="text-zinc-400">{fmt.number(b.used)} / {fmt.number(b.max)} {b.u ? t(b.u) : ""}</span></div>
                 <div className="h-2 overflow-hidden rounded-full bg-white/[0.06]"><div className="h-full rounded-full transition-all duration-700" style={{ width: `${pct}%`, background: pct > 90 ? "#f87171" : A }} /></div>
               </div>
             );
@@ -436,12 +460,12 @@ function Usage({ d }: { d: D }) {
   );
 }
 
-type Prefs = { lang: "ru" | "en"; fontScale: 100 | 110 | 120 };
 function Settings({ d }: { d: D }) {
+  const t = useT("profile");
   const qc = useQueryClient();
-  const [prefs, setPrefs] = useState<Prefs>({ lang: "ru", fontScale: 100 });
-  useEffect(() => { try { const s = localStorage.getItem(PREFS_KEY); if (s) setPrefs((p) => ({ ...p, ...JSON.parse(s) })); } catch {} }, []);
-  const setP = (p: Partial<Prefs>) => setPrefs((v) => { const n = { ...v, ...p }; try { localStorage.setItem(PREFS_KEY, JSON.stringify(n)); } catch {} applyUserPrefs(n); return n; });
+  // Общий prefs-стор (vp-user-prefs): язык мгновенно переключает i18n-провайдер,
+  // размер шрифта применяет applyUserPrefs; поля theme/чужие ключи не теряются.
+  const { prefs, setPrefs } = useUserPrefs();
   const notif = d.profile.data?.notifications ?? {};
   const setN = useMutation({
     mutationFn: (n: Record<string, boolean>) => j<Profile>("/api/profile", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ notifications: n }) }),
@@ -455,21 +479,21 @@ function Settings({ d }: { d: D }) {
   ];
   return (
     <div className="grid gap-3 lg:grid-cols-2">
-      <Card title="Интерфейс" icon={<Monitor className="h-4 w-4" />}>
+      <Card title={t("Интерфейс")} icon={<Monitor className="h-4 w-4" />}>
         <div className="flex flex-col gap-4">
-          <div><div className="mb-1.5 text-[14px] text-zinc-300">Размер шрифта</div><Seg value={prefs.fontScale} onChange={(v) => setP({ fontScale: v })} options={[{ v: 100, t: "100%" }, { v: 110, t: "110%" }, { v: 120, t: "120%" }]} /><div className="mt-1.5 text-[12px] text-zinc-600">Применяется сразу ко всей студии.</div></div>
-          <div><div className="mb-1.5 text-[14px] text-zinc-300">Язык <span className="text-zinc-600">(перевод интерфейса — позже)</span></div><Seg value={prefs.lang} onChange={(v) => setP({ lang: v })} options={[{ v: "ru", t: "Русский" }, { v: "en", t: "English" }]} /></div>
+          <div><div className="mb-1.5 text-[14px] text-zinc-300">{t("Размер шрифта")}</div><Seg value={prefs.fontScale} onChange={(v) => setPrefs({ fontScale: v })} options={[{ v: 100, t: "100%" }, { v: 110, t: "110%" }, { v: 120, t: "120%" }]} /><div className="mt-1.5 text-[12px] text-zinc-600">{t("Применяется сразу ко всей студии.")}</div></div>
+          <div><div className="mb-1.5 text-[14px] text-zinc-300">{t("Язык")}</div><Seg value={prefs.lang} onChange={(v) => setPrefs({ lang: v })} options={[{ v: "ru", t: t("Русский") }, { v: "en", t: "English" }]} /></div>
         </div>
       </Card>
-      <Card title="Уведомления" icon={<Bell className="h-4 w-4" />} right={setN.isPending ? <CircleDashed className="h-4 w-4 animate-spin text-zinc-500" /> : null}>
+      <Card title={t("Уведомления")} icon={<Bell className="h-4 w-4" />} right={setN.isPending ? <CircleDashed className="h-4 w-4 animate-spin text-zinc-500" /> : null}>
         <div className="flex flex-col gap-1.5">
           {N.map((n) => (
             <div key={n.k} className="flex items-center gap-3 rounded-[10px] bg-black/20 px-3 py-2.5">
-              <div className="min-w-0 flex-1"><div className="text-[14px] text-white">{n.t}</div><div className="text-[12px] text-zinc-500">{n.s}</div></div>
+              <div className="min-w-0 flex-1"><div className="text-[14px] text-white">{t(n.t)}</div><div className="text-[12px] text-zinc-500">{t(n.s)}</div></div>
               <Toggle on={Boolean(notif[n.k])} onChange={(v) => setN.mutate({ [n.k]: v })} />
             </div>
           ))}
-          <div className="pt-1 text-[12px] text-zinc-600">Выбор сохраняется в профиле; доставка уведомлений (Telegram) — следующий шаг.</div>
+          <div className="pt-1 text-[12px] text-zinc-600">{t("Выбор сохраняется в профиле; доставка уведомлений (Telegram) — следующий шаг.")}</div>
         </div>
       </Card>
     </div>
@@ -477,10 +501,11 @@ function Settings({ d }: { d: D }) {
 }
 
 function Security() {
+  const t = useT("profile");
   const auth = useQuery({ queryKey: ["profile", "auth"], queryFn: () => j<{ auth_required: boolean }>("/api/auth/status") });
   const req = auth.data?.auth_required ?? false;
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
-  const browser = /Edg\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Firefox\//.test(ua) ? "Firefox" : "Браузер";
+  const browser = /Edg\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Firefox\//.test(ua) ? "Firefox" : t("Браузер");
   const sessions = [
     { d: `${browser} · Windows`, w: "этот ПК · 127.0.0.1", t: "сейчас", cur: true },
     { d: "Chrome · Android", w: "мобильный · 10.0.0.14", t: "2 дня назад", cur: false },
@@ -488,20 +513,20 @@ function Security() {
   ];
   return (
     <div className="grid gap-3 lg:grid-cols-2">
-      <Card title="Доступ" icon={<ShieldCheck className="h-4 w-4" />}>
+      <Card title={t("Доступ")} icon={<ShieldCheck className="h-4 w-4" />}>
         <div className="flex flex-col gap-1.5">
-          <div className="flex items-center gap-3 rounded-[10px] bg-black/20 px-3 py-2.5"><Lock className="h-4 w-4 text-zinc-500" /><div className="flex-1"><div className="text-[14px] text-white">Вход по паролю</div><div className="text-[12px] text-zinc-500">{auth.isLoading ? "проверка…" : req ? "включён на сервере" : "выключен — студия доступна локально без входа"}</div></div><ConnState s={auth.isLoading ? "loading" : req ? "ok" : "off"} /></div>
-          <div className="flex items-center gap-3 rounded-[10px] bg-black/20 px-3 py-2.5"><ShieldCheck className="h-4 w-4 text-zinc-500" /><div className="flex-1"><div className="text-[14px] text-white">Двухфакторная защита<Sample /></div><div className="text-[12px] text-zinc-500">код из приложения при входе</div></div><Toggle on={false} onChange={() => {}} /></div>
-          <div className="flex items-center gap-3 rounded-[10px] bg-black/20 px-3 py-2.5"><KeyRound className="h-4 w-4 text-zinc-500" /><div className="flex-1"><div className="text-[14px] text-white">Ключи API</div><div className="text-[12px] text-zinc-500">показываются только маской, полные значения не уходят в браузер</div></div><CheckCircle2 className="h-4 w-4" style={{ color: A }} /></div>
+          <div className="flex items-center gap-3 rounded-[10px] bg-black/20 px-3 py-2.5"><Lock className="h-4 w-4 text-zinc-500" /><div className="flex-1"><div className="text-[14px] text-white">{t("Вход по паролю")}</div><div className="text-[12px] text-zinc-500">{auth.isLoading ? t("проверка…") : req ? t("включён на сервере") : t("выключен — студия доступна локально без входа")}</div></div><ConnState s={auth.isLoading ? "loading" : req ? "ok" : "off"} /></div>
+          <div className="flex items-center gap-3 rounded-[10px] bg-black/20 px-3 py-2.5"><ShieldCheck className="h-4 w-4 text-zinc-500" /><div className="flex-1"><div className="text-[14px] text-white">{t("Двухфакторная защита")}<Sample /></div><div className="text-[12px] text-zinc-500">{t("код из приложения при входе")}</div></div><Toggle on={false} onChange={() => {}} /></div>
+          <div className="flex items-center gap-3 rounded-[10px] bg-black/20 px-3 py-2.5"><KeyRound className="h-4 w-4 text-zinc-500" /><div className="flex-1"><div className="text-[14px] text-white">{t("Ключи API")}</div><div className="text-[12px] text-zinc-500">{t("показываются только маской, полные значения не уходят в браузер")}</div></div><CheckCircle2 className="h-4 w-4" style={{ color: A }} /></div>
         </div>
       </Card>
-      <Card title="Сессии" icon={<Monitor className="h-4 w-4" />} right={<span className="text-[12px] text-zinc-500">другие сессии<Sample /></span>}>
+      <Card title={t("Сессии")} icon={<Monitor className="h-4 w-4" />} right={<span className="text-[12px] text-zinc-500">{t("другие сессии")}<Sample /></span>}>
         <div className="flex flex-col gap-1.5">
           {sessions.map((s) => (
             <div key={s.d + s.w} className="flex items-center gap-3 rounded-[10px] bg-black/20 px-3 py-2.5">
               <Monitor className="h-4 w-4 text-zinc-500" />
-              <div className="min-w-0 flex-1"><div className="text-[14px] text-white">{s.d}{s.cur ? <span className="ml-2 rounded-md px-1.5 py-0.5 text-[11px]" style={{ background: A + "22", color: A }}>текущая</span> : null}</div><div className="text-[12px] text-zinc-500">{s.w} · {s.t}</div></div>
-              {!s.cur ? <Btn danger disabled title="Появится с включением входа">Завершить</Btn> : null}
+              <div className="min-w-0 flex-1"><div className="text-[14px] text-white">{s.d}{s.cur ? <span className="ml-2 rounded-md px-1.5 py-0.5 text-[11px]" style={{ background: A + "22", color: A }}>{t("текущая")}</span> : null}</div><div className="text-[12px] text-zinc-500">{t(s.w)} · {t(s.t)}</div></div>
+              {!s.cur ? <Btn danger disabled title={t("Появится с включением входа")}>{t("Завершить")}</Btn> : null}
             </div>
           ))}
           <AuthAccountBox />
@@ -512,6 +537,8 @@ function Security() {
 }
 
 function ActivityTab({ d }: { d: D }) {
+  const t = useT("profile");
+  const fmt = useFormat();
   const s = d.stats.data;
   const ach = [
     { t: "Первый проект", s: "создан первый ролик", ok: (s?.projects ?? 0) >= 1, i: <Clapperboard className="h-5 w-5" /> },
@@ -524,30 +551,26 @@ function ActivityTab({ d }: { d: D }) {
   const feed = [...(d.projects.data ?? [])].sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at))).slice(0, 12);
   return (
     <div className="grid gap-3 lg:grid-cols-[1fr_1.2fr]">
-      <Card title="Достижения" icon={<Trophy className="h-4 w-4" />} right={<span className="text-[12px] text-zinc-500">{ach.filter((a) => a.ok).length} / {ach.length}</span>}>
+      <Card title={t("Достижения")} icon={<Trophy className="h-4 w-4" />} right={<span className="text-[12px] text-zinc-500">{ach.filter((a) => a.ok).length} / {ach.length}</span>}>
         <div className="grid grid-cols-2 gap-2">
           {ach.map((a) => (
             <div key={a.t} className="flex items-center gap-3 rounded-[12px] px-3 py-3 transition-all" style={{ background: a.ok ? A + "12" : "rgba(0,0,0,0.2)", opacity: a.ok ? 1 : 0.55 }}>
               <span className="flex h-10 w-10 items-center justify-center rounded-full" style={{ background: a.ok ? A + "26" : "rgba(255,255,255,0.05)", color: a.ok ? A : "#71717a" }}>{a.i}</span>
-              <div className="min-w-0"><div className="text-[14px] text-white">{a.t}</div><div className="text-[12px] text-zinc-500">{a.s}</div></div>
+              <div className="min-w-0"><div className="text-[14px] text-white">{t(a.t)}</div><div className="text-[12px] text-zinc-500">{t(a.s)}</div></div>
             </div>
           ))}
         </div>
       </Card>
-      <Card title="Лента активности" icon={<Activity className="h-4 w-4" />} right={<span className="text-[12px] text-zinc-500">по обновлениям проектов</span>}>
-        {d.projects.isLoading ? <Skel h={240} /> : feed.length === 0 ? <Empty text="Пока нет активности" /> : (
+      <Card title={t("Лента активности")} icon={<Activity className="h-4 w-4" />} right={<span className="text-[12px] text-zinc-500">{t("по обновлениям проектов")}</span>}>
+        {d.projects.isLoading ? <Skel h={240} /> : feed.length === 0 ? <Empty text={t("Пока нет активности")} /> : (
           <div className="relative flex flex-col gap-0.5 pl-4 before:absolute before:bottom-2 before:left-[5px] before:top-2 before:w-px before:bg-white/[0.08]">
             {feed.map((p) => (
               <div key={p.id} className="relative flex items-center gap-3 rounded-[10px] px-2 py-2 hover:bg-white/[0.03]">
                 <span className="absolute -left-[14px] h-2 w-2 rounded-full" style={{ background: p.status === "published" ? A : "#52525b" }} />
-                <div className="min-w-0 flex-1"><div className="truncate text-[14px] text-white">{p.title || p.topic || p.slug}</div><div className="text-[12px] text-zinc-500">статус: {statusLabel(p.status)}</div></div>
+                <div className="min-w-0 flex-1"><div className="truncate text-[14px] text-white">{p.title || p.topic || p.slug}</div><div className="text-[12px] text-zinc-500">{t("статус: {status}", { status: t(statusLabel(p.status)) })}</div></div>
                 <span className="text-[12px] text-zinc-500">
                   {p.updated_at
-                    ? new Date(
-                        p.updated_at.includes("T") && !/(?:Z|[+-]\d{2}(?::?\d{2})?)$/i.test(p.updated_at)
-                          ? p.updated_at + "Z"
-                          : p.updated_at
-                      ).toLocaleString("ru-RU", {
+                    ? fmt.dateTime(p.updated_at, {
                         timeZone: "Europe/Moscow",
                         day: "numeric",
                         month: "short",
@@ -567,6 +590,8 @@ function ActivityTab({ d }: { d: D }) {
 
 /* ---------- header ---------- */
 function Header({ d }: { d: D }) {
+  const t = useT("profile");
+  const fmt = useFormat();
   const qc = useQueryClient();
   const p = d.profile.data;
   const [editing, setEditing] = useState(false);
@@ -585,7 +610,8 @@ function Header({ d }: { d: D }) {
     onError: (e) => setErr(String((e as Error).message)),
   });
   const delAv = useMutation({ mutationFn: () => j<Profile>("/api/profile/avatar", { method: "DELETE" }), onSuccess: (np) => qc.setQueryData(["profile"], np) });
-  const initial = (p?.name || "A").trim().charAt(0).toUpperCase();
+  const displayName = t(p?.name ?? "");
+  const initial = (displayName || "A").trim().charAt(0).toUpperCase();
   return (
     <div className="relative overflow-hidden rounded-[18px] border border-white/[0.07]">
       {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -599,7 +625,7 @@ function Header({ d }: { d: D }) {
               <img src={p.avatar_url} alt="" className="h-full w-full object-cover" />
             ) : <span className="flex h-full w-full items-center justify-center">{initial}</span>}
           </div>
-          <button type="button" onClick={() => fileRef.current?.click()} title="Загрузить аватар" className="absolute inset-1 flex items-center justify-center rounded-full bg-black/55 text-white opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+          <button type="button" onClick={() => fileRef.current?.click()} title={t("Загрузить аватар")} className="absolute inset-1 flex items-center justify-center rounded-full bg-black/55 text-white opacity-0 transition-opacity duration-200 group-hover:opacity-100">
             {upload.isPending ? <CircleDashed className="h-6 w-6 animate-spin" /> : <Camera className="h-6 w-6" />}
           </button>
           <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) upload.mutate(f); e.target.value = ""; }} />
@@ -607,27 +633,27 @@ function Header({ d }: { d: D }) {
         <div className="min-w-0 flex-1 pb-1">
           {editing ? (
             <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); save.mutate({ name, handle }); }}>
-              <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Имя" className="h-11 w-[240px] rounded-[10px] border border-white/10 bg-black/50 px-3 text-[20px] text-white outline-none focus:border-[#2dd4bf]/60" />
+              <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={t("Имя")} className="h-11 w-[240px] rounded-[10px] border border-white/10 bg-black/50 px-3 text-[20px] text-white outline-none focus:border-[#2dd4bf]/60" />
               <div className="flex h-11 items-center rounded-[10px] border border-white/10 bg-black/50 px-3 text-[15px] text-zinc-400 focus-within:border-[#2dd4bf]/60">@<input value={handle} onChange={(e) => setHandle(e.target.value)} className="w-[150px] bg-transparent text-white outline-none" /></div>
-              <Btn type="submit" accent disabled={save.isPending || !name.trim()}><Check className="h-4 w-4" />Сохранить</Btn>
-              <Btn onClick={() => setEditing(false)}>Отмена</Btn>
+              <Btn type="submit" accent disabled={save.isPending || !name.trim()}><Check className="h-4 w-4" />{t("Сохранить")}</Btn>
+              <Btn onClick={() => setEditing(false)}>{t("Отмена")}</Btn>
             </form>
           ) : (
             <>
               <div className="flex flex-wrap items-center gap-3">
-                <h1 className="text-[30px] font-medium leading-tight text-white">{d.profile.isLoading ? "…" : p?.name}</h1>
+                <h1 className="text-[30px] font-medium leading-tight text-white">{d.profile.isLoading ? "…" : t(p?.name ?? "")}</h1>
                 <span className="rounded-[8px] px-2.5 py-1 text-[13px] font-medium" style={{ background: A + "26", color: A }}>{p?.plan ?? "Pro"}<Sample /></span>
               </div>
-              <div className="mt-1 text-[15px] text-zinc-400">@{p?.handle} · {p?.bio} · с {p?.created_at ? new Date(p.created_at).toLocaleDateString("ru-RU", { month: "long", year: "numeric" }) : "—"}</div>
+              <div className="mt-1 text-[15px] text-zinc-400">@{p?.handle} · {t(p?.bio ?? "")} · {t("с {date}", { date: p?.created_at ? fmt.date(p.created_at, { month: "long", year: "numeric" }) : "—" })}</div>
             </>
           )}
           {err ? <div className="mt-1.5 text-[13px] text-red-300">{err}</div> : null}
         </div>
         {!editing ? (
           <div className="flex gap-2 pb-1">
-            <Btn onClick={() => { setName(p?.name ?? ""); setHandle(p?.handle ?? ""); setEditing(true); }}><Pencil className="h-4 w-4" />Редактировать</Btn>
-            <Btn onClick={() => fileRef.current?.click()}><Upload className="h-4 w-4" />Аватар</Btn>
-            {p?.avatar_url ? <Btn danger onClick={() => delAv.mutate()} title="Удалить аватар"><Trash2 className="h-4 w-4" /></Btn> : null}
+            <Btn onClick={() => { setName(p?.name ?? ""); setHandle(p?.handle ?? ""); setEditing(true); }}><Pencil className="h-4 w-4" />{t("Редактировать")}</Btn>
+            <Btn onClick={() => fileRef.current?.click()}><Upload className="h-4 w-4" />{t("Аватар")}</Btn>
+            {p?.avatar_url ? <Btn danger onClick={() => delAv.mutate()} title={t("Удалить аватар")}><Trash2 className="h-4 w-4" /></Btn> : null}
           </div>
         ) : null}
       </div>
@@ -637,13 +663,14 @@ function Header({ d }: { d: D }) {
 
 /* ---------- page ---------- */
 export function ProfilePage() {
+  const t = useT("profile");
   const d = useData();
   const [tab, setTab] = useState<TabId>("overview");
   useEffect(() => {
     const h = location.hash.replace("#", "") as TabId;
-    if (TABS.some((t) => t.id === h)) setTab(h);
+    if (TABS.some((x) => x.id === h)) setTab(h);
   }, []);
-  const go = (t: TabId) => { setTab(t); history.replaceState(null, "", `#${t}`); };
+  const go = (next: TabId) => { setTab(next); history.replaceState(null, "", `#${next}`); };
   const body = useMemo(() => {
     switch (tab) {
       case "overview": return <Overview d={d} go={go} />;
@@ -657,27 +684,26 @@ export function ProfilePage() {
       case "activity": return <ActivityTab d={d} />;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, d.profile.data, d.stats.data, d.projects.data, d.keys.data, d.outsee.data, d.llm.data, d.stats.isLoading, d.projects.isLoading, d.keys.isLoading]);
+  }, [tab, t, d.profile.data, d.stats.data, d.projects.data, d.keys.data, d.outsee.data, d.llm.data, d.stats.isLoading, d.projects.isLoading, d.keys.isLoading]);
   return (
     <div data-profile-page className="min-h-screen bg-[#141518] text-zinc-200" style={FONT}>
-      <UserPrefsApplier />
       <style>{`@keyframes vpFadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}`}</style>
       <div className="mx-auto flex max-w-[1400px] flex-col gap-4 px-5 py-4">
         <div className="flex items-center gap-3">
-          <a href="/" className="inline-flex items-center gap-2 rounded-[10px] bg-white/[0.05] px-3.5 py-2 text-[14px] text-zinc-200 transition-colors hover:bg-white/[0.09]"><ArrowLeft className="h-4 w-4" />В студию</a>
+          <a href="/" className="inline-flex items-center gap-2 rounded-[10px] bg-white/[0.05] px-3.5 py-2 text-[14px] text-zinc-200 transition-colors hover:bg-white/[0.09]"><ArrowLeft className="h-4 w-4" />{t("В студию")}</a>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src="/via-logo.png" alt="VIA" className="h-6 opacity-80" />
           <div className="flex-1" />
-          <span className="text-[13px] text-zinc-500">Профиль</span>
+          <span className="text-[13px] text-zinc-500">{t("Профиль")}</span>
         </div>
         <Header d={d} />
         <div className="grid gap-4 lg:grid-cols-[250px_1fr]">
           <nav className="flex flex-row gap-1 overflow-x-auto lg:sticky lg:top-4 lg:flex-col lg:self-start">
-            {TABS.map((t) => (
-              <button key={t.id} type="button" data-profile-tab={t.id} onClick={() => go(t.id)}
+            {TABS.map((tabDef) => (
+              <button key={tabDef.id} type="button" data-profile-tab={tabDef.id} onClick={() => go(tabDef.id)}
                 className="flex shrink-0 items-center gap-2.5 rounded-[11px] px-3.5 py-2.5 text-left text-[15px] transition-all duration-200"
-                style={tab === t.id ? { background: A + "1f", color: A } : { color: "#a1a1aa" }}>
-                {t.i}{t.t}
+                style={tab === tabDef.id ? { background: A + "1f", color: A } : { color: "#a1a1aa" }}>
+                {tabDef.i}{t(tabDef.t)}
               </button>
             ))}
           </nav>
@@ -689,20 +715,21 @@ export function ProfilePage() {
 }
 
 function AuthAccountBox() {
+  const t = useT("profile");
   const { user, loading } = useAuthUser();
   const [busy, setBusy] = useState(false);
-  if (loading) return <div className="mt-1 text-[13px] text-zinc-500">Проверка входа…</div>;
+  if (loading) return <div className="mt-1 text-[13px] text-zinc-500">{t("Проверка входа…")}</div>;
   if (!user) return (
     <div className="mt-1 flex flex-wrap items-center gap-2">
-      <span className="text-[13px] text-zinc-500">Вы не вошли в аккаунт</span>
-      <a href="/login" className="rounded-[10px] border border-white/10 px-3 py-1.5 text-[13px] text-zinc-200 hover:bg-white/5">Войти</a>
-      <a href="/register" className="rounded-[10px] border border-white/10 px-3 py-1.5 text-[13px] text-zinc-400 hover:bg-white/5">Регистрация</a>
+      <span className="text-[13px] text-zinc-500">{t("Вы не вошли в аккаунт")}</span>
+      <a href="/login" className="rounded-[10px] border border-white/10 px-3 py-1.5 text-[13px] text-zinc-200 hover:bg-white/5">{t("Войти")}</a>
+      <a href="/register" className="rounded-[10px] border border-white/10 px-3 py-1.5 text-[13px] text-zinc-400 hover:bg-white/5">{t("Регистрация")}</a>
     </div>
   );
   return (
     <div className="mt-1 flex flex-wrap items-center gap-3 rounded-[10px] bg-black/20 px-3 py-2.5" data-testid="auth-user">
-      <div className="min-w-0 flex-1"><div className="text-[14px] text-white">{user.name || user.username} <span className="text-zinc-500">@{user.username}</span></div><div className="text-[12px] text-zinc-500">{user.email}{user.email_verified ? " · подтверждён" : " · не подтверждён"}{(user as any).plan ? ` · тариф ${(user as any).plan}` : ""}</div></div>
-      <Btn danger disabled={busy} onClick={async () => { setBusy(true); await authLogout(); location.href = "/login"; }}><LogOut className="h-4 w-4" />Выйти</Btn>
+      <div className="min-w-0 flex-1"><div className="text-[14px] text-white">{user.name || user.username} <span className="text-zinc-500">@{user.username}</span></div><div className="text-[12px] text-zinc-500">{user.email} · {user.email_verified ? t("подтверждён") : t("не подтверждён")}{(user as any).plan ? ` · ${t("тариф {plan}", { plan: (user as any).plan })}` : ""}</div></div>
+      <Btn danger disabled={busy} onClick={async () => { setBusy(true); await authLogout(); location.href = "/login"; }}><LogOut className="h-4 w-4" />{t("Выйти")}</Btn>
     </div>
   );
 }

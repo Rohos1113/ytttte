@@ -13,6 +13,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { getNodeSpec } from "@/lib/node-catalog";
+import { useT } from "@/i18n/provider";
 
 export function GptVerdictDialog({
   open,
@@ -30,6 +31,7 @@ export function GptVerdictDialog({
   projectMeta: Record<string, unknown>;
 }) {
   const qc = useQueryClient();
+  const tr = useT("studio");
   const label = getNodeSpec(nodeType).label;
 
   const patch = useMutation({
@@ -44,9 +46,9 @@ export function GptVerdictDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Проверка GPT — {label}</DialogTitle>
+          <DialogTitle>{tr("Проверка GPT — {label}", { label })}</DialogTitle>
           <DialogDescription>
-            Шаблон проверки для шага «{stepCode}». Доступно при включённом ИИ-контроле.
+            {tr("Шаблон проверки для шага «{stepCode}». Доступно при включённом ИИ-контроле.", { stepCode })}
           </DialogDescription>
         </DialogHeader>
         <GptVerdictPanel

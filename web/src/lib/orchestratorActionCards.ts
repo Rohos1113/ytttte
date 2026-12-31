@@ -24,6 +24,16 @@
  * Тело POST «Править» и «Восстановить» моделью не задано.
  */
 
+import { readUserPrefs } from "./user-prefs.ts";
+
+function labelLang(): "ru" | "en" {
+  try {
+    return readUserPrefs().lang === "en" ? "en" : "ru";
+  } catch {
+    return "ru";
+  }
+}
+
 export const ACTION_CONTRACT_VERSION = "ws2-r2.2";
 export const ACTION_CONTRACT_REF = "a17ff283153cc1dd51fec23a99ed38e178f4ebb6";
 export const ACTION_SCHEMA_SHA256 = "26373fb9681e0996acb28388208d0903a8e48ef8449320ed5bd44e4fc5043013";
@@ -346,7 +356,7 @@ function blankRef(value: unknown): boolean {
 
 function invalidView(seq: number): ActionResultView {
   const view = blankView(`invalid-${seq}`, QUIET, "invalid");
-  view.error = INVALID_ACTION_TEXT;
+  view.error = labelLang() === "en" ? "Invalid action response" : INVALID_ACTION_TEXT;
   return view;
 }
 

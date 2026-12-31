@@ -352,23 +352,31 @@ async def step_volume(session: Any, project_id: int, step_code: str) -> tuple[in
     return (None, int(chars or 0) or None)
 
 
-async def _spent(project_id: int, mark: _Mark, media_rows: Any, llm_rows: Any) -> tuple[float, list[int]]:
-    """``(потрачено, id вызовов)`` за шаг — по своим строкам.
+async def _spent(project_id: int, mark: _Mark, media_rows: Any, llm_rows: Any) -> tuple[float, list[Any]]:
+    """``(потрачено, ссылки вызовов)`` за шаг — по своим строкам.
 
     Основной путь — id, собранные контекстными сборщиками вокруг шага. Это
     единственный способ не залезть в чужую работу того же проекта. Запасной
     путь (`_spent_since`) остаётся на случай, когда сборщиков не было:
     например, вызов сделан в чужом процессе или до появления захвата.
-    """
-    refs = [*(media_rows or ()), *(llm_rows or ())]
-    if refs:
-        from app.services.cost_recount import facts_for_rows
 
+    Ссылки типизированы (`{"table", "id"}`): id в `media_calls` и `llm_calls`
+    независимы, и голое число могло найти чужую строку с тем же id. В
+    проводке сохраняется тот же формат, поэтому история и сверка знают, где
+    искать факт.
+    """
+    from app.services.cost_recount import facts_for_rows, llm_ref, media_ref
+
+    refs: list[Any] = [
+        *(media_ref(row_id) for row_id in (media_rows or ())),
+        *(llm_ref(row_id) for row_id in (llm_rows or ())),
+    ]
+    if refs:
         async with session_scope() as session:
-            facts = await facts_for_rows(session, refs)
+            facts = await facts_for_rows(session, refs, ref_table="llm_calls+media_calls")
         return facts.cost_usd, facts.ref_ids
     async with session_scope() as session:
-        return await _spent_since(session, project_id, mark)
+        return await _spent_since(session, project_id, mark, typed=True)
 
 
 async def _ledger_mark(session: Any, project_id: int) -> _Mark:
@@ -386,16 +394,27 @@ async def _ledger_mark(session: Any, project_id: int) -> _Mark:
     return _Mark(int(llm_id or 0), int(media_id or 0), datetime.utcnow())
 
 
-async def _spent_since(session: Any, project_id: int, mark: _Mark) -> tuple[float, list[int]]:
-    """``(потрачено, id оплаченных вызовов)`` за время шага.
+async def _spent_since(
+    session: Any, project_id: int, mark: _Mark, *, typed: bool = False
+) -> tuple[float, list[Any]]:
+    """``(потрачено, ссылки оплаченных вызовов)`` за время шага.
 
     Запасной путь: id выше отметки + строки не раньше старта шага + только
     успешные медиа-вызовы. Упавшая генерация не должна списываться как
     удачная. Точную привязку к шагу даёт только захват id (`_spent`).
+
+    ``typed=False`` (по умолчанию) возвращает старые голые id — так читают
+    тесты и старые вызовы; касса шага просит ``typed=True``, чтобы проводка
+    знала таблицу каждого id.
     """
+    from app.services.cost_recount import llm_ref, media_ref
+
     total = 0.0
-    refs: list[int] = []
-    for model, floor in ((LlmCall, mark.llm_id), (MediaCall, mark.media_id)):
+    refs: list[Any] = []
+    for model, floor, make_ref in (
+        (LlmCall, mark.llm_id, llm_ref),
+        (MediaCall, mark.media_id, media_ref),
+    ):
         stmt = select(model.id, model.cost_usd).where(
             model.project_id == project_id,
             model.id > floor,
@@ -404,7 +423,7 @@ async def _spent_since(session: Any, project_id: int, mark: _Mark) -> tuple[floa
         )
         for row_id, cost in (await session.execute(stmt)).all():
             total += float(cost or 0.0)
-            refs.append(int(row_id))
+            refs.append(make_ref(row_id) if typed else int(row_id))
     return (round(total, 6), refs)
 
 

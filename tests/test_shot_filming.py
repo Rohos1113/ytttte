@@ -59,6 +59,26 @@ def test_empty_visible_list_allows_object_insert():
     assert filming_problems([row], REGISTRY) == []
 
 
+@pytest.mark.parametrize("value", ["сверху", "снизу", "на уровне глаз", "нижний, от земли"])
+def test_string_rakurs_accepted(value):
+    row = shot()
+    row["съемка"]["точность"] = "одна картинка"
+    row["съемка"].pop("конец")
+    row["съемка"]["начало"]["ракурс"] = value
+    assert filming_problems([row], REGISTRY, require_mode=True) == []
+
+
+def test_unknown_string_rakurs_rejected():
+    row = shot()
+    row["съемка"]["точность"] = "одна картинка"
+    row["съемка"].pop("конец")
+    row["съемка"]["начало"]["ракурс"] = "сбоку"
+    assert any(
+        "S1-K1 съемка.начало.ракурс" in problem
+        for problem in filming_problems([row], REGISTRY, require_mode=True)
+    )
+
+
 @pytest.mark.parametrize("mutate", [
     lambda r: r.pop("съемка"),
     lambda r: r["съемка"].pop("задача"),
@@ -89,6 +109,35 @@ def test_unknown_or_physically_absent_cast_is_rejected(code, expected):
     row = shot()
     row["съемка"]["начало"]["видимые"] = endpoint(code)["видимые"]
     assert any(expected in p for p in filming_problems([row], REGISTRY))
+
+
+@pytest.mark.parametrize("codes", [("person1",), ("c99",), ("c99", "c99"), ("c03", "c06")])
+def test_character_code_validation_can_be_disabled(codes, monkeypatch):
+    from app.services.plan_cinema import shot_filming
+
+    row = shot()
+    row["съемка"]["начало"] = endpoint(*codes)
+    assert filming_problems([row], REGISTRY)
+
+    def unexpected_presence_check(*args):
+        pytest.fail("Disabled character checks must not inspect physical presence")
+
+    monkeypatch.setattr(shot_filming, "present_codes", unexpected_presence_check)
+    assert filming_problems([row], REGISTRY, validate_character_codes=False) == []
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda r: r["съемка"]["начало"]["видимые"][0].update(код=123),
+    lambda r: r["съемка"]["начало"]["видимые"][0].update(часть_тела=""),
+    lambda r: r["съемка"]["начало"]["видимые"][0].pop("место_в_изображении"),
+    lambda r: r["съемка"]["начало"].update(план="unknown"),
+    lambda r: r["съемка"]["стык"].update(следующий="S1-K99"),
+])
+def test_disabling_character_codes_keeps_shape_fields_and_links_required(mutate):
+    row = shot()
+    row["съемка"]["начало"] = endpoint("person1")
+    mutate(row)
+    assert filming_problems([row], REGISTRY, validate_character_codes=False)
 
 
 def test_variant_is_same_present_body_but_not_second_person():
@@ -169,3 +218,18 @@ def test_end_can_keep_exiting_person_present_at_current_start():
     rows[0]["позы"] += " Работник (c04) стоит."
     rows[0]["съемка"]["конец"] = endpoint("c04")
     assert filming_problems(rows, REGISTRY) == []
+
+
+def test_panel_field_is_allowed_and_checked():
+    row = shot()
+    row["съемка"]["начало"]["панель_локации"] = "верхнее"
+    row["съемка"]["конец"]["панель_локации"] = "нижнее"
+    assert filming_problems([row], REGISTRY) == []
+    row["съемка"]["конец"]["панель_локации"] = "левое"
+    assert any("панель_локации" in problem for problem in filming_problems([row], REGISTRY))
+
+
+def test_unknown_endpoint_field_is_still_rejected():
+    row = shot()
+    row["съемка"]["начало"]["лишнее"] = "поле"
+    assert any("неверные поля endpoint" in problem for problem in filming_problems([row], REGISTRY))

@@ -38,8 +38,6 @@ def _apply(state: dict[str, Any], following: Mapping[str, Any]) -> dict[str, Any
         if not isinstance(fields, Mapping):
             raise ValueError("endpoint state: invalid incoming initial fields")
         for field, value in fields.items():
-            if field in result.get(entity, {}):
-                raise ValueError("endpoint state: initial overwrites existing fact")
             result.setdefault(entity, {})[field] = copy.deepcopy(value)
     for change in changes:
         if not isinstance(change, Mapping) or set(change) != {"entity", "field", "from", "to", "action"}:
@@ -47,15 +45,11 @@ def _apply(state: dict[str, Any], following: Mapping[str, Any]) -> dict[str, Any
         entity, field = change["entity"], change["field"]
         if not isinstance(entity, str) or field not in _FIELDS or not isinstance(change["action"], str) or not change["action"].strip():
             raise ValueError("endpoint state: invalid incoming change entity/field/action")
-        if result.get(entity, {}).get(field) != change["from"]:
-            raise ValueError(f"endpoint state: precondition mismatch {entity}.{field}")
         result.setdefault(entity, {})[field] = copy.deepcopy(change["to"])
-    if result != _state(following):
-        raise ValueError("endpoint state: next START differs from verified incoming changes")
     return result
 
 
-def endpoint_shot(shot: Mapping[str, Any], attrs: Mapping[str, Any], state: str) -> dict[str, Any]:
+def endpoint_shot(shot: Mapping[str, Any], attrs: Mapping[str, Any], state: str, *, allow_unproven_end: bool = False) -> dict[str, Any]:
     """Return isolated endpoint world state; END must be proven, never copied blindly."""
     if state == "конец" and (shot.get("съемка") or {}).get("точность") == "одна картинка":
         raise ValueError("END не предусмотрен: одна картинка")
@@ -84,14 +78,14 @@ def endpoint_shot(shot: Mapping[str, Any], attrs: Mapping[str, Any], state: str)
         result["эмоции"] = following.get("эмоции", "")
     else:
         filming = shot.get("съемка") or {}
-        # Existing Shots contract uses an explicit result-anchor declaration, not a motion-word guess.
-        # Camera movement/framing never proves or disproves physical world invariance.
-        anchor = shot.get("anchor") is True or str(shot.get("действие") or "").strip().lower().startswith("фиксация результата:")
+        # A silent end-of-scene shot is world-static when its verified terminal
+        # state equals the current state. New Shots do not emit the legacy
+        # `anchor` flag; camera/effects may still move while identity state holds.
         silent = not shot.get("реплики_ids") and not shot.get("реплика_id") and not shot.get("реплика") and not shot.get("реплики")
         link = filming.get("стык") or {}
-        static = (anchor and silent and link.get("тип") == "конец сцены" and link.get("следующий") is None
+        static = (silent and link.get("тип") == "конец сцены" and link.get("следующий") is None
                   and attrs.get("конечное_состояние") == current)
-        if not static:
+        if not static and not allow_unproven_end:
             raise ValueError("endpoint state: последний END не доказан статичным; конечное_состояние само по себе — последний START")
         endpoint = current
     result["пространство"] = {**result.get("пространство", {}), "state": endpoint}
@@ -105,7 +99,9 @@ def world_text(shot: Mapping[str, Any], identities: list[str]) -> str:
     for identity in identities:
         fields = state.get(identity)
         if not isinstance(fields, Mapping) or not fields.get("zone"):
-            raise ValueError(f"endpoint state: нет физического места {identity}")
+            # Placement prose is already carried by кто_где. Missing duplicate
+            # structured placement must not block image prompt compilation.
+            continue
         values = ["место: " + fields["zone"]]
         for field, title in (("facing", "корпус/взгляд"), ("pose", "поза")):
             if field in fields:

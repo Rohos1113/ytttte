@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 /** Нормальная сетка Excel: буквы колонок, номера строк, оба скроллбара. */
 export function StudioExcelGrid({
@@ -28,6 +29,7 @@ export function StudioExcelGrid({
     value: string,
   ) => void | Promise<void>;
 }) {
+  const t = useT("studio-extra");
   const width = Math.max(0, ...rows.map((r) => r.length), colLetters?.length ?? 0);
   const letters =
     colLetters && colLetters.length >= width
@@ -95,7 +97,7 @@ export function StudioExcelGrid({
 
   if (!rows.length) {
     return (
-      <p className="p-4 text-xs text-muted-foreground">Лист пуст или ещё не заполнен.</p>
+      <p className="p-4 text-xs text-muted-foreground">{t("Лист пуст или ещё не заполнен.")}</p>
     );
   }
 

@@ -4,6 +4,7 @@ import type { MouseEvent } from "react";
 import { Check, Circle, HelpCircle, Loader2, Sparkles, X } from "lucide-react";
 import type { HITLDTO, ProjectStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 export type HitlBadgeState =
   | "auto_gpt"
@@ -134,6 +135,7 @@ export function NodeHitlBadge({
   state: HitlBadgeState;
   onClick?: (e: MouseEvent) => void;
 }) {
+  const t = useT("canvas");
   const cfg = BADGE[state];
   const Icon = cfg.icon;
   const clickable = Boolean(onClick);
@@ -158,8 +160,8 @@ export function NodeHitlBadge({
         )}
         title={
           clickable
-            ? `${cfg.title} — открыть проверку (как в Telegram)`
-            : cfg.title
+            ? t("{title} — открыть проверку (как в Telegram)", { title: t(cfg.title) })
+            : t(cfg.title)
         }
       >
         <Icon

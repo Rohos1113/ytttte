@@ -70,6 +70,7 @@ import {
 } from "@/components/canvas/montage-node-results";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { useT } from "@/i18n/provider";
 
 type IconComponent = typeof CircleDot;
 
@@ -88,7 +89,6 @@ const NODE_ICONS: Record<string, IconComponent> = {
   backgrounds: ImageIcon,
   image_prompts: PenLine,
   images: ImageIcon,
-  locations: ImageIcon,
   animation_prompts: PenLine,
   videos: Video,
   audio: Mic,
@@ -136,13 +136,14 @@ function UnitToggleButton({
   disabled: boolean;
   onToggle: () => void;
 }) {
+  const t = useT("canvas");
   return (
     <button
       type="button"
       data-action="toggle-unit"
       aria-pressed={shown}
-      aria-label={shown ? "Скрыть с доски" : "Показать на доске"}
-      title={shown ? "Убрать эту единицу с доски" : "Показать эту единицу строкой на доске"}
+      aria-label={shown ? t("Скрыть с доски") : t("Показать на доске")}
+      title={shown ? t("Убрать эту единицу с доски") : t("Показать эту единицу строкой на доске")}
       disabled={disabled}
       onClick={onToggle}
       className={cn(
@@ -153,7 +154,7 @@ function UnitToggleButton({
       )}
     >
       {shown ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-      {shown ? "Скрыть с доски" : "Показать на доске"}
+      {shown ? t("Скрыть с доски") : t("Показать на доске")}
       <span className="max-w-[9rem] truncate text-white/40">{item.label}</span>
     </button>
   );
@@ -188,17 +189,17 @@ const KIND_LABEL: Record<NodeResultItemKind, string> = {
 };
 
 /** Тип выхода ноды по её единицам результата — для подписи в списке и в шапке. */
-function outputKindLabel(items: NodeResultItem[]): string {
-  if (items.length === 0) return "нет результата";
+function outputKindLabel(items: NodeResultItem[], tr: ReturnType<typeof useT>): string {
+  if (items.length === 0) return tr("нет результата");
   const kinds = new Set(items.map((item) => item.kind));
   const parts: string[] = [];
   for (const kind of KIND_ORDER) {
     if (!kinds.has(kind)) continue;
     // xlsx — тоже файл, но подписываем его отдельно, чтобы не дублировать.
     if (kind === "file" && kinds.has("xlsx")) continue;
-    parts.push(KIND_LABEL[kind]);
+    parts.push(tr(KIND_LABEL[kind]));
   }
-  return parts.length > 0 ? parts.join(" + ") : "нет результата";
+  return parts.length > 0 ? parts.join(" + ") : tr("нет результата");
 }
 
 /** Сколько единиц у ноды (у таблиц/кадров резолвер считает их отдельно). */
@@ -242,11 +243,11 @@ function isTechnicalLabel(label: string | null | undefined): boolean {
   return /^[a-z][a-z0-9_]*$/i.test(text);
 }
 
-function imageTitle(item: NodeResultItem, index: number): string {
+function imageTitle(item: NodeResultItem, index: number, tr: ReturnType<typeof useT>): string {
   const raw = (item.label ?? "").trim();
   if (!isTechnicalLabel(raw)) return raw;
-  const base = TECHNICAL_IMAGE_LABEL[raw.toLowerCase()] ?? "Картинка";
-  return `${base} ${index + 1}`;
+  const base = TECHNICAL_IMAGE_LABEL[raw.toLowerCase()] ?? tr("Картинка");
+  return `${tr(base)} ${index + 1}`;
 }
 
 // ── Текст единицы: целиком, с обрезкой и раскрытием ─────────────────────
@@ -254,10 +255,11 @@ function imageTitle(item: NodeResultItem, index: number): string {
 const TEXT_CLIP_CHARS = 900;
 
 function ExpandableText({ item }: { item: NodeResultItem }) {
+  const t = useT("canvas");
   const [expanded, setExpanded] = useState(false);
   const text = (item.content ?? "").trim();
   if (!text) {
-    return <p className="text-[11px] text-white/35">текста нет</p>;
+    return <p className="text-[11px] text-white/35">{t("текста нет")}</p>;
   }
   const long = text.length > TEXT_CLIP_CHARS;
   const toggle = () => {
@@ -273,7 +275,7 @@ function ExpandableText({ item }: { item: NodeResultItem }) {
         event.preventDefault();
         setExpanded((prev) => !prev);
       }}
-      title={long ? (expanded ? "Свернуть текст" : "Развернуть текст") : undefined}
+      title={long ? (expanded ? t("Свернуть текст") : t("Развернуть текст")) : undefined}
       className={cn("space-y-1", long && "cursor-pointer")}
     >
       <p
@@ -287,8 +289,8 @@ function ExpandableText({ item }: { item: NodeResultItem }) {
       {long ? (
         <span className="text-[10px] font-medium text-[rgba(209,254,23,0.85)]">
           {expanded
-            ? "свернуть"
-            : `развернуть (${text.length.toLocaleString("ru-RU")} симв.)`}
+            ? t("свернуть")
+            : t("развернуть ({n} симв.)", { n: text.length.toLocaleString("ru-RU") })}
         </span>
       ) : null}
     </div>
@@ -299,6 +301,7 @@ function ExpandableText({ item }: { item: NodeResultItem }) {
 
 /** Превью картинки: сам кадр, подпись, клик открывает оригинал. */
 function SafeImage({ src, title }: { src: string; title: string }) {
+  const t = useT("canvas");
   const [failed, setFailed] = useState(false);
   if (failed) {
     return (
@@ -307,7 +310,7 @@ function SafeImage({ src, title }: { src: string; title: string }) {
         className="flex h-40 w-full flex-col items-center justify-center gap-1 bg-black/40 px-2 text-center"
       >
         <ImageIcon className="h-5 w-5 text-white/20" />
-        <span className="text-[10px] text-white/35">файл картинки не найден</span>
+        <span className="text-[10px] text-white/35">{t("файл картинки не найден")}</span>
       </div>
     );
   }
@@ -325,8 +328,9 @@ function SafeImage({ src, title }: { src: string; title: string }) {
 }
 
 function ImageTile({ item, index }: { item: NodeResultItem; index: number }) {
+  const t = useT("canvas");
   const url = item.previewUrl || item.downloadUrl || null;
-  const title = imageTitle(item, index);
+  const title = imageTitle(item, index, t);
   const rawCaption = (item.content ?? "").trim();
   // Служебную подпись («hero_reference») вторым текстом не дублируем.
   const caption =
@@ -337,13 +341,13 @@ function ImageTile({ item, index }: { item: NodeResultItem; index: number }) {
     return (
       <figure className="flex min-h-24 flex-col justify-center rounded-md border border-dashed border-white/15 bg-black/20 px-2 py-3">
         <p className="truncate text-[10px] font-medium text-white/60">{title}</p>
-        <p className="mt-1 text-[10px] text-white/35">файл картинки не найден</p>
+        <p className="mt-1 text-[10px] text-white/35">{t("файл картинки не найден")}</p>
       </figure>
     );
   }
   return (
     <figure className="overflow-hidden rounded-md border border-white/10 bg-black/30">
-      <a href={url} target="_blank" rel="noreferrer" title={`Открыть оригинал: ${title}`} className="block">
+      <a href={url} target="_blank" rel="noreferrer" title={t("Открыть оригинал: {title}", { title })} className="block">
         <SafeImage src={url} title={title} />
       </a>
       <figcaption className="space-y-0.5 px-1.5 py-1">
@@ -353,7 +357,7 @@ function ImageTile({ item, index }: { item: NodeResultItem; index: number }) {
             {caption}
           </p>
         ) : item.frameNumber != null ? (
-          <p className="text-[10px] text-white/35">кадр {item.frameNumber}</p>
+          <p className="text-[10px] text-white/35">{t("кадр {n}", { n: item.frameNumber })}</p>
         ) : null}
       </figcaption>
     </figure>
@@ -362,6 +366,7 @@ function ImageTile({ item, index }: { item: NodeResultItem; index: number }) {
 
 /** Файл (xlsx/pdf/json/архив): имя файла + ссылка скачать. */
 function FileRow({ item }: { item: NodeResultItem }) {
+  const t = useT("canvas");
   const url = item.downloadUrl || item.previewUrl || null;
   const name = baseName(item.filePath) || item.label;
   return (
@@ -377,10 +382,10 @@ function FileRow({ item }: { item: NodeResultItem }) {
           rel="noreferrer"
           className="inline-flex shrink-0 items-center gap-1 text-[10px] text-[rgba(209,254,23,0.85)] hover:underline"
         >
-          <Download className="h-3 w-3" /> скачать
+          <Download className="h-3 w-3" /> {t("скачать")}
         </a>
       ) : (
-        <span className="shrink-0 text-[10px] text-white/30">файла нет</span>
+        <span className="shrink-0 text-[10px] text-white/30">{t("файла нет")}</span>
       )}
     </div>
   );
@@ -388,8 +393,9 @@ function FileRow({ item }: { item: NodeResultItem }) {
 
 /** Кадры: таблица номеров и закадра — для нод раскладки/сцен. */
 function FramesTable({ frames }: { frames: MontageBoardFrame[] }) {
+  const t = useT("canvas");
   if (frames.length === 0) {
-    return <p className="text-[11px] text-white/35">кадров пока нет</p>;
+    return <p className="text-[11px] text-white/35">{t("кадров пока нет")}</p>;
   }
   return (
     <div className="max-h-64 overflow-auto rounded-md border border-white/10">
@@ -417,11 +423,12 @@ function FramesTable({ frames }: { frames: MontageBoardFrame[] }) {
 
 /** Заголовок единицы: подпись + номер кадра (без служебных «типов»). */
 function ItemCaption({ item }: { item: NodeResultItem }) {
+  const t = useT("canvas");
   return (
     <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] text-white/45">
       <span className="truncate font-medium text-white/65">{item.label}</span>
       {item.frameNumber != null ? (
-        <span className="text-white/30">кадр {item.frameNumber}</span>
+        <span className="text-white/30">{t("кадр {n}", { n: item.frameNumber })}</span>
       ) : null}
     </p>
   );
@@ -460,6 +467,7 @@ function ResultItemView({
   item: NodeResultItem;
   frames: MontageBoardFrame[];
 }) {
+  const t = useT("canvas");
   const url = item.previewUrl || item.downloadUrl || null;
   switch (item.kind) {
     case "text":
@@ -487,11 +495,11 @@ function ResultItemView({
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 text-[10px] text-[rgba(209,254,23,0.85)] hover:underline"
               >
-                <ExternalLink className="h-3 w-3" /> открыть видео
+                <ExternalLink className="h-3 w-3" /> {t("открыть видео")}
               </a>
             </>
           ) : (
-            <p className="text-[11px] text-white/35">видеофайла пока нет</p>
+            <p className="text-[11px] text-white/35">{t("видеофайла пока нет")}</p>
           )}
         </div>
       );
@@ -502,7 +510,7 @@ function ResultItemView({
           {url ? (
             <audio src={url} controls preload="none" className="w-full" />
           ) : (
-            <p className="text-[11px] text-white/35">аудиофайла пока нет</p>
+            <p className="text-[11px] text-white/35">{t("аудиофайла пока нет")}</p>
           )}
         </div>
       );
@@ -623,6 +631,7 @@ export function MontageVariablesPanel({
   /** Кадры доски — для нод-раскладок (кадры/сцены). */
   frames: MontageBoardFrame[];
 }) {
+  const t = useT("canvas");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const variables = useQuery({
     queryKey: ["montage-variables", projectId],
@@ -663,7 +672,7 @@ export function MontageVariablesPanel({
   const activeNode = nodes.find((node) => node.node_key === activeKey) ?? null;
   const activeResult = activeKey ? resultByKey.get(activeKey) ?? null : null;
   const activeItems = activeResult?.snapshot.items ?? [];
-  const activeType = outputKindLabel(activeItems);
+  const activeType = outputKindLabel(activeItems, t);
   const activeCount = unitCount(activeResult ?? undefined);
   const activeLayout: ResultRowLayout = activeNode
     ? resultRowLayout(activeNode.node_type, activeItems)
@@ -671,7 +680,7 @@ export function MontageVariablesPanel({
   const activeSpreadKey = activeKey != null ? spreadRowKey(activeKey) : null;
   const activeSpreadOn = activeSpreadKey != null && rowsVisible[activeSpreadKey] === true;
   const activeSpreadCells = spreadCellCount(activeNode, activeLayout, frames);
-  const activeSpreadTitle = activeLayout === "frame" ? "по кадрам" : "по сценам";
+  const activeSpreadTitle = activeLayout === "frame" ? t("по кадрам") : t("по сценам");
 
   if (!open) return null;
 
@@ -681,17 +690,24 @@ export function MontageVariablesPanel({
         <div className="min-w-0 flex-1">
           <p className="flex items-center gap-2 text-sm font-semibold text-white/90">
             <ListChecks className="h-4 w-4 text-[rgba(209,254,23,0.9)]" />
-            Переменные проекта
+            {t("Переменные проекта")}
           </p>
           <p className="mt-1 truncate text-[11px] text-white/40">
             {data
-              ? `${data.nodes.length} шагов · кадров ${data.totals.frames} · картинок ${data.totals.images} · видео ${data.totals.videos} · персонажей ${data.totals.heroes} · фонов ${data.totals.backgrounds}`
-              : "Что произвели ноды ролика"}
+              ? t("{steps} шагов · кадров {frames} · картинок {images} · видео {videos} · персонажей {heroes} · фонов {backgrounds}", {
+                  steps: data.nodes.length,
+                  frames: data.totals.frames,
+                  images: data.totals.images,
+                  videos: data.totals.videos,
+                  heroes: data.totals.heroes,
+                  backgrounds: data.totals.backgrounds,
+                })
+              : t("Что произвели ноды ролика")}
           </p>
         </div>
         <button
           type="button"
-          aria-label="Закрыть"
+          aria-label={t("Закрыть")}
           onClick={() => onOpenChange(false)}
           className="shrink-0 rounded-md p-1.5 text-white/40 transition hover:bg-white/10 hover:text-white/80"
         >
@@ -706,11 +722,11 @@ export function MontageVariablesPanel({
           </div>
         ) : variables.isError ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
-            <p className="text-sm text-destructive">Не удалось получить переменные проекта</p>
+            <p className="text-sm text-destructive">{t("Не удалось получить переменные проекта")}</p>
             <p className="max-w-xl whitespace-pre-wrap break-words text-xs text-muted-foreground">
               {variables.error instanceof Error
                 ? variables.error.message || String(variables.error)
-                : String(variables.error ?? "неизвестная ошибка")}
+                : String(variables.error ?? t("неизвестная ошибка"))}
             </p>
             <Button
               type="button"
@@ -719,16 +735,16 @@ export function MontageVariablesPanel({
               onClick={() => void variables.refetch()}
             >
               <RefreshCw className="mr-1 h-4 w-4" />
-              Повторить
+              {t("Повторить")}
             </Button>
           </div>
         ) : nodes.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
             <p className="text-sm text-muted-foreground">
-              В графе проекта нет нод с переменными.
+              {t("В графе проекта нет нод с переменными.")}
             </p>
             <p className="text-xs text-white/35">
-              Проверьте граф ролика на канвасе — панель показывает только реальные ноды.
+              {t("Проверьте граф ролика на канвасе — панель показывает только реальные ноды.")}
             </p>
           </div>
         ) : (
@@ -739,15 +755,15 @@ export function MontageVariablesPanel({
                 const active = node.node_key === activeKey;
                 const result = resultByKey.get(node.node_key);
                 const items = result?.snapshot.items ?? [];
-                const type = outputKindLabel(items);
+                const type = outputKindLabel(items, t);
                 const count = unitCount(result);
                 const layout = resultRowLayout(node.node_type, items);
                 const cells = spreadCellCount(node, layout, frames);
                 const spreadLabel =
                   layout === "frame"
-                    ? "по кадрам"
+                    ? t("по кадрам")
                     : layout === "scene"
-                      ? "по сценам"
+                      ? t("по сценам")
                       : "";
                 return (
                   <div
@@ -763,7 +779,7 @@ export function MontageVariablesPanel({
                       event.preventDefault();
                       setSelectedKey(node.node_key);
                     }}
-                    title={node.step_code ? `${node.label} · ${node.step_code}` : node.label}
+                    title={node.step_code ? `${t(node.label)} · ${node.step_code}` : t(node.label)}
                     className={cn(
                       "flex w-full cursor-pointer items-start gap-1.5 rounded-md px-2 py-1.5 text-left transition",
                       active ? "bg-white/[0.08]" : "hover:bg-white/[0.04]",
@@ -777,14 +793,14 @@ export function MontageVariablesPanel({
                     />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-xs font-medium text-white/85">
-                        {node.label}
+                        {t(node.label)}
                       </span>
                       <span className="mt-0.5 block truncate text-[10px] text-white/40">
                         {node.montage_rows && node.montage_rows.length > 0
                           ? `${nodeSlot(node)} · `
                           : ""}
-                        результат: {type}
-                        {count > 0 ? ` · единиц: ${count}` : ""}
+                        {t("результат:")} {type}
+                        {count > 0 ? " · " + t("единиц: {n}", { n: count }) : ""}
                         {spreadLabel ? ` · ${spreadLabel}: ${cells}` : ""}
                       </span>
                     </span>
@@ -800,18 +816,18 @@ export function MontageVariablesPanel({
               {activeNode && activeKey ? (
                 <>
                   <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <h3 className="text-sm font-semibold text-white/90">{activeNode.label}</h3>
+                    <h3 className="text-sm font-semibold text-white/90">{t(activeNode.label)}</h3>
                     <span className="font-mono text-[10px] text-white/30">
                       {activeNode.node_key}
                     </span>
                     {activeNode.montage_rows && activeNode.montage_rows.length > 0 ? (
                       <span className="rounded border border-white/10 bg-black/30 px-1.5 py-0.5 text-[10px] text-white/40">
-                        слот {nodeSlot(activeNode)}
+                        {t("слот {slot}", { slot: nodeSlot(activeNode) })}
                       </span>
                     ) : null}
                     {activeNode.step_code ? (
                       <span className="rounded border border-white/10 bg-black/30 px-1.5 py-0.5 text-[10px] text-white/40">
-                        шаг {activeNode.step_code}
+                        {t("шаг {step}", { step: activeNode.step_code })}
                       </span>
                     ) : null}
                   </div>
@@ -824,8 +840,8 @@ export function MontageVariablesPanel({
                         </span>
                       ) : null}
                       <span className="text-[10px] text-white/35">
-                        {activeSpreadTitle}: непустых ячеек {activeSpreadCells}
-                        {activeCount > 0 ? ` · единиц: ${activeCount}` : ""}
+                        {t("{spread}: непустых ячеек {n}", { spread: activeSpreadTitle, n: activeSpreadCells })}
+                        {activeCount > 0 ? " · " + t("единиц: {n}", { n: activeCount }) : ""}
                       </span>
                       <span
                         className={cn(
@@ -833,19 +849,19 @@ export function MontageVariablesPanel({
                           activeSpreadOn ? "text-[rgba(209,254,23,0.75)]" : "text-white/25",
                         )}
                       >
-                        в монтаже: {activeSpreadOn ? "да" : "нет"}
+                        {t("в монтаже: {value}", { value: activeSpreadOn ? t("да") : t("нет") })}
                       </span>
                       <button
                         type="button"
                         data-action="toggle-spread"
                         aria-pressed={activeSpreadOn}
-                        aria-label={`${activeSpreadOn ? "Скрыть с доски" : "Показать на доске"} ${activeSpreadTitle}`}
+                        aria-label={`${activeSpreadOn ? t("Скрыть с доски") : t("Показать на доске")} ${activeSpreadTitle}`}
                         title={
                           activeSpreadCells === 0 && !activeSpreadOn
-                            ? "У шага нет данных для раскладки"
+                            ? t("У шага нет данных для раскладки")
                             : activeSpreadOn
-                              ? `Убрать строку шага с доски (${activeSpreadTitle})`
-                              : `Показать строку шага на доске (${activeSpreadTitle})`
+                              ? t("Убрать строку шага с доски ({spread})", { spread: activeSpreadTitle })
+                              : t("Показать строку шага на доске ({spread})", { spread: activeSpreadTitle })
                         }
                         disabled={rowsSaving || (activeSpreadCells === 0 && !activeSpreadOn)}
                         onClick={() =>
@@ -863,7 +879,7 @@ export function MontageVariablesPanel({
                         ) : (
                           <Eye className="h-3.5 w-3.5" />
                         )}
-                        {activeSpreadOn ? "Скрыть с доски" : "Показать на доске"}{" "}
+                        {activeSpreadOn ? t("Скрыть с доски") : t("Показать на доске")}{" "}
                         {activeSpreadTitle}
                       </button>
                     </div>
@@ -874,12 +890,12 @@ export function MontageVariablesPanel({
                           {activeResult.snapshot.summary}
                         </span>
                       ) : null}
-                      <span className="text-[10px] text-white/35">тип выхода: {activeType}</span>
+                      <span className="text-[10px] text-white/35">{t("тип выхода: {type}", { type: activeType })}</span>
                       {activeCount > 0 ? (
-                        <span className="text-[10px] text-white/35">единиц: {activeCount}</span>
+                        <span className="text-[10px] text-white/35">{t("единиц: {n}", { n: activeCount })}</span>
                       ) : null}
                       <span className="text-[10px] text-white/30">
-                        у каждой единицы своя кнопка «Показать на доске» / «Скрыть с доски»
+                        {t("у каждой единицы своя кнопка «Показать на доске» / «Скрыть с доски»")}
                       </span>
                     </div>
                   )}
@@ -904,17 +920,17 @@ export function MontageVariablesPanel({
                       />
                     ) : (
                       <p className="text-xs text-white/35">
-                        нет результата — шаг ещё не произвёл данных.
+                        {t("нет результата — шаг ещё не произвёл данных.")}
                       </p>
                     )
                   ) : (
                     <p className="text-xs text-white/35">
-                      нет результата — данные шага ещё загружаются.
+                      {t("нет результата — данные шага ещё загружаются.")}
                     </p>
                   )}
                 </>
               ) : (
-                <p className="text-xs text-white/35">Выберите шаг слева.</p>
+                <p className="text-xs text-white/35">{t("Выберите шаг слева.")}</p>
               )}
             </section>
           </div>

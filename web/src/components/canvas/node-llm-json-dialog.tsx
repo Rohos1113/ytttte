@@ -12,9 +12,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
-import { Braces, Copy, Download, Loader2, RotateCcw, Save, Upload, X } from "lucide-react";
+import { Braces, Copy, Download, Loader2, RotateCcw, Save, Trash2, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessageFromUnknown } from "@/lib/error-message";
+import { isExcelGptNode } from "@/lib/excel-gpt-config";
 import {
   nodeLlmJson,
   prettyJsonOrRaw,
@@ -22,6 +23,7 @@ import {
   type NodeLlmDocument,
 } from "@/lib/node-llm-json";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 
@@ -41,6 +43,7 @@ export function NodeLlmJsonPanel({
   snapshot?: unknown;
 }) {
   const qc = useQueryClient();
+  const t = useT("canvas");
   const docs = useQuery({
     queryKey: [DOCS_KEY, projectId, nodeKey],
     queryFn: () => nodeLlmJson.documents(projectId, nodeKey!),
@@ -69,7 +72,7 @@ export function NodeLlmJsonPanel({
       {
         id: "snapshot",
         name: `${nodeType || nodeKey || "node"}-result.json`,
-        label: "Результат ноды (JSON)",
+        label: t("Результат ноды (JSON)"),
         kind: "snapshot",
         path: null,
         size: snapshotJson.length,
@@ -79,7 +82,7 @@ export function NodeLlmJsonPanel({
         editable: true,
       },
     ];
-  }, [docs.data, snapshotJson, nodeKey, nodeType]);
+  }, [docs.data, snapshotJson, nodeKey, nodeType, t]);
 
   const [activeId, setActiveId] = useState<string | null>(null);
   const [text, setText] = useState("");
@@ -163,14 +166,52 @@ export function NodeLlmJsonPanel({
       qc.invalidateQueries({ queryKey: ["node-tables", projectId, nodeKey] });
       qc.invalidateQueries({ queryKey: ["gpt-operator-resolve", projectId, nodeKey] });
       qc.invalidateQueries({ queryKey: ["project", projectId] });
-      toast.success(`Сохранено: ${res.name}`);
+      toast.success(t("Сохранено: {name}", { name: res.name }));
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
   });
 
+  const canClearResult =
+    Boolean(nodeKey) &&
+    isExcelGptNode(nodeType ?? "") &&
+    documents.some((doc) => doc.kind === "file" && doc.exists);
+
+  const clearResult = useMutation({
+    mutationFn: () => nodeLlmJson.clearResult(projectId, nodeKey!),
+    onSuccess: () => {
+      setText("");
+      setBaseline("");
+      setBaselineDocId(null);
+      setActiveId(null);
+      qc.invalidateQueries({ queryKey: [DOCS_KEY, projectId, nodeKey] });
+      qc.invalidateQueries({ queryKey: ["node-llm-doc", projectId, nodeKey] });
+      qc.invalidateQueries({ queryKey: ["node-tables", projectId, nodeKey] });
+      qc.invalidateQueries({ queryKey: ["gpt-operator-resolve", projectId, nodeKey] });
+      qc.invalidateQueries({ queryKey: ["project", projectId] });
+      qc.invalidateQueries({ queryKey: ["project-run", projectId] });
+      qc.invalidateQueries({ queryKey: ["artifacts", projectId] });
+      qc.invalidateQueries({ queryKey: ["project-assets", projectId] });
+      toast.success(t("Результат ноды удалён"));
+    },
+    onError: (e) => toast.error(errorMessageFromUnknown(e)),
+  });
+
+  const clearNodeResult = () => {
+    if (
+      !window.confirm(
+        t(
+          "Удалить все файлы результата ноды? Старые данные будут стёрты, нода вернётся в «ожидает». Автоматически она не запустится.",
+        ),
+      )
+    ) {
+      return;
+    }
+    clearResult.mutate();
+  };
+
   const pickDoc = (doc: NodeLlmDocument) => {
     if (doc.id === activeDoc?.id) return;
-    if (dirty && !window.confirm("Есть несохранённые правки. Переключить документ без сохранения?")) {
+    if (dirty && !window.confirm(t("Есть несохранённые правки. Переключить документ без сохранения?"))) {
       return;
     }
     setActiveId(doc.id);
@@ -190,27 +231,60 @@ export function NodeLlmJsonPanel({
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(text);
-      toast.success("JSON скопирован");
+      toast.success(t("JSON скопирован"));
     } catch {
-      toast.error("Не удалось скопировать");
+      toast.error(t("Не удалось скопировать"));
     }
   };
 
   const formatJson = () => {
     const pretty = tryPrettyJson(text);
     if (pretty === null) {
-      toast.error("Это не JSON — форматировать нечего");
+      toast.error(t("Это не JSON — форматировать нечего"));
       return;
     }
     setText(pretty);
   };
 
+  // Загруженный файл заменяет документ целиком сразу: без отдельного
+  // «Сохранить» — иначе выбранный файл остаётся только в редакторе, а нода
+  // продолжает читать прежний ответ.
+  const replaceWithFile = useMutation({
+    mutationFn: (body: string) =>
+      nodeLlmJson.save(projectId, nodeKey!, isSnapshot ? "file:gpt_reply.txt" : activeId!, body),
+    onSuccess: (res, body) => {
+      setBaseline(body);
+      setBaselineDocId(res.id);
+      setText(body);
+      const cached = docQuery.data;
+      if (cached) {
+        qc.setQueryData(["node-llm-doc", projectId, nodeKey, res.id], {
+          ...cached,
+          text: body,
+          chars: body.length,
+          size: res.size,
+          exists: true,
+          updatedAt: res.savedAt,
+        });
+      }
+      qc.invalidateQueries({ queryKey: [DOCS_KEY, projectId, nodeKey] });
+      qc.invalidateQueries({ queryKey: ["node-tables", projectId, nodeKey] });
+      qc.invalidateQueries({ queryKey: ["gpt-operator-resolve", projectId, nodeKey] });
+      qc.invalidateQueries({ queryKey: ["project", projectId] });
+      toast.success(t("Файл заменён: {name}", { name: res.name }));
+    },
+    onError: (e) => toast.error(errorMessageFromUnknown(e)),
+  });
+
   const onUploadFile = async (file: File) => {
     setBusyUpload(true);
     try {
       const raw = await file.text();
-      setText(prettyJsonOrRaw(raw));
-      toast.info(`Файл «${file.name}» загружен в редактор — нажми «Сохранить»`);
+      // Сохраняем ровно то, что в файле: переформатирование JSON изменило бы
+      // байты и хеш результата, который сверяют другие ноды.
+      const body = raw;
+      setText(body);
+      await replaceWithFile.mutateAsync(body);
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
     } finally {
@@ -256,7 +330,7 @@ export function NodeLlmJsonPanel({
           disabled={busyUpload || !activeDoc}
         >
           {busyUpload ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-          Загрузить
+          {t("Загрузить")}
         </Button>
         <input
           ref={uploadRef}
@@ -278,7 +352,7 @@ export function NodeLlmJsonPanel({
           disabled={!activeDoc}
         >
           <Download className="h-3.5 w-3.5" />
-          Скачать
+          {t("Скачать")}
         </Button>
         <Button
           type="button"
@@ -289,7 +363,7 @@ export function NodeLlmJsonPanel({
           disabled={!text}
         >
           <Copy className="h-3.5 w-3.5" />
-          Копировать
+          {t("Копировать")}
         </Button>
         <Button
           type="button"
@@ -300,9 +374,22 @@ export function NodeLlmJsonPanel({
           disabled={!text}
         >
           <Braces className="h-3.5 w-3.5" />
-          Формат
+          {t("Формат")}
         </Button>
         <span className="flex-1" />
+        {canClearResult ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-7 gap-1.5 px-2.5 text-[11px] text-red-300 hover:bg-red-500/10 hover:text-red-200"
+            onClick={clearNodeResult}
+            disabled={clearResult.isPending}
+          >
+            {clearResult.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+            {t("Удалить результат")}
+          </Button>
+        ) : null}
         <Button
           type="button"
           size="sm"
@@ -312,7 +399,7 @@ export function NodeLlmJsonPanel({
           disabled={!dirty}
         >
           <RotateCcw className="h-3.5 w-3.5" />
-          Сбросить
+          {t("Сбросить")}
         </Button>
         <Button
           type="button"
@@ -322,7 +409,7 @@ export function NodeLlmJsonPanel({
           disabled={!activeDoc || !dirty || save.isPending}
         >
           {save.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-          Сохранить
+          {t("Сохранить")}
         </Button>
       </div>
 
@@ -340,9 +427,9 @@ export function NodeLlmJsonPanel({
           spellCheck={false}
           placeholder={
             empty
-              ? "У этой ноды нет сохранённого ответа."
+              ? t("У этой ноды нет сохранённого ответа.")
               : activeDoc && !activeDoc.exists
-                ? "Ответа ещё нет. Вставь JSON или нажми «Загрузить», потом «Сохранить»."
+                ? t("Ответа ещё нет. Вставь JSON или нажми «Загрузить», потом «Сохранить».")
                 : ""
           }
           className="h-full min-h-[240px] flex-1 resize-none whitespace-pre-wrap break-words rounded-lg border-white/10 bg-black/50 px-3 py-2 font-mono text-[11px] leading-relaxed text-foreground/90 focus-visible:border-white/25 focus-visible:ring-white/10"
@@ -377,6 +464,7 @@ export function NodeLlmJsonPopover({
   anchor: { left: number; top: number; width: number; height: number };
   onClose: () => void;
 }) {
+  const t = useT("canvas");
   const [pos, setPos] = useState<{
     left: number;
     top: number;
@@ -419,18 +507,18 @@ export function NodeLlmJsonPopover({
         className="fixed z-[91] flex flex-col overflow-hidden rounded-xl border border-white/15 bg-zinc-950 p-2.5 shadow-2xl"
         style={{ left: pos.left, top: pos.top, width: pos.width, height: pos.height }}
         role="dialog"
-        aria-label="JSON ответа"
+        aria-label={t("JSON ответа")}
       >
         <div className="flex shrink-0 items-center justify-between gap-2 pb-1.5">
           <span className="flex items-center gap-1.5 font-mono text-[11px] text-zinc-400">
             <Braces className="h-3.5 w-3.5" />
-            JSON ответа
+            {t("JSON ответа")}
           </span>
           <button
             type="button"
             className="rounded p-0.5 text-muted-foreground transition hover:bg-white/10 hover:text-white"
             onClick={onClose}
-            title="Закрыть (Esc)"
+            title={t("Закрыть (Esc)")}
           >
             <X className="h-4 w-4" />
           </button>

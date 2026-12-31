@@ -83,17 +83,25 @@ def world(monkeypatch, tmp_path):
 
     card = {"id": "S17-K15", "кто": "c03", "действие": "raw accepted action", "предметы": [],
             "промт_картинки": "OLD LEGACY PROMPT", "пространство": {"state": {"c03": {"appearance": "c12"}}},
-            "image_prompt_v2": {"version": 2, "status": "ready", "reasons": [], "source_fingerprint": "",
+            "image_prompt": {"version": 2, "status": "ready", "reasons": [], "source_fingerprint": "",
                                 "start": state("v09", ["c12", "c02", "c04"]), "end": state("v10", [])}}
     scene = SimpleNamespace(number=17, uuid="scene-17", attrs={"источник": "pk", "кадры": [card]})
     def refresh():
-        card["image_prompt_v2"].update(source_fingerprint=source_fingerprint(card, scene.attrs, registry, bgs))
+        card["image_prompt"].update(source_fingerprint=source_fingerprint(card, scene.attrs, registry, bgs))
     refresh()
     sources = AsyncMock(return_value=([scene], registry, bgs))
     monkeypatch.setattr(refs_v2, "_current_sources", sources)
     monkeypatch.setattr(refs_v2, "_background_artifacts", AsyncMock(return_value=artifacts))
     return SimpleNamespace(project=project, card=card, scene=scene, characters=registry, backgrounds=bgs,
                            artifacts=artifacts, session=Session(), provider=forbidden, refresh=refresh, sources=sources)
+
+
+@pytest.mark.asyncio
+async def test_manual_edit_in_image_prompt_is_used_by_resolver(world):
+    edited = world.card["image_prompt"]["start"]["prompt"] + "\nMANUAL EDIT"
+    world.card["image_prompt"]["start"]["prompt"] = edited
+    result = await refs_v2.resolve_card_refs(world.session, world.project, world.card)
+    assert result.prompt == edited
 
 
 @pytest.mark.asyncio
@@ -110,7 +118,7 @@ async def test_all_actual_appearances_crop_third_sheet_and_all_explicit_items(wo
     with Image.open(crop) as image:
         assert image.size == (12, 8) and image.getpixel((4, 4)) == COLORS[0]
     assert "c03.png" not in [p.name for p in result.refs]
-    assert result.prompt == world.card["image_prompt_v2"]["start"]["prompt"]
+    assert result.prompt == world.card["image_prompt"]["start"]["prompt"]
     assert result.fingerprint.startswith("v2:") and world.card == before
     world.provider.assert_not_awaited()
 
@@ -130,7 +138,7 @@ async def test_odd_sheet_dimensions_preserve_exact_quadrant_and_remainder(world,
         image.paste(color, box)
     image.save(path)
     artifact.meta["mtime"] = int(path.stat().st_mtime)
-    binding = copy.deepcopy(world.card["image_prompt_v2"]["start"]["background"])
+    binding = copy.deepcopy(world.card["image_prompt"]["start"]["background"])
     binding.update(view_id=f"v{panel:02d}", sheet_code="f01", panel=panel, position=POSITIONS[panel - 1])
     crop = refs_v2._sheet_reference(world.project, binding, world.backgrounds, world.artifacts)
     left, top, right, bottom = boxes[panel - 1]
@@ -158,7 +166,7 @@ async def test_actual_pnn_item_reference_is_kept_and_missing_pnn_does_not_fallba
 
 @pytest.mark.asyncio
 async def test_missing_character_does_not_accept_rejected_or_other_code_image(world):
-    world.card["image_prompt_v2"]["start"]["visible_characters"] = [
+    world.card["image_prompt"]["start"]["visible_characters"] = [
         {"code": "c06", "position": "screen-left", "visibility": "full"},
     ]
     world.characters["c06"] = {"id": "c06", "внешность": "accepted look"}
@@ -181,7 +189,7 @@ async def test_empty_cast_does_not_pull_people_from_who_and_end_has_own_panel(wo
 
 @pytest.mark.asyncio
 async def test_start_does_not_require_unrendered_end_artifact(world):
-    world.card["image_prompt_v2"]["end"]["background"].update(view_id="v05", sheet_code="f01-s02", panel=1, position="top-left")
+    world.card["image_prompt"]["end"]["background"].update(view_id="v05", sheet_code="f01-s02", panel=1, position="top-left")
     world.artifacts[:] = [a for a in world.artifacts if a.meta["background"] != "f01-s02"]
     await refs_v2.resolve_card_refs(world.session, world.project, world.card)
     with pytest.raises(refs_v2.ImagePromptV2Error, match="artifact"):
@@ -190,7 +198,6 @@ async def test_start_does_not_require_unrendered_end_artifact(world):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change, expected", [
-    ("source", "source_fingerprint"), ("missing_entity", "source_fingerprint"),
     ("binding_source", "source_key/location_id"), ("binding_location", "source_key/location_id"),
     ("wrong_sheet", "sheet/panel/position"), ("padding", "sheet/panel/position"),
     ("position", "sheet/panel/position"), ("missing_view", "accepted background view"),
@@ -202,7 +209,7 @@ async def test_start_does_not_require_unrendered_end_artifact(world):
     ("missing_visible", "visible_characters"), ("missing_item", "items reference"),
 ])
 async def test_missing_and_stale_inputs_fail_closed(world, change, expected):
-    binding = world.card["image_prompt_v2"]["start"]["background"]
+    binding = world.card["image_prompt"]["start"]["background"]
     artifact = world.artifacts[-1]
     if change == "source":
         world.card["действие"] = "changed current action"
@@ -250,7 +257,7 @@ async def test_missing_and_stale_inputs_fail_closed(world, change, expected):
         assert path.parent == Path(world.project.data_dir) / "characters"
         path.unlink()
     elif change == "missing_visible":
-        world.card["image_prompt_v2"]["start"].pop("visible_characters")
+        world.card["image_prompt"]["start"].pop("visible_characters")
     elif change == "missing_item":
         world.card["предметы"] = ["i99"]
         world.refresh()
@@ -260,9 +267,16 @@ async def test_missing_and_stale_inputs_fail_closed(world, change, expected):
 
 
 @pytest.mark.asyncio
+async def test_changed_source_reuses_published_prompt(world):
+    world.card["действие"] = "changed current action"
+    result = await refs_v2.resolve_card_refs(world.session, world.project, world.card)
+    assert result.prompt == world.card["image_prompt"]["start"]["prompt"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["blocked", "skipped_unsupported_layout", "invalid"])
 async def test_status_guard_records_reason_even_with_old_prompt_and_existing_png(world, status):
-    payload = world.card["image_prompt_v2"]
+    payload = world.card["image_prompt"]
     payload.update(status=status, reasons=["accepted camera is unavailable"])
     png(render.shot_path(world.project, world.card["id"]))
     assert await render.render_missing(world.session, world.project, [world.scene]) == (0, 0)
@@ -275,7 +289,7 @@ async def test_status_guard_records_reason_even_with_old_prompt_and_existing_png
 @pytest.mark.asyncio
 async def test_v2_without_legacy_prompt_still_enters_guard(world):
     world.card.pop("промт_картинки")
-    world.card["image_prompt_v2"]["status"] = "blocked"
+    world.card["image_prompt"]["status"] = "blocked"
     assert render.iter_shot_cards([world.scene]) == [(17, world.card)]
     assert await render.render_missing(world.session, world.project, [world.scene]) == (0, 0)
     assert world.project.meta["shot_render_failures"]["codes"] == ["S17-K15"]
@@ -286,7 +300,7 @@ async def test_render_transport_preserves_full_prompt_and_all_refs_cache_tracks_
     from app.services import outsee_retry
 
     prompt = "Full accepted camera details without style. " * 180
-    world.card["image_prompt_v2"]["start"]["prompt"] = prompt
+    world.card["image_prompt"]["start"]["prompt"] = prompt
     sent = []
     async def generate(*args, **kwargs):
         sent.append(kwargs)
@@ -305,6 +319,31 @@ async def test_render_transport_preserves_full_prompt_and_all_refs_cache_tracks_
     assert provider.await_count == 2
     assert world.session.artifacts[0].meta["image_prompt_version"] == 2
     assert world.session.artifacts[0].meta["fingerprint"].startswith("v2:")
+
+
+@pytest.mark.asyncio
+async def test_render_end_missing_draws_end_prompt_to_own_shot(world, monkeypatch):
+    from app.services import outsee_retry
+
+    end_prompt = "Full accepted END camera details. " * 100
+    world.card["image_prompt"]["end"]["prompt"] = end_prompt
+    sent = []
+
+    async def generate(*args, **kwargs):
+        sent.append(kwargs)
+        png(kwargs["out_path"])
+
+    provider = AsyncMock(side_effect=generate)
+    monkeypatch.setattr(outsee_retry, "generate_image_with_retries", provider)
+    assert await render.render_end_missing(world.session, world.project, [world.scene]) == (1, 0)
+    assert sent[0]["prompt"] == end_prompt
+    end_id = render.end_shot_id(world.card["id"])
+    assert render.shot_path(world.project, end_id).is_file()
+    assert render.shot_path(world.project, world.card["id"]).is_file() is False
+    assert world.session.artifacts[-1].meta["shot_id"] == end_id
+    assert world.session.artifacts[-1].meta["frame_number"] == 17
+    assert await render.render_end_missing(world.session, world.project, [world.scene]) == (0, 1)
+    assert provider.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -372,3 +411,39 @@ async def test_legacy_references_and_existing_file_skip_are_unchanged(world):
     assert world.session.artifacts[0].meta["prompt_chars"] == len(legacy["промт_картинки"])
     world.sources.assert_not_awaited()
     world.provider.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_montage_choices_are_durable_derived_inputs_without_metadata_writes(world):
+    from app.services.plan_cinema.prompt_blocks import prompt_suffix
+
+    state = world.card["image_prompt"]["start"]
+    state["reference_descriptions"] = [
+        "Image 1 c12", "Image 2 c02", "Image 3 c04", "Image 4 location",
+    ]
+    state["prompt"] = "BODY\n" + prompt_suffix(state, world.card)
+    manual = png(Path(world.project.data_dir) / "refs" / "new.png")
+    world.scene.attrs.update({"ref_hidden": "c02", "ref_manual": [
+        {"id": "m1", "file": "refs/new.png", "имя": "новый предмет"},
+    ]})
+    world.refresh()
+    before = copy.deepcopy(world.card)
+    world.session.execute = AsyncMock(return_value=SimpleNamespace(
+        scalars=lambda: SimpleNamespace(all=lambda: [world.scene]),
+    ))
+    first = await refs_v2.resolve_card_refs(world.session, world.project, world.card)
+    second = await refs_v2.resolve_card_refs(world.session, world.project, world.card)
+    assert first.refs == second.refs
+    assert first.refs[-1] == manual
+    assert "c02.png" not in [path.name for path in first.refs]
+    assert "Image 2 c04" in first.prompt
+    assert "Image 3 location" in first.prompt
+    assert "Image 4 — reference: новый предмет" in first.prompt
+    assert "Image 2 c02" not in first.prompt
+    assert first.prompt == second.prompt
+    assert first.fingerprint == second.fingerprint
+    assert world.card == before
+    png(manual, color=(1, 2, 3))
+    changed = await refs_v2.resolve_card_refs(world.session, world.project, world.card)
+    assert changed.fingerprint != first.fingerprint
+    assert world.card == before

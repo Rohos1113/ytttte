@@ -19,6 +19,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 function syncNodeLabelOnCanvas(nodeKey: string, label: string, role: string) {
   const workMode =
@@ -45,6 +46,7 @@ export function GptOperatorMenuPanel({
   onOpenPrompts?: () => void;
 }) {
   const qc = useQueryClient();
+  const t = useT("canvas");
   const fileRef = useRef<HTMLInputElement>(null);
   const [agentViewOpen, setAgentViewOpen] = useState(false);
 
@@ -91,7 +93,7 @@ export function GptOperatorMenuPanel({
       }, 60);
       if (vars.role && isBranchingRole(String(vars.role))) {
         toast.message(
-          "Роль с ветками: проведите две стрелки наружу и на метках выберите «Ок» и «Не ок»",
+          t("Роль с ветками: проведите две стрелки наружу и на метках выберите «Ок» и «Не ок»"),
         );
       }
     },
@@ -103,7 +105,9 @@ export function GptOperatorMenuPanel({
     onSuccess: (res) => {
       if (res.usedAsCheckAgent) {
         toast.success(
-          `Агент проверки: ${res.fileName}${res.chars ? ` · ${res.chars} симв.` : ""} — перезапустите ноду`,
+          res.chars
+            ? t("Агент проверки: {file} · {n} симв. — перезапустите ноду", { file: res.fileName, n: res.chars })
+            : t("Агент проверки: {file} — перезапустите ноду", { file: res.fileName }),
         );
         if (res.resolve) {
           qc.setQueryData(["gpt-operator-resolve", projectId, nodeKey], res.resolve);
@@ -111,8 +115,8 @@ export function GptOperatorMenuPanel({
       } else {
         toast.success(
           res.replacedXlsx
-            ? `Excel подменён: ${res.fileName} (вход только этот файл)`
-            : `Файл: ${res.fileName}`,
+            ? t("Excel подменён: {file} (вход только этот файл)", { file: res.fileName })
+            : t("Файл: {file}", { file: res.fileName }),
         );
       }
       void qc.invalidateQueries({ queryKey: ["gpt-operator-resolve", projectId, nodeKey] });
@@ -141,7 +145,7 @@ export function GptOperatorMenuPanel({
   const uploadAgent = useMutation({
     mutationFn: (file: File) => api.uploadCheckAgentFile(projectId, nodeKey, file),
     onSuccess: (res) => {
-      toast.success(`Агент: ${res.fileName} · ${res.chars} симв.`);
+      toast.success(t("Агент: {file} · {n} симв.", { file: res.fileName, n: res.chars }));
       void qc.invalidateQueries({ queryKey: ["gpt-operator-resolve", projectId, nodeKey] });
       void qc.invalidateQueries({ queryKey: ["project", projectId] });
     },
@@ -151,7 +155,7 @@ export function GptOperatorMenuPanel({
   const clearAgent = useMutation({
     mutationFn: () => api.clearCheckAgentFile(projectId, nodeKey),
     onSuccess: () => {
-      toast.success("Свой агент сброшен → builtin");
+      toast.success(t("Свой агент сброшен → builtin"));
       void qc.invalidateQueries({ queryKey: ["gpt-operator-resolve", projectId, nodeKey] });
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
@@ -200,12 +204,12 @@ export function GptOperatorMenuPanel({
     <div className="mt-2 space-y-2 border-t border-white/10 pt-2">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[9px] font-semibold uppercase tracking-widest text-sky-300/90">
-          Оператор GPT
+          {t("Оператор GPT")}
         </span>
         <button
           type="button"
           className="flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:text-foreground"
-          title="Пересверить файлы"
+          title={t("Пересверить файлы")}
           onClick={() => void resolve.refetch()}
         >
           {resolve.isFetching ? (
@@ -221,30 +225,30 @@ export function GptOperatorMenuPanel({
           type="button"
           onClick={() => onOpenPrompts()}
           className="flex w-full items-center gap-2 rounded-lg border border-violet-400/35 bg-violet-500/15 px-2 py-1.5 text-left transition hover:border-violet-400/60 hover:bg-violet-500/25"
-          title="Сопроводительный (прилагаемый) текст в диалог GPT"
+          title={t("Сопроводительный (прилагаемый) текст в диалог GPT")}
         >
           <span className="text-[10px] font-semibold text-violet-100">
-            Сопроводительный текст
+            {t("Сопроводительный текст")}
           </span>
-          <span className="text-[9px] text-muted-foreground">открыть →</span>
+          <span className="text-[9px] text-muted-foreground">{t("открыть →")}</span>
         </button>
       ) : null}
 
       {data && !data.consistent ? (
         <p className="rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1 text-[10px] text-destructive">
-          {(data.errors || []).join("; ") || "Рассинхрон входов"}
+          {(data.errors || []).join("; ") || t("Рассинхрон входов")}
         </p>
       ) : null}
 
       <p className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
-        Проверка
+        {t("Проверка")}
       </p>
       <div className="rounded-lg border border-rose-400/25 bg-rose-500/10 px-2 py-1.5">
         <div className="flex flex-wrap gap-1">
           <button
             type="button"
             disabled={patch.isPending}
-            title="Проверить файл. Критерии: промт со стрелки ИЛИ .txt агента. Формат отчёта — в настройках ноды. check_report.txt после ▶"
+            title={t("Проверить файл. Критерии: промт со стрелки ИЛИ .txt агента. Формат отчёта — в настройках ноды. check_report.txt после ▶")}
             onClick={() =>
               patch.mutate({
                 checkMode: !checkMode,
@@ -262,14 +266,14 @@ export function GptOperatorMenuPanel({
             )}
           >
             {checkMode ? "✓ " : ""}
-            Проверка
+            {t("Проверка")}
           </button>
           {checkMode ? (
             <>
               <button
                 type="button"
                 disabled={patch.isPending}
-                title="Можно исправить файл в этой ноде"
+                title={t("Можно исправить файл в этой ноде")}
                 onClick={() => patch.mutate({ checkFix: true, transport: "api" })}
                 className={cn(
                   "rounded-md border px-1.5 py-1 text-[9px] font-medium transition",
@@ -279,12 +283,12 @@ export function GptOperatorMenuPanel({
                 )}
               >
                 {checkFix ? "✓ " : ""}
-                Чинить
+                {t("Чинить")}
               </button>
               <button
                 type="button"
                 disabled={patch.isPending}
-                title="Только отчёт, файл на диске не менять"
+                title={t("Только отчёт, файл на диске не менять")}
                 onClick={() => patch.mutate({ checkFix: false, transport: "api" })}
                 className={cn(
                   "rounded-md border px-1.5 py-1 text-[9px] font-medium transition",
@@ -294,7 +298,7 @@ export function GptOperatorMenuPanel({
                 )}
               >
                 {!checkFix ? "✓ " : ""}
-                Только отчёт
+                {t("Только отчёт")}
               </button>
             </>
           ) : null}
@@ -302,13 +306,13 @@ export function GptOperatorMenuPanel({
         {checkMode ? (
           <div className="mt-1.5 space-y-1">
             <p className="text-[9px] font-semibold uppercase tracking-wider text-rose-100/70">
-              Откуда критерии отчёта
+              {t("Откуда критерии отчёта")}
             </p>
             <div className="flex flex-wrap gap-1">
               <button
                 type="button"
                 disabled={patch.isPending}
-                title="Берёт активный мастер-промт ноды ВЫШЕ по стрелке (Studio → Промты GPT). Не из «Загрузить файл»."
+                title={t("Берёт активный мастер-промт ноды ВЫШЕ по стрелке (Studio → Промты GPT). Не из «Загрузить файл».")}
                 onClick={() =>
                   patch.mutate({ checkPromptSource: "upstream", transport: "api" })
                 }
@@ -320,12 +324,12 @@ export function GptOperatorMenuPanel({
                 )}
               >
                 {checkPromptSource === "upstream" ? "✓ " : ""}
-                Промт источника
+                {t("Промт источника")}
               </button>
               <button
                 type="button"
                 disabled={patch.isPending}
-                title="Свой .txt/.md (кнопка ниже или Загрузить файл) либо builtin prompts/check_operator"
+                title={t("Свой .txt/.md (кнопка ниже или Загрузить файл) либо builtin prompts/check_operator")}
                 onClick={() =>
                   patch.mutate({ checkPromptSource: "agent", transport: "api" })
                 }
@@ -337,7 +341,7 @@ export function GptOperatorMenuPanel({
                 )}
               >
                 {checkPromptSource === "agent" ? "✓ " : ""}
-                Готовый агент
+                {t("Готовый агент")}
               </button>
             </div>
             {checkPromptSource === "agent" ? (
@@ -345,20 +349,20 @@ export function GptOperatorMenuPanel({
                 <p className="text-[9px] leading-snug text-rose-50/80">
                   {checkAgentFileName ? (
                     <>
-                      Сейчас: свой{" "}
+                      {t("Сейчас: свой")}{" "}
                       <span className="font-mono text-violet-100">
                         {checkAgentFileName}
                       </span>
-                      {checkAgentChars ? ` · ${checkAgentChars} симв.` : ""}. Старый
-                      check_report.txt не меняется сам — нажмите ▶ на ноде.
+                      {checkAgentChars ? " · " + t("{n} симв.", { n: checkAgentChars }) : ""}
+                      {t(". Старый check_report.txt не меняется сам — нажмите ▶ на ноде.")}
                     </>
                   ) : (
                     <>
-                      Сейчас: builtin{" "}
+                      {t("Сейчас: builtin")}{" "}
                       <span className="font-mono text-violet-100">
                         {checkAgentStep || "—"}
                       </span>
-                      . Загрузите .txt — станет критерием отчёта.
+                      {t(". Загрузите .txt — станет критерием отчёта.")}
                     </>
                   )}
                 </p>
@@ -377,7 +381,7 @@ export function GptOperatorMenuPanel({
                   <button
                     type="button"
                     disabled={uploadAgent.isPending}
-                    title="Загрузить свой .txt / .md агента проверки"
+                    title={t("Загрузить свой .txt / .md агента проверки")}
                     onClick={() => agentFileRef.current?.click()}
                     className="inline-flex items-center gap-1 rounded-md border border-violet-400/40 bg-violet-500/15 px-1.5 py-1 text-[9px] font-medium text-violet-50 hover:border-violet-400/70"
                   >
@@ -386,11 +390,11 @@ export function GptOperatorMenuPanel({
                     ) : (
                       <Upload className="h-3 w-3" />
                     )}
-                    Загрузить .txt
+                    {t("Загрузить .txt")}
                   </button>
                   <button
                     type="button"
-                    title="Просмотр текста агента (файл или builtin)"
+                    title={t("Просмотр текста агента (файл или builtin)")}
                     onClick={() => setAgentViewOpen((v) => !v)}
                     className={cn(
                       "inline-flex items-center gap-1 rounded-md border px-1.5 py-1 text-[9px]",
@@ -400,7 +404,7 @@ export function GptOperatorMenuPanel({
                     )}
                   >
                     <Eye className="h-3 w-3" />
-                    Просмотр
+                    {t("Просмотр")}
                   </button>
                   {checkAgentFileName ? (
                     <button
@@ -409,7 +413,7 @@ export function GptOperatorMenuPanel({
                       onClick={() => clearAgent.mutate()}
                       className="rounded-md border border-white/15 px-1.5 py-1 text-[9px] text-muted-foreground hover:border-white/30"
                     >
-                      Сбросить
+                      {t("Сбросить")}
                     </button>
                   ) : null}
                 </div>
@@ -417,9 +421,7 @@ export function GptOperatorMenuPanel({
             ) : (
               <>
                 <p className="text-[9px] leading-snug text-rose-50/80">
-                  Критерии = активный мастер-промт ноды со стрелки (Studio →
-                  Промты GPT → сделать активным). «Загрузить файл» сюда — это
-                  данные, не критерии. После смены промта — ▶ снова.
+                  {t("Критерии = активный мастер-промт ноды со стрелки (Studio → Промты GPT → сделать активным). «Загрузить файл» сюда — это данные, не критерии. После смены промта — ▶ снова.")}
                 </p>
                 {sourcePrompts.length ? (
                   <ul className="space-y-0.5">
@@ -434,14 +436,14 @@ export function GptOperatorMenuPanel({
                         {s.ok ? "✓" : "✗"} {s.nodeKey}
                         {s.variant ? ` · ${s.variant}` : ""}
                         {s.source ? ` · ${s.source}` : ""}
-                        {s.chars ? ` · ${s.chars} симв` : ""}
+                        {s.chars ? " · " + t("{n} симв", { n: s.chars }) : ""}
                         {s.error ? ` · ${s.error}` : ""}
                       </li>
                     ))}
                   </ul>
                 ) : (
                   <p className="text-[9px] text-rose-100/80">
-                    Нет входящих стрелок — подключи источник
+                    {t("Нет входящих стрелок — подключи источник")}
                   </p>
                 )}
               </>
@@ -451,7 +453,7 @@ export function GptOperatorMenuPanel({
       </div>
 
       <p className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
-        Роль
+        {t("Роль")}
       </p>
       <div className="grid grid-cols-2 gap-1">
         {ROLE_OPTIONS.map((opt) => (
@@ -483,12 +485,10 @@ export function GptOperatorMenuPanel({
       {showBranches ? (
         <div className="rounded-lg border border-amber-400/25 bg-amber-500/10 px-2 py-1.5">
           <p className="text-[10px] font-semibold text-amber-100">
-            Ветки: Ок и Не ок
+            {t("Ветки: Ок и Не ок")}
           </p>
           <p className="mt-0.5 text-[9px] leading-snug text-amber-100/80">
-            От этой ноды — две стрелки. На метке связи выберите «Ок» (если
-            прошло) и «Не ок» (если чинить / другой путь). Подпись ноды: «Ок /
-            не ок».
+            {t("От этой ноды — две стрелки. На метке связи выберите «Ок» (если прошло) и «Не ок» (если чинить / другой путь). Подпись ноды: «Ок / не ок».")}
           </p>
           <div className="mt-1.5 flex flex-wrap gap-1">
             <span
@@ -499,10 +499,10 @@ export function GptOperatorMenuPanel({
                   : "border-white/15 bg-black/20 text-muted-foreground",
               )}
             >
-              Ок →{" "}
+              {t("Ок →")}{" "}
               {branching?.hasPass
                 ? branching.passEdges.map((e) => e.target).join(", ")
-                : "нет стрелки"}
+                : t("нет стрелки")}
             </span>
             <span
               className={cn(
@@ -512,14 +512,14 @@ export function GptOperatorMenuPanel({
                   : "border-white/15 bg-black/20 text-muted-foreground",
               )}
             >
-              Не ок →{" "}
+              {t("Не ок →")}{" "}
               {branching?.hasFail
                 ? branching.failEdges.map((e) => e.target).join(", ")
-                : "нет стрелки"}
+                : t("нет стрелки")}
             </span>
             {branching?.verdict ? (
               <span className="rounded-full border border-sky-400/30 bg-sky-500/10 px-1.5 py-0.5 text-[9px] text-sky-100">
-                вердикт: {branching.verdict === "pass" ? "ок" : "не ок"}
+                {t("вердикт: {verdict}", { verdict: branching.verdict === "pass" ? t("ок") : t("не ок") })}
               </span>
             ) : null}
           </div>
@@ -535,7 +535,7 @@ export function GptOperatorMenuPanel({
           {data?.analysis ? (
             <div className="mt-1.5 space-y-1 rounded-md border border-white/10 bg-black/25 px-1.5 py-1.5">
               <p className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Анализ проверки
+                {t("Анализ проверки")}
               </p>
               {data.analysis.summary ? (
                 <p className="text-[10px] leading-snug text-foreground/90">
@@ -560,31 +560,31 @@ export function GptOperatorMenuPanel({
               ) : null}
               {data.analysis.fix?.instructions ? (
                 <p className="text-[9px] leading-snug text-amber-100/80">
-                  правки: {data.analysis.fix.instructions}
+                  {t("правки: {text}", { text: data.analysis.fix.instructions })}
                 </p>
               ) : null}
               {data.analysis.forward?.mode === "explicit" &&
               (data.analysis.forward.paths || []).length ? (
                 <p className="text-[9px] text-muted-foreground">
-                  дальше: {(data.analysis.forward.paths || []).join(", ")}
+                  {t("дальше: {paths}", { paths: (data.analysis.forward.paths || []).join(", ") })}
                 </p>
               ) : null}
               {data.analysis.raw_error ? (
                 <p className="text-[9px] text-rose-200/90">
-                  ошибка разбора: {data.analysis.raw_error}
+                  {t("ошибка разбора: {text}", { text: data.analysis.raw_error })}
                 </p>
               ) : null}
             </div>
           ) : showBranches ? (
             <p className="mt-1 text-[9px] text-muted-foreground">
-              После Run здесь будет summary и checks из analysis.json
+              {t("После Run здесь будет summary и checks из analysis.json")}
             </p>
           ) : null}
         </div>
       ) : null}
 
       <p className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
-        Формат ответа GPT
+        {t("Формат ответа GPT")}
       </p>
       <div className="flex flex-wrap gap-1">
         {OUTPUT_OPTIONS.map((opt) => (
@@ -607,11 +607,11 @@ export function GptOperatorMenuPanel({
       </div>
 
       <p className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
-        Что отдаёт дальше
+        {t("Что отдаёт дальше")}
       </p>
       <div className="rounded-lg border border-white/10 bg-black/25 px-2 py-1.5">
         <p className="text-[9px] leading-snug text-muted-foreground">
-          Какие файлы получит следующая нода по стрелке (можно несколько).
+          {t("Какие файлы получит следующая нода по стрелке (можно несколько).")}
         </p>
         <div className="mt-1.5 flex flex-wrap gap-1">
           {EMIT_OPTIONS.map((opt) => {
@@ -639,12 +639,11 @@ export function GptOperatorMenuPanel({
       </div>
 
       <p className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
-        Что принимает
+        {t("Что принимает")}
       </p>
       <div className="rounded-lg border border-white/10 bg-black/25 px-2 py-1.5">
         <p className="text-[9px] leading-snug text-muted-foreground">
-          Подвели стрелку — нода претендует на результат прошлой. Здесь решаете:
-          брать или нет.
+          {t("Подвели стрелку — нода претендует на результат прошлой. Здесь решаете: брать или нет.")}
         </p>
         <div className="mt-1.5 flex flex-wrap gap-1">
           <button
@@ -652,8 +651,8 @@ export function GptOperatorMenuPanel({
             disabled={patch.isPending || incomingCount === 0}
             title={
               incomingCount === 0
-                ? "Сначала соедините ноду входящей стрелкой"
-                : "Брать файлы/результат с входящих связей"
+                ? t("Сначала соедините ноду входящей стрелкой")
+                : t("Брать файлы/результат с входящих связей")
             }
             onClick={() =>
               patch.mutate({ takeFromEdges: true, transport: "api" })
@@ -667,12 +666,12 @@ export function GptOperatorMenuPanel({
             )}
           >
             {takeFromEdges && incomingCount > 0 ? "✓ " : ""}
-            От прошлых ({incomingCount})
+            {t("От прошлых ({n})", { n: incomingCount })}
           </button>
           <button
             type="button"
             disabled={patch.isPending}
-            title="Не брать ничего со стрелок — только загрузка/свой вход"
+            title={t("Не брать ничего со стрелок — только загрузка/свой вход")}
             onClick={() =>
               patch.mutate({ takeFromEdges: false, transport: "api" })
             }
@@ -684,7 +683,7 @@ export function GptOperatorMenuPanel({
             )}
           >
             {!takeFromEdges ? "✓ " : ""}
-            Ничего со стрелок
+            {t("Ничего со стрелок")}
           </button>
         </div>
       </div>
@@ -702,7 +701,7 @@ export function GptOperatorMenuPanel({
           ) : (
             <Upload className="h-3 w-3" />
           )}
-          Загрузить
+          {t("Загрузить")}
         </Button>
         <Button
           type="button"
@@ -713,7 +712,7 @@ export function GptOperatorMenuPanel({
             patch.mutate({ useSnapshot: !data?.useSnapshot, transport: "api" })
           }
         >
-          Снимок
+          {t("Снимок")}
         </Button>
         <input
           ref={fileRef}
@@ -732,12 +731,12 @@ export function GptOperatorMenuPanel({
 
       <div className="rounded-lg border border-white/10 bg-black/30 px-2 py-1.5">
         <p className="mb-1 text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
-          Файлы сейчас ({data?.okFileCount ?? 0})
+          {t("Файлы сейчас ({n})", { n: data?.okFileCount ?? 0 })}
         </p>
         {resolve.isLoading ? (
           <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
         ) : (data?.files?.length ?? 0) === 0 ? (
-          <p className="text-[10px] text-muted-foreground">Пусто — загрузите или соедините стрелкой</p>
+          <p className="text-[10px] text-muted-foreground">{t("Пусто — загрузите или соедините стрелкой")}</p>
         ) : (
           <ul className="max-h-28 space-y-1 overflow-y-auto">
             {data!.files.map((f) => (
@@ -779,7 +778,7 @@ export function GptOperatorMenuPanel({
           className="h-7 text-[10px]"
           onClick={() => onOpenPrompts?.()}
         >
-          Промт + текст
+          {t("Промт + текст")}
         </Button>
         <Button
           type="button"
@@ -790,12 +789,12 @@ export function GptOperatorMenuPanel({
             void resolve.refetch();
             toast.success(
               data?.consistent
-                ? `Сверка ок · ${data.okFileCount} файл(ов)`
-                : "Сверка: есть ошибки",
+                ? t("Сверка ок · {n} файл(ов)", { n: data.okFileCount })
+                : t("Сверка: есть ошибки"),
             );
           }}
         >
-          Пересверить
+          {t("Пересверить")}
         </Button>
       </div>
 
@@ -813,18 +812,18 @@ export function GptOperatorMenuPanel({
               {agentFileView.data?.fileName ||
                 checkAgentFileName ||
                 (checkAgentStep
-                  ? `builtin: ${checkAgentStep}`
-                  : "Агент проверки")}
+                  ? t("builtin: {step}", { step: checkAgentStep })
+                  : t("Агент проверки"))}
               {agentFileView.data?.chars ? (
                 <span className="text-muted-foreground">
                   {" "}
-                  · {agentFileView.data.chars} симв.
+                  {t("· {n} симв.", { n: agentFileView.data.chars })}
                 </span>
               ) : null}
             </p>
             <button
               type="button"
-              title="Скрыть"
+              title={t("Скрыть")}
               className="shrink-0 rounded p-0.5 text-muted-foreground transition hover:bg-white/10 hover:text-foreground"
               onClick={() => setAgentViewOpen(false)}
             >
@@ -835,7 +834,7 @@ export function GptOperatorMenuPanel({
             {agentFileView.isLoading ? (
               <div className="flex items-center gap-2 p-3 text-[10px] text-muted-foreground">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                Загружаю агента…
+                {t("Загружаю агента…")}
               </div>
             ) : agentFileView.isError ? (
               <p className="p-3 text-[10px] text-destructive">

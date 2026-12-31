@@ -24,6 +24,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 export function AiControlEdgeDialog({
   open,
@@ -47,6 +48,7 @@ export function AiControlEdgeDialog({
   onOpenGptText: (nodeKey: string, nodeType: string) => void;
 }) {
   const qc = useQueryClient();
+  const t = useT("canvas");
   const kindsOn = new Set(readAutoReviewKinds(projectMeta));
   const newWindow = readAiNewWindowPerCheck(projectMeta);
   const targetKind = autoReviewKindForNodeType(targetType);
@@ -69,7 +71,7 @@ export function AiControlEdgeDialog({
     if (next.has(kind)) next.delete(kind);
     else next.add(kind);
     persist({ auto_review_kinds: [...next] });
-    toast.message(next.has(kind) ? `GPT-проверка: ${kind}` : `Авто-апрув: ${kind}`);
+    toast.message(next.has(kind) ? t("GPT-проверка: {kind}", { kind }) : t("Авто-апрув: {kind}", { kind }));
   };
 
   const slots = defaultPromptSlots(targetType).slice(0, 4);
@@ -80,15 +82,15 @@ export function AiControlEdgeDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-red-400" />
-            ИИ-контроль → {targetLabel}
+            {t("ИИ-контроль → {label}", { label: targetLabel })}
           </DialogTitle>
           <DialogDescription>
-            Настройки автоматического одобрения (как в массовой генерации через GPT).
-            Ребро: {sourceKey} → {targetKey}
+            {t("Настройки автоматического одобрения (как в массовой генерации через GPT).")}
+            {t("Ребро: {source} → {target}", { source: sourceKey, target: targetKey })}
           </DialogDescription>
         </DialogHeader>
 
-        <Section title="Промты ноды">
+        <Section title={t("Промты ноды")}>
           <div className="flex flex-wrap gap-1.5">
             {slots.map((slot) => (
               <Button
@@ -109,13 +111,13 @@ export function AiControlEdgeDialog({
               className="h-7 text-[11px]"
               onClick={() => onOpenPrompt(targetKey, targetType)}
             >
-              Все промты…
+              {t("Все промты…")}
             </Button>
           </div>
         </Section>
 
         {nodeSupportsGptText(targetType) && (
-          <Section title="Текст для GPT">
+          <Section title={t("Текст для GPT")}>
             <Button
               type="button"
               size="sm"
@@ -124,15 +126,14 @@ export function AiControlEdgeDialog({
               onClick={() => onOpenGptText(targetKey, targetType)}
             >
               <MessageSquareText className="h-3.5 w-3.5" />
-              Текстовый вариант
+              {t("Текстовый вариант")}
             </Button>
           </Section>
         )}
 
-        <Section title="GPT-проверка шага">
+        <Section title={t("GPT-проверка шага")}>
           <p className="mb-2 text-[10px] text-muted-foreground">
-            Включено — GPT-vision/text проверяет перед авто-одобрением. Выключено — шаг
-            одобряется автоматически без проверки.
+            {t("Включено — GPT-vision/text проверяет перед авто-одобрением. Выключено — шаг одобряется автоматически без проверки.")}
           </p>
           <div className="flex flex-col gap-1">
             {(targetKind
@@ -155,7 +156,7 @@ export function AiControlEdgeDialog({
                 >
                   <span>{label}</span>
                   <span className="text-[10px] text-muted-foreground">
-                    {on ? "GPT проверяет" : "авто-апрув"}
+                    {on ? t("GPT проверяет") : t("авто-апрув")}
                   </span>
                 </button>
               );
@@ -163,27 +164,27 @@ export function AiControlEdgeDialog({
           </div>
         </Section>
 
-        <Section title="Окно браузера">
+        <Section title={t("Окно браузера")}>
           <ToggleLine
-            label="Каждая проверка — новое окно"
-            hint="Отдельная CDP-сессия для каждого HITL (рекомендуется при массовой генерации)"
+            label={t("Каждая проверка — новое окно")}
+            hint={t("Отдельная CDP-сессия для каждого HITL (рекомендуется при массовой генерации)")}
             active={newWindow}
             disabled={patch.isPending}
             onClick={() => {
               persist({ ai_new_window_per_check: !newWindow });
-              toast.success(!newWindow ? "Новое окно на проверку" : "Одно окно на все проверки");
+              toast.success(!newWindow ? t("Новое окно на проверку") : t("Одно окно на все проверки"));
             }}
           />
         </Section>
 
         <DialogFooter>
           <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
-            Закрыть
+            {t("Закрыть")}
           </Button>
           {patch.isPending && (
             <span className="flex items-center gap-1 text-[10px] text-muted-foreground">
               <Loader2 className="h-3 w-3 animate-spin" />
-              Сохранение…
+              {t("Сохранение…")}
             </span>
           )}
         </DialogFooter>

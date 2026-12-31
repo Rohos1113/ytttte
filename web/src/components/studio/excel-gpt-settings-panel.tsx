@@ -17,6 +17,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 import type { ExcelGptNodeConfig } from "@/lib/excel-gpt-config";
 import {
   EMIT_OPTIONS,
@@ -38,6 +39,7 @@ export function ExcelGptSettingsPanel({
   config: ExcelGptNodeConfig;
   onConfigChange: (patch: Partial<ExcelGptNodeConfig>) => void;
 }) {
+  const t = useT("studio-extra");
   const qc = useQueryClient();
   const resolve = useQuery({
     queryKey: ["gpt-operator-resolve", projectId, nodeKey],
@@ -142,14 +144,14 @@ export function ExcelGptSettingsPanel({
   const viewChars = activeView.data?.chars;
   const viewTitle =
     viewTarget?.kind === "prompt"
-      ? "Промт проверки — финальный, как уйдёт в GPT"
+      ? t("Промт проверки — финальный, как уйдёт в GPT")
       : viewTarget?.kind === "source"
         ? `${viewTarget.key}${sourcePromptView.data?.variant ? ` · ${sourcePromptView.data.variant}` : ""}`
-        : agentFileView.data?.fileName || checkAgentFileName || "Агент проверки";
+        : agentFileView.data?.fileName || checkAgentFileName || t("Агент проверки");
   const uploadAgent = useMutation({
     mutationFn: (file: File) => api.uploadCheckAgentFile(projectId, nodeKey, file),
     onSuccess: (res) => {
-      toast.success(`Агент: ${res.fileName}`);
+      toast.success(t("Агент: {fileName}", { fileName: res.fileName }));
       if (res.resolve) {
         qc.setQueryData(["gpt-operator-resolve", projectId, nodeKey], res.resolve);
       }
@@ -159,7 +161,7 @@ export function ExcelGptSettingsPanel({
   const clearAgent = useMutation({
     mutationFn: () => api.clearCheckAgentFile(projectId, nodeKey),
     onSuccess: (res) => {
-      toast.success("Свой агент сброшен");
+      toast.success(t("Свой агент сброшен"));
       if (res.resolve) {
         qc.setQueryData(["gpt-operator-resolve", projectId, nodeKey], res.resolve);
       }
@@ -184,10 +186,10 @@ export function ExcelGptSettingsPanel({
             <div>
               <h3 className="text-sm font-semibold text-foreground flex items-center gap-1.5">
                 <CheckSquare className="h-4 w-4 text-cyan-400" />
-                Параметры проверки и аудита
+                {t("Параметры проверки и аудита")}
               </h3>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                Отчёт check_report.txt пишется после запуска ▶.
+                {t("Отчёт check_report.txt пишется после запуска ▶.")}
               </p>
             </div>
             <Button
@@ -205,7 +207,7 @@ export function ExcelGptSettingsPanel({
                 })
               }
             >
-              Отключить проверку
+              {t("Отключить проверку")}
             </Button>
           </div>
 
@@ -217,7 +219,7 @@ export function ExcelGptSettingsPanel({
               className={cn(checkFix && "bg-cyan-600 text-white hover:bg-cyan-500 border-cyan-500")}
               onClick={() => patch.mutate({ checkFix: true, transport: "api" })}
             >
-              Автоисправление (Чинить)
+              {t("Автоисправление (Чинить)")}
             </Button>
             <Button
               type="button"
@@ -226,7 +228,7 @@ export function ExcelGptSettingsPanel({
               className={cn(!checkFix && "bg-cyan-600 text-white hover:bg-cyan-500 border-cyan-500")}
               onClick={() => patch.mutate({ checkFix: false, transport: "api" })}
             >
-              Только отчёт (Без записи)
+              {t("Только отчёт (Без записи)")}
             </Button>
 
             <Button
@@ -239,14 +241,14 @@ export function ExcelGptSettingsPanel({
               }
             >
               <Eye className="h-3.5 w-3.5" />
-              Просмотр промпта проверки
+              {t("Просмотр промпта проверки")}
             </Button>
           </div>
 
           {/* Criteria Sources */}
           <div className="mt-3.5 space-y-2 border-t border-white/5 pt-3">
             <p className="text-[11px] font-medium text-muted-foreground">
-              Откуда брать критерии проверки:
+              {t("Откуда брать критерии проверки:")}
             </p>
             <div className="flex flex-wrap gap-2">
               <Button
@@ -256,13 +258,13 @@ export function ExcelGptSettingsPanel({
                 className={cn(
                   checkPromptSource === "upstream" && "bg-cyan-600 text-white hover:bg-cyan-500 border-cyan-500",
                 )}
-                title="Активный мастер-промт ноды выше по стрелке"
+                title={t("Активный мастер-промт ноды выше по стрелке")}
                 onClick={() =>
                   patch.mutate({ checkPromptSource: "upstream", transport: "api" })
                 }
               >
                 {checkPromptSource === "upstream" ? "✓ " : ""}
-                Промпт источника (выше по стрелке)
+                {t("Промпт источника (выше по стрелке)")}
               </Button>
               <Button
                 type="button"
@@ -271,13 +273,13 @@ export function ExcelGptSettingsPanel({
                 className={cn(
                   checkPromptSource === "agent" && "bg-cyan-600 text-white hover:bg-cyan-500 border-cyan-500",
                 )}
-                title="Свой .txt/.md или встроенный агент"
+                title={t("Свой .txt/.md или встроенный агент")}
                 onClick={() =>
                   patch.mutate({ checkPromptSource: "agent", transport: "api" })
                 }
               >
                 {checkPromptSource === "agent" ? "✓ " : ""}
-                Готовый агент проверки
+                {t("Готовый агент проверки")}
               </Button>
             </div>
 
@@ -286,12 +288,12 @@ export function ExcelGptSettingsPanel({
                 <p className="text-[11px] text-muted-foreground">
                   {checkAgentFileName ? (
                     <>
-                      Файл: <span className="font-mono text-cyan-200">{checkAgentFileName}</span>
-                      {checkAgentChars ? ` · ${checkAgentChars} симв.` : ""}
+                      {t("Файл:")} <span className="font-mono text-cyan-200">{checkAgentFileName}</span>
+                      {checkAgentChars ? ` · ${t("{n} симв.", { n: checkAgentChars })}` : ""}
                     </>
                   ) : (
                     <>
-                      Встроенный: <span className="font-mono text-cyan-200">{checkAgentStep || "—"}</span>
+                      {t("Встроенный:")} <span className="font-mono text-cyan-200">{checkAgentStep || "—"}</span>
                     </>
                   )}
                 </p>
@@ -320,7 +322,7 @@ export function ExcelGptSettingsPanel({
                     ) : (
                       <Upload className="h-3.5 w-3.5" />
                     )}
-                    Загрузить .txt / .md
+                    {t("Загрузить .txt / .md")}
                   </Button>
                   <Button
                     type="button"
@@ -334,7 +336,7 @@ export function ExcelGptSettingsPanel({
                     }
                   >
                     <Eye className="h-3.5 w-3.5" />
-                    Просмотр агента
+                    {t("Просмотр агента")}
                   </Button>
                   {checkAgentFileName ? (
                     <Button
@@ -344,7 +346,7 @@ export function ExcelGptSettingsPanel({
                       disabled={clearAgent.isPending}
                       onClick={() => clearAgent.mutate()}
                     >
-                      Сбросить
+                      {t("Сбросить")}
                     </Button>
                   ) : null}
                 </div>
@@ -363,13 +365,13 @@ export function ExcelGptSettingsPanel({
                       <span className="min-w-0 flex-1 truncate">
                         {s.ok ? "✓" : "✗"} {s.nodeKey}
                         {s.variant ? ` · ${s.variant}` : ""}
-                        {s.chars ? ` · ${s.chars} симв` : ""}
+                        {s.chars ? ` · ${t("{n} симв", { n: s.chars })}` : ""}
                         {s.error ? ` · ${s.error}` : ""}
                       </span>
                       {s.ok ? (
                         <button
                           type="button"
-                          title="Просмотр промта источника"
+                          title={t("Просмотр промта источника")}
                           className="shrink-0 rounded p-0.5 text-muted-foreground transition hover:bg-white/10 hover:text-foreground"
                           onClick={() =>
                             setViewTarget({ kind: "source", key: String(s.nodeKey) })
@@ -381,7 +383,7 @@ export function ExcelGptSettingsPanel({
                     </li>
                   ))
                 ) : (
-                  <li className="text-muted-foreground">Нет входящих стрелок с промптами</li>
+                  <li className="text-muted-foreground">{t("Нет входящих стрелок с промптами")}</li>
                 )}
               </ul>
             )}
@@ -391,11 +393,11 @@ export function ExcelGptSettingsPanel({
           <details className="mt-3.5 rounded-lg border border-white/10 bg-black/20 p-3 group">
             <summary className="flex cursor-pointer items-center justify-between text-[11px] font-medium text-muted-foreground hover:text-foreground select-none">
               <span className="flex items-center gap-1.5">
-                <span>Шаблон формата отчёта GPT</span>
+                <span>{t("Шаблон формата отчёта GPT")}</span>
                 {data?.checkReportFormatCustom ? (
-                  <span className="text-amber-300 font-mono">(свой)</span>
+                  <span className="text-amber-300 font-mono">{t("(свой)")}</span>
                 ) : (
-                  <span className="opacity-60 font-mono">(стандартный)</span>
+                  <span className="opacity-60 font-mono">{t("(стандартный)")}</span>
                 )}
               </span>
               <ChevronDown className="h-3.5 w-3.5 transition group-open:rotate-180" />
@@ -413,13 +415,13 @@ export function ExcelGptSettingsPanel({
                       {
                         onSuccess: () => {
                           setFormatDirty(false);
-                          toast.success("Формат отчёта сохранён");
+                          toast.success(t("Формат отчёта сохранён"));
                         },
                       },
                     );
                   }}
                 >
-                  Сохранить
+                  {t("Сохранить")}
                 </Button>
                 <Button
                   type="button"
@@ -433,12 +435,12 @@ export function ExcelGptSettingsPanel({
                     patch.mutate(
                       { checkReportFormat: null, transport: "api" },
                       {
-                        onSuccess: () => toast.success("Формат сброшен к дефолту"),
+                        onSuccess: () => toast.success(t("Формат сброшен к дефолту")),
                       },
                     );
                   }}
                 >
-                  Дефолт
+                  {t("Дефолт")}
                 </Button>
               </div>
               <Textarea
@@ -465,12 +467,12 @@ export function ExcelGptSettingsPanel({
             <p className="min-w-0 truncate font-mono text-[11px] text-foreground">
               {viewTitle}
               {viewChars ? (
-                <span className="text-muted-foreground"> · {viewChars} симв.</span>
+                <span className="text-muted-foreground"> · {t("{n} симв.", { n: viewChars })}</span>
               ) : null}
             </p>
             <button
               type="button"
-              title="Скрыть"
+              title={t("Скрыть")}
               className="shrink-0 rounded p-0.5 text-muted-foreground transition hover:bg-white/10 hover:text-foreground"
               onClick={() => setViewTarget(null)}
             >
@@ -481,7 +483,7 @@ export function ExcelGptSettingsPanel({
             {viewLoading ? (
               <div className="flex items-center gap-2 p-4 text-xs text-muted-foreground">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                Читаю файл…
+                {t("Читаю файл…")}
               </div>
             ) : viewError ? (
               <p className="p-4 text-xs text-destructive">

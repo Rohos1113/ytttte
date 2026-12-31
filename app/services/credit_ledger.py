@@ -107,19 +107,30 @@ async def topup(
     amount_micro: int,
     *,
     memo: str = "",
+    ref_table: str = "",
+    ref_ids: list[int] | list[str] | None = None,
+    entry_id: str = "",
 ) -> int:
-    """Пополнение. Возвращает новый доступный остаток."""
+    """Пополнение. Возвращает новый доступный остаток.
+
+    ``ref_table`` / ``ref_ids`` — на что ссылается пополнение: у купона ссылки
+    нет, у крипто-счёта есть. Без неё в истории баланса видно «+1000 кр», но
+    не видно, какой платёж их принёс, и спорный платёж нечем закрыть.
+    ``entry_id`` — id проводки, когда он нужен вызывающему ДО возврата:
+    крипто-счёт ссылается на неё в той же транзакции.
+    """
     if amount_micro <= 0:
         raise ValueError("пополнение должно быть положительным")
     await ensure_account(session, tenant_id)
     session.add(
         CreditEntry(
-            id=str(uuid.uuid4()),
+            id=entry_id or str(uuid.uuid4()),
             tenant_id=tenant_id,
             hold_id=None,
             delta_micro=int(amount_micro),
             kind="topup",
-            ref_ids=[],
+            ref_table=ref_table,
+            ref_ids=list(ref_ids or []),
             memo=memo,
             created_at=_now(),
         )
@@ -217,6 +228,10 @@ async def settle_hold(
             margin=margin(),
             ref_table=ref_table,
             ref_ids=list(ref_ids or []),
+            # Атрибуция шага: проект и код шага из резерва. Раньше они терялись
+            # при списании, и в истории платежей списание было обезличено.
+            project_id=hold.project_id,
+            step_code=hold.step_code,
             memo=memo,
             created_at=_now(),
         )
@@ -261,6 +276,9 @@ async def release_hold(session: Any, hold_id: str, *, memo: str = "", expired: b
             delta_micro=0,
             kind="release",
             ref_ids=[],
+            # Резерв снят — в истории видно, к какому проекту и шагу он относился.
+            project_id=hold.project_id,
+            step_code=hold.step_code,
             memo=memo or ("истёк срок резерва" if expired else ""),
             created_at=_now(),
         )

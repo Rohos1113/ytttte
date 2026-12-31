@@ -11,6 +11,40 @@ export const GENERATE_HINT =
   "Достаточно загрузить исходное видео. Дальше откройте карточку и добавьте блок в дверь — кадры соберутся автоматически, условия можно уточнить в «Доп. данных для промтов».";
 
 import type { ProjectDetail } from "@/lib/types";
+import { readUserPrefs } from "./user-prefs.ts";
+
+function labelLang(): "ru" | "en" {
+  try {
+    return readUserPrefs().lang === "en" ? "en" : "ru";
+  } catch {
+    return "ru";
+  }
+}
+
+function pickMap<T extends Record<string, unknown>>(ru: T, en: T): T {
+  return new Proxy(ru, {
+    get(target, prop, receiver) {
+      if (labelLang() === "en" && typeof prop === "string" && Object.prototype.hasOwnProperty.call(en, prop)) return en[prop];
+      return Reflect.get(target, prop, receiver);
+    },
+  }) as T;
+}
+
+function pickList<T>(ru: readonly T[], en: readonly T[]): T[] {
+  return new Proxy([...ru], {
+    get(target, prop, receiver) {
+      if (labelLang() === "en" && typeof prop === "string" && /^\d+$/.test(prop)) {
+        const idx = Number(prop);
+        if (idx < en.length) return en[idx];
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  }) as T[];
+}
+
+function own(ru: string, en: string): string {
+  return labelLang() === "en" ? en : ru;
+}
 
 export const TEXT_LIMIT = 4000;
 export const FINALE_LIMIT = 500;
@@ -22,12 +56,20 @@ export type BlockKind = (typeof BLOCK_KINDS)[number];
 
 export const CANONICAL_KINDS: BlockKind[] = [];
 
-export const KIND_LABEL: Record<BlockKind, string> = {
-  death: "Смерть",
-  creature: "Существо",
-  neutral: "Действие",
-  back: "Возвращается обратно",
-};
+export const KIND_LABEL: Record<BlockKind, string> = pickMap(
+  {
+    death: "Смерть",
+    creature: "Существо",
+    neutral: "Действие",
+    back: "Возвращается обратно",
+  },
+  {
+    death: "Death",
+    creature: "Creature",
+    neutral: "Action",
+    back: "Returns back",
+  },
+);
 
 export const KIND_MARK: Record<BlockKind, string> = {
   death: "☠",
@@ -47,22 +89,41 @@ export const BLOCK_VARIANT: Record<
   back: { move: "scout_exit" },
 };
 
-export const CREATURE_TYPES = [
-  { id: "human", label: "Человек" },
-  { id: "beast", label: "Зверь" },
-  { id: "spirit", label: "Дух" },
-  { id: "machine", label: "Механизм" },
-  { id: "myth", label: "Мифическое" },
-  { id: "other", label: "Другое" },
-] as const;
+export const CREATURE_TYPES = pickList(
+  [
+    { id: "human", label: "Человек" },
+    { id: "beast", label: "Зверь" },
+    { id: "spirit", label: "Дух" },
+    { id: "machine", label: "Механизм" },
+    { id: "myth", label: "Мифическое" },
+    { id: "other", label: "Другое" },
+  ],
+  [
+    { id: "human", label: "Human" },
+    { id: "beast", label: "Beast" },
+    { id: "spirit", label: "Spirit" },
+    { id: "machine", label: "Machine" },
+    { id: "myth", label: "Mythical" },
+    { id: "other", label: "Other" },
+  ],
+);
 
-export const TEMPERAMENTS = [
-  { id: "calm", label: "Спокойный" },
-  { id: "mysterious", label: "Загадочный" },
-  { id: "friendly", label: "Дружелюбный" },
-  { id: "wary", label: "Осторожный" },
-  { id: "harsh", label: "Жёсткий" },
-] as const;
+export const TEMPERAMENTS = pickList(
+  [
+    { id: "calm", label: "Спокойный" },
+    { id: "mysterious", label: "Загадочный" },
+    { id: "friendly", label: "Дружелюбный" },
+    { id: "wary", label: "Осторожный" },
+    { id: "harsh", label: "Жёсткий" },
+  ],
+  [
+    { id: "calm", label: "Calm" },
+    { id: "mysterious", label: "Mysterious" },
+    { id: "friendly", label: "Friendly" },
+    { id: "wary", label: "Wary" },
+    { id: "harsh", label: "Harsh" },
+  ],
+);
 
 const CREATURE_IDS = new Set<string>(CREATURE_TYPES.map((item) => item.id));
 const TEMPER_IDS = new Set<string>(TEMPERAMENTS.map((item) => item.id));
@@ -80,12 +141,20 @@ export interface Nii67Character {
 /** Исход существа для блока kind=creature. */
 export type BlockOutcome = "" | "kill" | "run" | "interact";
 
-export const BLOCK_OUTCOME_OPTIONS: { id: BlockOutcome; label: string }[] = [
-  { id: "", label: "Исход не задан" },
-  { id: "kill", label: "Убивает" },
-  { id: "run", label: "Герой убегает" },
-  { id: "interact", label: "Взаимодействует" },
-];
+export const BLOCK_OUTCOME_OPTIONS: { id: BlockOutcome; label: string }[] = pickList(
+  [
+    { id: "", label: "Исход не задан" },
+    { id: "kill", label: "Убивает" },
+    { id: "run", label: "Герой убегает" },
+    { id: "interact", label: "Взаимодействует" },
+  ],
+  [
+    { id: "", label: "Outcome not set" },
+    { id: "kill", label: "Kills" },
+    { id: "run", label: "Hero runs away" },
+    { id: "interact", label: "Interacts" },
+  ],
+);
 
 const BLOCK_OUTCOME_IDS = new Set<string>(
   BLOCK_OUTCOME_OPTIONS.map((option) => option.id).filter(Boolean),
@@ -130,54 +199,103 @@ export interface Nii67MatrixState {
 export type MatrixMove = "" | "death_world" | "neutral" | "creature" | "scout_exit";
 export type MatrixCreatureAction = "" | "kill" | "run" | "interact";
 
-export const MATRIX_MOVE_OPTIONS: { id: MatrixMove; label: string }[] = [
-  { id: "", label: "Авто — из плана" },
-  { id: "death_world", label: "Смерть от мира" },
-  { id: "neutral", label: "Нейтральный проход" },
-  { id: "creature", label: "Существо" },
-  { id: "scout_exit", label: "Уход обратно в дверь" },
-];
+export const MATRIX_MOVE_OPTIONS: { id: MatrixMove; label: string }[] = pickList(
+  [
+    { id: "", label: "Авто — из плана" },
+    { id: "death_world", label: "Смерть от мира" },
+    { id: "neutral", label: "Нейтральный проход" },
+    { id: "creature", label: "Существо" },
+    { id: "scout_exit", label: "Уход обратно в дверь" },
+  ],
+  [
+    { id: "", label: "Auto — from the plan" },
+    { id: "death_world", label: "Death by the world" },
+    { id: "neutral", label: "Neutral passage" },
+    { id: "creature", label: "Creature" },
+    { id: "scout_exit", label: "Exit back into the door" },
+  ],
+);
 
-export const MATRIX_CREATURE_ACTION_OPTIONS: { id: MatrixCreatureAction; label: string }[] = [
-  { id: "", label: "Выбери действие" },
-  { id: "kill", label: "Убивает" },
-  { id: "run", label: "Герой убегает" },
-  { id: "interact", label: "Взаимодействует" },
-];
+export const MATRIX_CREATURE_ACTION_OPTIONS: { id: MatrixCreatureAction; label: string }[] = pickList(
+  [
+    { id: "", label: "Выбери действие" },
+    { id: "kill", label: "Убивает" },
+    { id: "run", label: "Герой убегает" },
+    { id: "interact", label: "Взаимодействует" },
+  ],
+  [
+    { id: "", label: "Choose an action" },
+    { id: "kill", label: "Kills" },
+    { id: "run", label: "Hero runs away" },
+    { id: "interact", label: "Interacts" },
+  ],
+);
 
-export const MATRIX_MOVE_SHORT: Record<MatrixMove, string> = {
-  "": "авто",
-  death_world: "смерть",
-  neutral: "проход",
-  creature: "существо",
-  scout_exit: "уход",
-};
+export const MATRIX_MOVE_SHORT: Record<MatrixMove, string> = pickMap(
+  {
+    "": "авто",
+    death_world: "смерть",
+    neutral: "проход",
+    creature: "существо",
+    scout_exit: "уход",
+  },
+  {
+    "": "auto",
+    death_world: "death",
+    neutral: "passage",
+    creature: "creature",
+    scout_exit: "exit",
+  },
+);
 
-export const MATRIX_CREATURE_ACTION_SHORT: Record<MatrixCreatureAction, string> = {
-  "": "авто",
-  kill: "убивает",
-  run: "убегает",
-  interact: "контакт",
-};
+export const MATRIX_CREATURE_ACTION_SHORT: Record<MatrixCreatureAction, string> = pickMap(
+  {
+    "": "авто",
+    kill: "убивает",
+    run: "убегает",
+    interact: "контакт",
+  },
+  {
+    "": "auto",
+    kill: "kills",
+    run: "runs away",
+    interact: "contact",
+  },
+);
 
 export const MATRIX_STATE_FIELDS: {
   key: keyof Nii67MatrixState;
   label: string;
   rows: number;
   hint: string;
-}[] = [
-  { key: "death_action", label: "Действие перед смертью", rows: 2, hint: "что герой пытается сделать" },
-  { key: "death_cause", label: "От чего умер", rows: 1, hint: "причина смерти" },
-  { key: "death_why", label: "Почему не спасся", rows: 2, hint: "что помешало" },
-  { key: "death_trace", label: "След на месте", rows: 1, hint: "что осталось" },
-  { key: "illustration", label: "Иллюстрация исхода", rows: 2, hint: "тематическая картинка" },
-  { key: "place", label: "Куда пришёл", rows: 1, hint: "для нейтрального прохода" },
-  { key: "interaction_result", label: "Результат взаимодействия", rows: 2, hint: "для существа interact" },
-  { key: "world_description", label: "Что за мир", rows: 2, hint: "чем мир отличается" },
-  { key: "environment", label: "Что меняется вокруг", rows: 1, hint: "среда кадров" },
-  { key: "death_text", label: "Готовый текст смерти", rows: 2, hint: "необязательно" },
-  { key: "world_text", label: "Готовый текст мира", rows: 2, hint: "необязательно" },
-];
+}[] = pickList(
+  [
+    { key: "death_action", label: "Действие перед смертью", rows: 2, hint: "что герой пытается сделать" },
+    { key: "death_cause", label: "От чего умер", rows: 1, hint: "причина смерти" },
+    { key: "death_why", label: "Почему не спасся", rows: 2, hint: "что помешало" },
+    { key: "death_trace", label: "След на месте", rows: 1, hint: "что осталось" },
+    { key: "illustration", label: "Иллюстрация исхода", rows: 2, hint: "тематическая картинка" },
+    { key: "place", label: "Куда пришёл", rows: 1, hint: "для нейтрального прохода" },
+    { key: "interaction_result", label: "Результат взаимодействия", rows: 2, hint: "для существа interact" },
+    { key: "world_description", label: "Что за мир", rows: 2, hint: "чем мир отличается" },
+    { key: "environment", label: "Что меняется вокруг", rows: 1, hint: "среда кадров" },
+    { key: "death_text", label: "Готовый текст смерти", rows: 2, hint: "необязательно" },
+    { key: "world_text", label: "Готовый текст мира", rows: 2, hint: "необязательно" },
+  ],
+  [
+    { key: "death_action", label: "Action before death", rows: 2, hint: "what the hero tries to do" },
+    { key: "death_cause", label: "Cause of death", rows: 1, hint: "cause of death" },
+    { key: "death_why", label: "Why he did not escape", rows: 2, hint: "what prevented him" },
+    { key: "death_trace", label: "Trace at the scene", rows: 1, hint: "what remained" },
+    { key: "illustration", label: "Outcome illustration", rows: 2, hint: "thematic image" },
+    { key: "place", label: "Where he arrived", rows: 1, hint: "for a neutral passage" },
+    { key: "interaction_result", label: "Interaction result", rows: 2, hint: "for a creature interact" },
+    { key: "world_description", label: "What the world is", rows: 2, hint: "how the world differs" },
+    { key: "environment", label: "What changes around", rows: 1, hint: "the frame environment" },
+    { key: "death_text", label: "Ready death text", rows: 2, hint: "optional" },
+    { key: "world_text", label: "Ready world text", rows: 2, hint: "optional" },
+  ],
+);
 
 export function emptyMatrixState(): Nii67MatrixState {
   return {
@@ -248,12 +366,20 @@ export interface Nii67Plan {
   finale: string;
 }
 export const PLAN_LIMIT = 1200;
-export const PLAN_OUTCOMES: { id: PlanOutcome; label: string }[] = [
-  { id: "", label: "Исход: решит раскадровка" },
-  { id: "death", label: "Смерть" },
-  { id: "escape", label: "Спасение" },
-  { id: "transformation", label: "Превращение" },
-];
+export const PLAN_OUTCOMES: { id: PlanOutcome; label: string }[] = pickList(
+  [
+    { id: "", label: "Исход: решит раскадровка" },
+    { id: "death", label: "Смерть" },
+    { id: "escape", label: "Спасение" },
+    { id: "transformation", label: "Превращение" },
+  ],
+  [
+    { id: "", label: "Outcome: decided by the storyboard" },
+    { id: "death", label: "Death" },
+    { id: "escape", label: "Rescue" },
+    { id: "transformation", label: "Transformation" },
+  ],
+);
 
 export function defaultPlan(): Nii67Plan {
   const door = (): Nii67PlanDoor => ({ world: "", happens: "", outcome: "", category: "" });
@@ -373,7 +499,7 @@ export function newBlock(kind: BlockKind): Nii67Block {
 
 function defaultDoor(id: "door1" | "door2"): Nii67Door {
   const title = id === "door1" ? "Door 1" : "Door 2";
-  const branch = id === "door1" ? "Ветвь 1" : "Ветвь 2";
+  const branch = id === "door1" ? own("Ветвь 1", "Branch 1") : own("Ветвь 2", "Branch 2");
   return {
     id,
     title,

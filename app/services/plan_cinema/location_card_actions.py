@@ -15,9 +15,6 @@ from sqlalchemy import select
 from app.models import Artifact, ArtifactKind
 from app.services.plan_cinema import background_reference as reference
 
-_ACTION_LOCKS: dict[tuple[int, str], asyncio.Lock] = {}
-
-
 class CardNotFoundError(LookupError):
     pass
 
@@ -60,7 +57,53 @@ def card_spec(project: Any, attrs: dict[str, Any], media: dict[str, Any]) -> dic
     )
 
     override = attrs.get("_location_override") or {}
-    if attrs.get("_location_local"):
+    if attrs.get("_location_child") or attrs.get("child"):
+        code = str(attrs.get("child_code") or attrs.get("location_code") or attrs.get("id") or "")
+        passport = attrs.get("_child_root_passport")
+        if not isinstance(passport, dict):
+            passport = locations._root_passport(
+                project, None, attrs.get("root_card_code"), str(attrs.get("root_code") or attrs.get("parent") or code)
+            )
+        prompt = locations.build_child_prompt(project, attrs, passport)
+        spec = {
+            "version": 2, "reference_contract": LOCATION_REFERENCE_CONTRACT,
+            "location_code": code, "location_id": str(passport.get("id") or attrs.get("root_location_id") or code),
+            "source_key": str(attrs.get("root_source_key") or attrs.get("source_key") or ""),
+            "passport": passport,
+            "passport_sha256": hashlib.sha256(reference._json(passport).encode()).hexdigest(),
+            "canonical_en_card": str(attrs.get("описание") or attrs.get("место") or code),
+            "style": "", "style_block": "", "media": dict(media), "prompt": prompt,
+            "layout": LOCATION_REFERENCE_LAYOUT, "render_contract": LOCATION_REFERENCE_CONTRACT,
+            "view_orientations": dict(DEFAULT_VIEW_ORIENTATIONS),
+            "child": True, "child_code": code,
+            "parent": str(attrs.get("parent") or ""),
+            "parent_name": str(attrs.get("parent_name") or attrs.get("parent") or ""),
+            "ancestors": list(attrs.get("ancestors") or []),
+            "ancestor_cards": [dict(row) for row in (attrs.get("ancestor_cards") or []) if isinstance(row, dict)],
+            "root_code": str(attrs.get("root_code") or ""),
+            "root_card_code": str(attrs.get("root_card_code") or ""),
+            "scene_numbers": list(attrs.get("scene_numbers") or []),
+        }
+        root = Path(project.data_dir) / "backgrounds/topdown"
+        spec.update(path=root / f"{code}.png", manifest=root / f"{code}.json")
+    elif attrs.get("_spatial_passport"):
+        payload = json.loads((Path(project.data_dir) / "spatial-layout-v1.json").read_text(encoding="utf-8"))
+        passport = payload["plan"]["locations"][attrs["location_id"]]
+        card = passport["description"]
+        # The complete passport already includes this exact description. Repeating it
+        # exhausted the provider budget for the coffee-shop passport (5303 > 4900).
+        prompt_card = "Use the full accepted location passport above, including its complete description."
+        spec = {"version": 2, "reference_contract": LOCATION_REFERENCE_CONTRACT,
+                "location_code": attrs["location_code"], "location_id": attrs["location_id"],
+                "source_key": payload["source_key"], "passport": passport,
+                "passport_sha256": hashlib.sha256(reference._json(passport).encode()).hexdigest(),
+                "canonical_en_card": card, "style": "", "style_block": "", "media": dict(media),
+                "prompt": build_location_prompt(passport, prompt_card), "layout": LOCATION_REFERENCE_LAYOUT,
+                "render_contract": LOCATION_REFERENCE_CONTRACT,
+                "view_orientations": dict(DEFAULT_VIEW_ORIENTATIONS)}
+        root = Path(project.data_dir) / "backgrounds/topdown"
+        spec.update(path=root / f"{attrs['location_code']}.png", manifest=root / f"{attrs['location_code']}.json")
+    elif attrs.get("_location_local"):
         code = attrs["location_code"]
         passport = {"id": attrs["location_id"], "name": attrs.get("место") or code,
                     "description": attrs.get("описание") or ""}
@@ -85,6 +128,31 @@ def card_spec(project: Any, attrs: dict[str, Any], media: dict[str, Any]) -> dic
     elif "description" in override and override["description"]:
         spec["prompt"] += "\n\nLOCATION NODE CHARACTERISTICS:\n" + override["description"]
     spec = locations.apply_sheet_contract(spec, attrs)
+    # Выбранный в меню «Видео-стиль» промт «Локации» (или общий/«Персонажи»
+    # как общий стиль проекта) обязан попасть в промт картинки. Раньше стиль
+    # локаций жил только в текстовой ноде и терялся, если карточка уже собрана
+    # или стиль выбран позже. Дописываем компактный блок в остаток лимита.
+    try:
+        from app.services.plan_cinema.nodes import _compact_style
+        from app.services.video_style_prompts import image_style_prompt
+
+        style_name, style_text, _style_source = image_style_prompt(project, "locations")
+        if style_text:
+            room = locations.prompt_char_limit() - len(spec["prompt"]) - 120
+            if room >= 240:
+                compact = _compact_style(style_text, room)
+                block = f"\n\nVISUAL STYLE ({style_name}): {compact}"
+                spec["prompt"] = spec["prompt"].rstrip() + block
+                spec["style"] = style_name
+                spec["style_block"] = block.strip()
+    except Exception as exc:  # noqa: BLE001 — стиль не должен ломать сборку локации
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "[#%s] locations: стиль проекта не добавлен в промт (%s)",
+            getattr(project, "id", "?"),
+            exc,
+        )
     spec["topdown_prompt_sha256"] = hashlib.sha256(spec["prompt"].encode()).hexdigest()
     return spec
 
@@ -108,7 +176,11 @@ async def _attrs(session: Any, project: Any, code: str) -> dict[str, Any]:
 
 
 def _lock(project: Any, code: str) -> asyncio.Lock:
-    lock = _ACTION_LOCKS.setdefault((project.id, code), asyncio.Lock())
+    # Тот же замок, что у истории/выбора версии: карточка и выбор не должны
+    # одновременно перезаписывать один и тот же файл.
+    from app.services.image_history import unit_lock
+
+    lock = unit_lock(project.id, "locations", f"loc:{code}")
     if lock.locked():
         raise CardBusyError("С этой карточкой уже выполняется действие")
     return lock
@@ -195,6 +267,18 @@ async def _progress(
         meta.pop("location_render_failures", None)
     if publication:
         # Archive the previous selection, not the newly inserted pending row.
+        previous = (meta.get("published_location_references") or {}).get(code) or {}
+        if previous.get("path"):
+            from app.services.image_history import archive_current
+
+            await archive_current(
+                session,
+                project,
+                "locations",
+                f"loc:{code}",
+                previous["path"],
+                archived_reason="before_overwrite",
+            )
         await _archive_selection(session, project, meta, code)
         published = dict(meta.get("published_location_references") or {})
         published[code] = publication
@@ -211,14 +295,17 @@ async def regenerate_card(session: Any, project: Any, code: str) -> dict[str, An
     from app.services.plan_cinema import locations_render as locations
 
     async with _lock(project, code):
-        attrs = await _attrs(session, project, code)
+        cards = await locations.load_locations(session, project)
+        attrs = cards.get(code)
+        if not isinstance(attrs, dict):
+            raise CardNotFoundError("Карточка локации не найдена")
         spec = locations.location_spec(project, attrs)
         if not spec["prompt"].strip():
             raise ValueError("Сначала заполни промпт локации")
         run_id = uuid.uuid4().hex
         await _progress(session, project, code, run_id, "running")
         try:
-            await locations._render_location(session, project, spec, retry_run=run_id, force=True)
+            await locations._render_location(session, project, spec, retry_run=run_id, force=True, cards=cards)
         except Exception as exc:
             await _progress(session, project, code, run_id, "error", error=str(exc)[:1000])
             raise CardGenerationError(str(exc)) from exc
@@ -227,9 +314,19 @@ async def regenerate_card(session: Any, project: Any, code: str) -> dict[str, An
         return await card_item(session, project, code)
 
 
-async def upload_card_image(session: Any, project: Any, code: str, content: bytes) -> dict[str, Any]:
+async def upload_card_image(
+    session: Any,
+    project: Any,
+    code: str,
+    content: bytes,
+    *,
+    filename: str | None = None,
+    content_type: str | None = None,
+    request_id: str | None = None,
+) -> dict[str, Any]:
     from PIL import Image
 
+    from app.services.image_history import upload_metadata
     from app.services.plan_cinema import locations_render as locations
     from app.services.plan_cinema.location_artifacts import record_location_artifact
 
@@ -251,10 +348,27 @@ async def upload_card_image(session: Any, project: Any, code: str, content: byte
                 else:
                     image.save(output, format="PNG")
             dimensions = list(image.size)
+        stored_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        upload = upload_metadata(
+            filename or f"{code}.png",
+            content_type=content_type,
+            original_bytes=content,
+            stored_sha=stored_sha,
+            request_id=request_id,
+        )
         record = {name: value for name, value in spec.items() if name not in {"path", "manifest"}}
-        record.update(key=key, image_path=str(path), dimensions=dimensions, uploaded=True,
-                      image_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
-                      purpose="canonical_location_topdown_sample")
+        record.update(
+            {
+                "key": key,
+                "image_path": str(path),
+                "dimensions": dimensions,
+                "uploaded": True,
+                "source": "upload",
+                "image_sha256": stored_sha,
+                **upload,
+                "purpose": "canonical_location_topdown_sample",
+            }
+        )
         with manifest.open("x", encoding="utf-8") as output:
             json.dump(record, output, ensure_ascii=False, indent=2)
         info = locations._manifest_info(spec, manifest)
@@ -262,7 +376,7 @@ async def upload_card_image(session: Any, project: Any, code: str, content: byte
             raise ValueError("Не удалось прочитать manifest загруженной локации")
         await record_location_artifact(session, project, code=f"{code}-location-{key[:16]}", path=path,
             extra={"location_code": code, "location_id": spec["location_id"], "source_key": spec["source_key"],
-                   "manifest": str(manifest), "uploaded": True, "prompt": spec["prompt"],
+                   "manifest": str(manifest), "uploaded": True, "source": "upload", "prompt": spec["prompt"],
                    "fingerprint": spec["fingerprint"], "reference_key": key, "image_sha256": info["sha256"],
                    "media_settings": spec["media"], "purpose": record["purpose"],
                    "layout": spec.get("layout"),
@@ -270,7 +384,7 @@ async def upload_card_image(session: Any, project: Any, code: str, content: byte
                    "source_view_ids": spec.get("source_view_ids") or [],
                    "render_contract": spec.get("render_contract"),
                    "prompt_chars": spec.get("prompt_chars"), "trimmed": spec.get("trimmed"),
-                   "prompt_trim": spec.get("prompt_trim") or {}})
+                   "prompt_trim": spec.get("prompt_trim") or {}, **upload})
         locations._publish(project, spec, info)
         await _progress(session, project, code, uuid.uuid4().hex, "ready",
                         publication=project.meta["published_location_references"][code])
@@ -283,6 +397,18 @@ async def delete_card(session: Any, project: Any, code: str) -> None:
     async with _lock(project, code):
         await _attrs(session, project, code)
         meta = await _latest_meta(session, project)
+        previous = (meta.get("published_location_references") or {}).get(code) or {}
+        if previous.get("path"):
+            from app.services.image_history import archive_current
+
+            await archive_current(
+                session,
+                project,
+                "locations",
+                f"loc:{code}",
+                previous["path"],
+                archived_reason="before_delete",
+            )
         await _archive_selection(session, project, meta, code)
         meta["location_card_hidden"] = sorted(set(meta.get("location_card_hidden") or []) | {code})
         published = dict(meta.get("published_location_references") or {})

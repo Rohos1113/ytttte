@@ -37,6 +37,52 @@ async def test_frame_regen_updates_only_requested_shot(frame_regen, suffix, inde
     assert commit.await_count == 2
 
 
+async def test_frame_regen_v2_applies_edited_end_prompt_before_resolve(monkeypatch):
+    from app.services.plan_cinema import image_prompt_refs_v2
+
+    card = {
+        "id": "S1-K1",
+        "промт_картинки": "old start",
+        "image_prompt": {
+            "status": "ready",
+            "source_fingerprint": "source",
+            "start": {"prompt": "old start", "visible_characters": [], "shot_data": {}},
+            "end": {"prompt": "old end", "visible_characters": [], "shot_data": {}},
+        },
+    }
+    frame = SimpleNamespace(attrs={"кадры": [card]})
+    session = SimpleNamespace(
+        execute=AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: frame))
+    )
+    commit = AsyncMock()
+    render = AsyncMock(return_value=Path("fake-end.png"))
+    seen: dict[str, str] = {}
+
+    async def resolve(session_, project, card_, *, phase="start"):
+        seen["prompt"] = card_["image_prompt"][phase]["prompt"]
+        return SimpleNamespace(
+            prompt=f"RESOLVED {seen['prompt']}",
+            refs=[],
+            fingerprint="fp",
+            source_fingerprint="source",
+        )
+
+    monkeypatch.setattr(regen, "commit_with_retry", commit)
+    monkeypatch.setattr(shots_render, "render_one", render)
+    monkeypatch.setattr(image_prompt_refs_v2, "resolve_card_refs", resolve)
+
+    result = await regen._regen_frame(
+        session, SimpleNamespace(id=7), "1-S1-K1-END", "new end"
+    )
+
+    assert result == Path("fake-end.png")
+    assert seen["prompt"] == "new end"
+    assert frame.attrs["кадры"][0]["image_prompt"]["end"]["prompt"] == "new end"
+    assert frame.attrs["кадры"][0]["image_prompt"]["start"]["prompt"] == "old start"
+    assert render.await_args.kwargs["shot_id"] == "S1-K1-END"
+    assert render.await_args.kwargs["prompt"] == "RESOLVED new end"
+
+
 @pytest.mark.parametrize("suffix", ["S1-K99", "unknown", "0", "5", "-1", "s2", ""])
 async def test_unknown_shot_fails_before_write_or_render(frame_regen, suffix):
     frame, session, project, commit, render = frame_regen

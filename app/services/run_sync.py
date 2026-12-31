@@ -377,12 +377,16 @@ async def sync_run_for_project(project_id: int, session: AsyncSession | None = N
         # Линейный slot 1..5: pending + completed_keys = stale meta → сброс.
         # overflow slot 0 (fw_*): pending + ключ = NodeRun не закрыли после
         # apply-ops (STOP / stale status) → done, meta не трогаем.
+        from app.services import node_jobs
+
         active_key = active_excel_gpt_node_key(project)
         done_keys = completed_node_keys(project)
         for nr in run.node_runs:
             if nr.node_type != EXCEL_GPT_NODE_TYPE:
                 continue
             if nr.node_key not in done_keys:
+                continue
+            if node_jobs.is_node_job_live(project_id, nr.node_key):
                 continue
             if active_key and nr.node_key == active_key:
                 continue
@@ -917,7 +921,11 @@ async def complete_active_node_for_step(
     # Точечный ▶ scene_d (only_agent) откатывает Project в frames_ready —
     # READY_TO_NODE_TYPE[frames_ready]=split. Нельзя брать ready-маппинг:
     # иначе скелет остаётся running, only_agent не чистится, reconcile → failed.
-    if prev_status in (
+    scoped_images = (
+        prev_status == ProjectStatus.generating_images
+        and bool((project.meta or {}).get("plan_cinema_scene_scope"))
+    )
+    if scoped_images or prev_status in (
         ProjectStatus.scene_designing,
         ProjectStatus.scene_assembling,
     ):
@@ -1233,6 +1241,23 @@ async def update_active_node_progress_text(
             return
 
 
+async def reset_node_result_run(
+    session: AsyncSession, project_id: int, node_key: str, *, initiator: str = "api_reset"
+) -> bool:
+    """Сбросить только одну ноду результата в pending (без каскада)."""
+    run = await _workflow_run_with_nodes(session, project_id)
+    if run is None:
+        return False
+    changed = False
+    for nr in run.node_runs:
+        if str(nr.node_key or "") != str(node_key or ""):
+            continue
+        if reset_node_to_pending(nr, project_id=project_id, initiator=initiator):
+            changed = True
+    await session.flush()
+    return changed
+
+
 async def reset_nodes_from_step(
     session: AsyncSession,
     project_id: int,
@@ -1408,6 +1433,24 @@ def _node_already_succeeded_for_project(project: Project, nr: NodeRun) -> bool:
     if eff == "split":
         meta = project.meta if isinstance(project.meta, dict) else {}
         return bool(meta.get("split_completed"))
+    if eff == EXCEL_GPT_NODE_TYPE:
+        # Приём сценария и ноды 3–8 все идут под шагом enrich_1_ready, поэтому
+        # общий READY_TO_NODE_TYPE для excel_gpt не различает их. Раньше
+        # добитый воркером NodeRun «Приёма» становился failed, хотя артефакт
+        # ноды уже был готов (P12, 20:48): «нода 1 упала» при живом
+        # scene_logic.json. Считаем ноду успешной только если её последний
+        # артефакт реально существует; после full wipe старый файл удалён,
+        # и прерванный перезапуск честно останется failed.
+        from pathlib import Path as _Path
+
+        meta = project.meta if isinstance(project.meta, dict) else {}
+        nodes = meta.get("excel_gpt_nodes")
+        cfg = nodes.get(nr.node_key or "") if isinstance(nodes, dict) else None
+        if isinstance(cfg, dict) and str(cfg.get("gateStatus") or "") == "pass":
+            last_path = str(cfg.get("lastReplyPath") or "").strip()
+            if last_path and _Path(last_path).is_file():
+                return True
+        return False
     if READY_TO_NODE_TYPE.get(project.status) == eff:
         return True
     if eff not in LINEAR_NODE_TYPES:
@@ -1472,6 +1515,9 @@ async def _reconcile_stale_node_runs(
                     "audio",
                     "music",
                     "assemble",
+                    # gold: excel_gpt-нода (вкл. Приём и 3–8) уже записала
+                    # артефакт, но NodeRun остался failed после рестарта воркера.
+                    EXCEL_GPT_NODE_TYPE,
                 )
                 if (
                     nr.status == NodeRunStatus.failed

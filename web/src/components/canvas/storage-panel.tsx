@@ -8,6 +8,7 @@ import { api } from "@/lib/api";
 import { errorMessageFromUnknown } from "@/lib/error-message";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useFormat, useT } from "@/i18n/provider";
 
 /** Фильтр витрины (что показать), не отбор при sync со стрелок. */
 const VIEW_OPTIONS: { value: string; title: string }[] = [
@@ -31,17 +32,17 @@ type StoredFile = {
   preview_url?: string | null;
 };
 
-function formatBytes(n: number): string {
-  if (n < 1024) return `${n} Б`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} КБ`;
-  return `${(n / (1024 * 1024)).toFixed(1)} МБ`;
+function formatBytes(n: number, tr: ReturnType<typeof useT>): string {
+  if (n < 1024) return `${n} ${tr("Б")}`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} ${tr("КБ")}`;
+  return `${(n / (1024 * 1024)).toFixed(1)} ${tr("МБ")}`;
 }
 
-function formatWhen(iso?: string | null): string {
+function formatWhen(fmt: ReturnType<typeof useFormat>, iso?: string | null): string {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString("ru-RU", {
+  return fmt.dateTime(d, {
     day: "2-digit",
     month: "2-digit",
     hour: "2-digit",
@@ -67,6 +68,8 @@ export function StoragePanel({
   projectId: number;
   nodeKey: string;
 }) {
+  const t = useT("canvas");
+  const fmt = useFormat();
   const qc = useQueryClient();
   const fileRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(true);
@@ -85,7 +88,7 @@ export function StoragePanel({
     onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: ["storage-resolve", projectId, nodeKey] });
       const n = r.copied?.length ?? 0;
-      toast.success(n ? `Забрано файлов: ${n}` : "Новых файлов нет");
+      toast.success(n ? t("Забрано файлов: {n}", { n }) : t("Новых файлов нет"));
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
   });
@@ -93,7 +96,7 @@ export function StoragePanel({
   const upload = useMutation({
     mutationFn: (file: File) => api.uploadStorageFile(projectId, nodeKey, file),
     onSuccess: (r) => {
-      toast.success(`Файл: ${r.fileName}`);
+      toast.success(t("Файл: {file}", { file: r.fileName }));
       void qc.invalidateQueries({ queryKey: ["storage-resolve", projectId, nodeKey] });
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
@@ -102,7 +105,7 @@ export function StoragePanel({
   const clear = useMutation({
     mutationFn: () => api.clearStorageFiles(projectId, nodeKey),
     onSuccess: (r) => {
-      toast.message(`Удалено: ${r.removed}`);
+      toast.message(t("Удалено: {n}", { n: r.removed }));
       void qc.invalidateQueries({ queryKey: ["storage-resolve", projectId, nodeKey] });
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
@@ -141,18 +144,18 @@ export function StoragePanel({
         </span>
         <span className="min-w-0 flex-1">
           <span className="block text-[12px] font-semibold tracking-tight text-foreground">
-            Хранилище
+            {t("Хранилище")}
           </span>
           <span className="mt-0.5 block text-[9px] text-muted-foreground">
-            {allFiles.length} файл
-            {allFiles.length === 1 ? "" : allFiles.length >= 2 && allFiles.length <= 4 ? "а" : "ов"}
-            {files.length !== allFiles.length ? ` · показано ${files.length}` : ""}
+            {allFiles.length}{" "}
+            {t(fmt.plural(allFiles.length, { one: "файл", few: "файла", many: "файлов", other: "файлов" }))}
+            {files.length !== allFiles.length ? " · " + t("показано {n}", { n: files.length }) : ""}
             {data?.incomingSources?.length
-              ? ` · входов ${data.incomingSources.length}`
-              : " · нет стрелок"}
-            {data?.storageDir ? ` · папка storage/` : ""}
+              ? " · " + t("входов {n}", { n: data.incomingSources.length })
+              : " · " + t("нет стрелок")}
+            {data?.storageDir ? " · " + t("папка storage/") : ""}
             {" · "}
-            {open ? "свернуть" : "показать все"}
+            {open ? t("свернуть") : t("показать все")}
           </span>
         </span>
       </button>
@@ -164,7 +167,7 @@ export function StoragePanel({
               <button
                 key={opt.value}
                 type="button"
-                title="Фильтр списка: что показать (не влияет на забор со стрелок)"
+                title={t("Фильтр списка: что показать (не влияет на забор со стрелок)")}
                 onClick={() => toggleView(opt.value)}
                 className={cn(
                   "rounded-md border px-1.5 py-0.5 text-[9px] font-medium",
@@ -174,7 +177,7 @@ export function StoragePanel({
                 )}
               >
                 {viewKinds.has(opt.value) ? "✓ " : ""}
-                {opt.title}
+                {t(opt.title)}
               </button>
             ))}
           </div>
@@ -187,14 +190,14 @@ export function StoragePanel({
               className="h-7 text-[10px]"
               disabled={sync.isPending}
               onClick={() => sync.mutate()}
-              title="Принудительно обновить со стрелок"
+              title={t("Принудительно обновить со стрелок")}
             >
               {sync.isPending ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
               ) : (
                 <RefreshCw className="h-3 w-3" />
               )}
-              Обновить
+              {t("Обновить")}
             </Button>
             <Button
               type="button"
@@ -209,17 +212,17 @@ export function StoragePanel({
               ) : (
                 <Upload className="h-3 w-3" />
               )}
-              Загрузить
+              {t("Загрузить")}
             </Button>
             {allFiles.length > 0 ? (
               <Button type="button" size="sm" variant="secondary" className="h-7 text-[10px]" asChild>
                 <a
                   href={api.storageDownloadZipUrl(projectId, nodeKey)}
                   download
-                  title="Скачать все файлы одним zip"
+                  title={t("Скачать все файлы одним zip")}
                 >
                   <Download className="h-3 w-3" />
-                  Скачать всё
+                  {t("Скачать всё")}
                 </a>
               </Button>
             ) : (
@@ -229,10 +232,10 @@ export function StoragePanel({
                 variant="secondary"
                 className="h-7 text-[10px]"
                 disabled
-                title="Нет файлов"
+                title={t("Нет файлов")}
               >
                 <Download className="h-3 w-3" />
-                Скачать всё
+                {t("Скачать всё")}
               </Button>
             )}
             <Button
@@ -244,7 +247,7 @@ export function StoragePanel({
               onClick={() => clear.mutate()}
             >
               <Trash2 className="h-3 w-3" />
-              Очистить
+              {t("Очистить")}
             </Button>
             <input
               ref={fileRef}
@@ -264,7 +267,7 @@ export function StoragePanel({
           <div className="rounded-xl border border-sky-400/20 bg-black/40">
             <div className="flex items-center justify-between border-b border-white/8 px-2.5 py-1.5">
               <span className="text-[9px] font-semibold uppercase tracking-wider text-sky-200/90">
-                Содержимое
+                {t("Содержимое")}
               </span>
               <span className="font-mono text-[9px] text-muted-foreground">
                 {files.length}
@@ -275,16 +278,15 @@ export function StoragePanel({
               {resolve.isLoading ? (
                 <div className="flex items-center gap-2 px-2 py-3 text-[10px] text-muted-foreground">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Читаю папку…
+                  {t("Читаю папку…")}
                 </div>
               ) : allFiles.length === 0 ? (
                 <p className="px-2 py-3 text-[10px] text-muted-foreground">
-                  Пусто — подведите стрелку от ноды с файлами (подтянется само).
-                  Имя: номерНоды_время_файл
+                  {t("Пусто — подведите стрелку от ноды с файлами (подтянется само). Имя: номерНоды_время_файл")}
                 </p>
               ) : files.length === 0 ? (
                 <p className="px-2 py-3 text-[10px] text-muted-foreground">
-                  Нет файлов выбранного типа — нажмите «Любые» или другой фильтр.
+                  {t("Нет файлов выбранного типа — нажмите «Любые» или другой фильтр.")}
                 </p>
               ) : (
                 <ul className="space-y-1">
@@ -296,7 +298,7 @@ export function StoragePanel({
                       <li
                         key={f.path}
                         className="flex cursor-pointer items-start gap-2 rounded-lg border border-white/6 bg-white/[0.03] px-2 py-1.5 transition hover:border-sky-400/35 hover:bg-sky-500/10"
-                        title="Двойной клик — открыть файл"
+                        title={t("Двойной клик — открыть файл")}
                         onDoubleClick={(e) => {
                           e.stopPropagation();
                           const openUrl =
@@ -327,17 +329,17 @@ export function StoragePanel({
                           <span className="mt-0.5 block text-[9px] text-muted-foreground">
                             {f.fromLabel || f.fromNode || "—"}
                             {f.originalName && f.originalName !== f.name
-                              ? ` · было: ${f.originalName}`
+                              ? " · " + t("было: {name}", { name: f.originalName })
                               : ""}
                             {" · "}
-                            {formatBytes(f.size)}
-                            {f.savedAt ? ` · ${formatWhen(f.savedAt)}` : ""}
+                            {formatBytes(f.size, t)}
+                            {f.savedAt ? ` · ${formatWhen(fmt, f.savedAt)}` : ""}
                           </span>
                         </span>
                         <a
                           href={dl}
                           download={f.name}
-                          title={`Скачать ${f.name}`}
+                          title={t("Скачать {name}", { name: f.name })}
                           className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-white/12 text-muted-foreground transition hover:border-sky-400/40 hover:bg-sky-500/15 hover:text-sky-100"
                           onClick={(e) => e.stopPropagation()}
                         >

@@ -28,6 +28,7 @@ import {
   type NodeResultSnapshot,
 } from "@/lib/node-result-resolver";
 import { cn } from "@/lib/utils";
+import { useFormat, useT } from "@/i18n/provider";
 
 export const RES_ROW_PREFIX = "res:";
 
@@ -123,6 +124,7 @@ interface MediaReviewRow {
  * доске реально есть строки результатов.
  */
 export function useMontageResults(projectId: number | null, enabled: boolean) {
+  const t = useT("canvas-results");
   const montageVars = useQuery({
     queryKey: ["montage-variables", projectId],
     queryFn: () => api.getMontageVariables(projectId as number),
@@ -176,7 +178,7 @@ export function useMontageResults(projectId: number | null, enabled: boolean) {
           kind,
           path: r.file_path,
           preview_url: r.preview_url,
-          label: `Кадр ${r.number}`,
+          label: t("Кадр {n}", { n: r.number }),
           frame_id: r.frame_id,
           voiceover: r.voiceover_text,
         }));
@@ -195,6 +197,7 @@ export function useMontageResults(projectId: number | null, enabled: boolean) {
     frames.data,
     mediaImages.data,
     mediaVideos.data,
+    t,
   ]);
 
   const nodes = useMemo<MontageResultNode[]>(() => {
@@ -236,6 +239,8 @@ const KIND_LABEL: Record<string, string> = {
 };
 
 function ExpandableText({ text }: { text: string }) {
+  const t = useT("canvas-results");
+  const fmt = useFormat();
   const [expanded, setExpanded] = useState(false);
   const long = text.length > 900;
   return (
@@ -254,7 +259,9 @@ function ExpandableText({ text }: { text: string }) {
           onClick={() => setExpanded((prev) => !prev)}
           className="text-[10px] font-medium text-[rgba(209,254,23,0.85)] hover:underline"
         >
-          {expanded ? "свернуть" : `развернуть (${text.length.toLocaleString("ru-RU")} симв.)`}
+          {expanded
+            ? t("свернуть")
+            : t("развернуть ({n} симв.)", { n: fmt.number(text.length) })}
         </button>
       ) : null}
     </div>
@@ -271,17 +278,18 @@ export function MontageResultRowContent({
   item: NodeResultItem;
   frames: FrameDTO[];
 }) {
+  const t = useT("canvas-results");
   const url = item.previewUrl || item.downloadUrl || null;
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-white/35">
         <span className="rounded border border-white/10 bg-black/25 px-1.5 py-0.5 text-white/55">
-          {KIND_LABEL[item.kind] ?? item.kind}
+          {t(KIND_LABEL[item.kind] ?? item.kind)}
         </span>
-        <span className="truncate text-white/45">{item.label}</span>
-        <span className="truncate text-white/25">{node.label}</span>
+        <span className="truncate text-white/45">{t(item.label)}</span>
+        <span className="truncate text-white/25">{t(node.label)}</span>
         {item.frameNumber != null ? (
-          <span className="text-white/25">кадр {item.frameNumber}</span>
+          <span className="text-white/25">{t("кадр {n}", { n: item.frameNumber })}</span>
         ) : null}
       </div>
 
@@ -289,7 +297,7 @@ export function MontageResultRowContent({
         item.content ? (
           <ExpandableText text={item.content} />
         ) : (
-          <p className="text-[11px] text-white/35">текста пока нет</p>
+          <p className="text-[11px] text-white/35">{t("текста пока нет")}</p>
         )
       ) : item.kind === "image" && url ? (
         <div className="flex flex-wrap items-start gap-2">
@@ -297,7 +305,7 @@ export function MontageResultRowContent({
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={url}
-              alt={item.label}
+              alt={t(item.label)}
               loading="lazy"
               className="h-28 rounded-md border border-white/10 object-cover"
             />
@@ -308,7 +316,7 @@ export function MontageResultRowContent({
             rel="noreferrer"
             className="inline-flex items-center gap-1 text-[10px] text-[rgba(209,254,23,0.85)] hover:underline"
           >
-            <ExternalLink className="h-3 w-3" /> открыть
+            <ExternalLink className="h-3 w-3" /> {t("открыть")}
           </a>
         </div>
       ) : item.kind === "video" && url ? (
@@ -320,7 +328,7 @@ export function MontageResultRowContent({
             rel="noreferrer"
             className="inline-flex items-center gap-1 text-[10px] text-[rgba(209,254,23,0.85)] hover:underline"
           >
-            <ExternalLink className="h-3 w-3" /> открыть видео
+            <ExternalLink className="h-3 w-3" /> {t("открыть видео")}
           </a>
         </div>
       ) : item.kind === "audio" && url ? (
@@ -332,13 +340,13 @@ export function MontageResultRowContent({
             rel="noreferrer"
             className="inline-flex items-center gap-1 text-[10px] text-[rgba(209,254,23,0.85)] hover:underline"
           >
-            <Download className="h-3 w-3" /> скачать
+            <Download className="h-3 w-3" /> {t("скачать")}
           </a>
         </div>
       ) : item.kind === "frames" ? (
         <div className="max-h-56 overflow-auto rounded-md border border-white/10">
           {frames.length === 0 ? (
-            <p className="px-2 py-1.5 text-[11px] text-white/35">кадров пока нет</p>
+            <p className="px-2 py-1.5 text-[11px] text-white/35">{t("кадров пока нет")}</p>
           ) : (
             <table className="w-full border-collapse text-[11px]">
               <tbody>
@@ -368,10 +376,10 @@ export function MontageResultRowContent({
           className="inline-flex items-center gap-1 text-[11px] text-[rgba(209,254,23,0.85)] hover:underline"
         >
           <ExternalLink className="h-3 w-3" />
-          {item.filePath || item.label}
+          {item.filePath || t(item.label)}
         </a>
       ) : (
-        <p className="text-[11px] text-white/35">файла пока нет</p>
+        <p className="text-[11px] text-white/35">{t("файла пока нет")}</p>
       )}
 
       {item.kind !== "text" && item.kind !== "frames" && item.content ? (
@@ -385,13 +393,14 @@ export function MontageResultRowContent({
 
 /** Компактное превью единицы результата для списка в панели. */
 export function ResultItemPreview({ item }: { item: NodeResultItem }) {
+  const t = useT("canvas-results");
   const url = item.previewUrl || item.downloadUrl || null;
   if (item.kind === "image" && url) {
     return (
       // eslint-disable-next-line @next/next/no-img-element
       <img
         src={url}
-        alt={item.label}
+        alt={t(item.label)}
         loading="lazy"
         className="h-10 w-14 shrink-0 rounded border border-white/10 object-cover"
       />
@@ -400,7 +409,7 @@ export function ResultItemPreview({ item }: { item: NodeResultItem }) {
   if (item.kind === "text") {
     return (
       <span className="line-clamp-2 min-w-0 text-[10px] text-white/50">
-        {item.content || "пусто"}
+        {item.content || t("пусто")}
       </span>
     );
   }
@@ -416,6 +425,7 @@ export function ResultItemPreview({ item }: { item: NodeResultItem }) {
  * или сцене, идут стопкой (как персонажи) — у каждой подпись и текст.
  */
 export function ResultPlacementCell({ items }: { items: NodeResultItem[] }) {
+  const t = useT("canvas-results");
   if (items.length === 0) return null;
   return (
     <div className="flex w-full flex-col gap-1">
@@ -430,13 +440,13 @@ export function ResultPlacementCell({ items }: { items: NodeResultItem[] }) {
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={url}
-                alt={item.label}
+                alt={t(item.label)}
                 loading="lazy"
                 className="h-32 w-full object-cover"
               />
             ) : null}
             <figcaption className="space-y-0.5 px-1.5 py-1">
-              <p className="truncate text-[10px] font-medium text-white/80">{item.label}</p>
+              <p className="truncate text-[10px] font-medium text-white/80">{t(item.label)}</p>
               {item.content ? (
                 <p className="line-clamp-4 whitespace-pre-wrap break-words text-[10px] leading-snug text-white/55">
                   {item.content}

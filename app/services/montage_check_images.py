@@ -8,13 +8,7 @@
    сторона 3840 (4К), на каждой клетке выжжен ярлык «клетка · номер кадра».
 3. Лист уходит агенту-проверке вместе с промтом каждого кадра; ответ —
    JSON по контракту ``vp.montage_check.v1`` (``app/contracts/montage_check.py``).
-   Маршрут агента берётся из ``IMAGE_CHECK_PROVIDER``/``IMAGE_CHECK_MODEL``
-   (по умолчанию 52pay + qwen3.8-flash): см. ``check_llm_override``.
-4. Правила после команды агента: ``pass`` → кадр принят (``action=skip``);
-   ``fail`` в режиме ``auto`` → перегенерация и перепроверка (``regenerated``);
-   ``fail``, который принять нельзя или нечем чинить, → ``action=wait``:
-   кадр остаётся в списке ``wait_frames`` и ждёт команды человека.
-5. Режим ``notify`` — только вердикты и проблемы; режим ``auto`` — плохие кадры
+4. Режим ``notify`` — только вердикты и проблемы; режим ``auto`` — плохие кадры
    перегенерируются (``montage_board_regen``), лист пересобирается и
    перепроверяется, пока кадр не станет ``pass`` или не кончатся лимиты.
 5. Каждая версия картинки кадра пишется в историю (``montage_check_meta``), из
@@ -84,14 +78,6 @@ MIN_SHEET_FRAMES = 2
 HISTORY_ARCHIVE_LIMIT = 40
 #: Потолок ожидания одного vision-ответа.
 VISION_TIMEOUT_S = 300.0
-
-#: Правила после вердикта (что делать с кадром):
-#: ``skip`` — картинку приняли, переделывать нечего (pass);
-#: ``regenerated`` — переделали, новая картинка прошла проверку;
-#: ``wait`` — принять нельзя, нужна команда человека: переделать или оставить.
-ACTION_SKIP = "skip"
-ACTION_REGENERATED = "regenerated"
-ACTION_WAIT = "wait"
 
 
 # ------------------------------------------------------------------ данные кадра
@@ -488,23 +474,11 @@ def build_sheet_prompt(
     lines.append(
         "Верни ТОЛЬКО JSON-объект без markdown:\n"
         '{"cells":[{"frame":1,"verdict":"pass|fail","score":0.0,"prompt_match":true,'
-        '"problems":["..."],"regen_prompt":null}],"summary":"..."}\n'
+        '"problems":["..."]}],"summary":"..."}\n'
         "Поле frame — НОМЕР КЛЕТКИ (1..N), не номер кадра проекта. verdict=fail, если "
         "картинка не соответствует промту кадра или есть брак (лишние/не те персонажи, "
         "не тот фон/место, обрезанные лица, артефакты, текст/водяные знаки, коллаж). "
         "problems — короткие фразы по-русски, без общих слов."
-    )
-    lines.append("")
-    lines.append("# ПРОМТ ДЛЯ ПЕРЕГЕНЕРАЦИИ (regen_prompt)")
-    lines.append(
-        "При verdict=fail, если брак исправим промтом, regen_prompt обязателен: это ПОЛНЫЙ "
-        "новый промт картинки для перегенерации, а не перечисление ошибок и не советы. "
-        "Собери его из промта кадра: сохрани всё, что на картинке уже верно (герой, место, "
-        "действие, свет, ракурс), и добавь то, что промт не обеспечил — так, чтобы модель "
-        "нарисовала правильный кадр. Язык — как у промта кадра (обычно русский). "
-        "Пиши только текст промта: без «исправь», «нужно», «вместо», без служебных ярлыков "
-        "листа. Если брак технический (мыло, артефакты, обрезанная геометрия) и промтом не "
-        "лечится — верни null. При verdict=pass — всегда null."
     )
     return "\n".join(lines)
 
@@ -531,8 +505,6 @@ def _map_report(sheet: Sheet, report: Any) -> dict[int, dict[str, Any]]:
                 "cell": idx,
                 "checked_at": now,
                 "regen_round": ctx.regen_round,
-                "regen_prompt": None,
-                "action": ACTION_WAIT,
             }
             continue
         problems = [str(p).strip() for p in (getattr(cell, "problems", None) or []) if str(p).strip()]
@@ -542,8 +514,6 @@ def _map_report(sheet: Sheet, report: Any) -> dict[int, dict[str, Any]]:
             verdict = "fail"
             if not any("промт" in p.lower() for p in problems):
                 problems.append("картинка не соответствует промту кадра")
-        # Обновлённый промт принимаем только для fail: pass перегенерировать не за что.
-        regen_prompt = (getattr(cell, "regen_prompt", None) or "").strip()
         out[ctx.number] = {
             "verdict": verdict if verdict in {"pass", "fail"} else "fail",
             "score": getattr(cell, "score", None),
@@ -553,14 +523,8 @@ def _map_report(sheet: Sheet, report: Any) -> dict[int, dict[str, Any]]:
             "cell": idx,
             "checked_at": now,
             "regen_round": ctx.regen_round,
-            "regen_prompt": (regen_prompt or None) if verdict == "fail" else None,
-            # Правило: pass → кадр годится (skip), fail → нужна команда человека (wait).
-            "action": ACTION_SKIP if verdict == "pass" else ACTION_WAIT,
         }
     return out
-
-
-# ------------------------------------------------------------- маршрут модели
 
 
 def check_model_spec(
@@ -584,8 +548,7 @@ def check_model_spec(
 
         if resolve_text(mod) is None:
             logger.warning(
-                "проверка картинок: для модели {} нет ключа 52pay (PAY52_QWEN_*) — "
-                "иду общим текстовым маршрутом",
+                "проверка картинок: для модели {} нет ключа 52pay (PAY52_QWEN_*); анализ остановлен", 
                 mod,
             )
             return None
@@ -594,18 +557,12 @@ def check_model_spec(
     return None
 
 
+
 def check_llm_override(model: str | None = None, provider: str | None = None) -> Any:
-    """Контекст: vision-вызов проверки уходит в 52pay выбранной моделью.
-
-    Без спецификации — ``nullcontext``: вызов идёт как раньше (глобальный
-    провайдер текста). Ошибку ключа тут не глотаем молча: пишем в лог один раз
-    за вызов, дальше решает общий маршрут.
-    """
-    from contextlib import nullcontext
-
+    """Vision идёт только выбранной моделью 52pay; без маршрута анализ запрещён."""
     spec = check_model_spec(model, provider)
     if spec is None:
-        return nullcontext()
+        raise RuntimeError("Маршрут анализа изображений не настроен: нужен 52pay/Qwen и отдельный ключ. Переход на GPT запрещён.")
     from app.services.llm_override import NodeLlmOverride, use_override
 
     prov, mod = spec
@@ -618,6 +575,7 @@ def check_llm_override(model: str | None = None, provider: str | None = None) ->
             label=f"проверка картинок · {prov} {mod}",
         )
     )
+
 
 
 async def _ask_sheet(project_id: int, prompt: str, sheet: Sheet) -> Any:
@@ -667,27 +625,13 @@ async def _check_sheet(project_id: int, sheet: Sheet, *, agent_prompt: str, task
 # --------------------------------------------------------------- авто-реген
 
 
-async def _regen_frame(project_id: int, number: int, *, new_prompt: str | None = None) -> Path:
-    """Перегенерация картинки кадра без удержания сессии на время сети.
-
-    ``new_prompt`` — обновлённый промт от агента проверки (``regen_prompt``): он
-    сохраняется в кадр (``edit_prompt``) и уходит в генератор. Пусто — прежний
-    промт кадра (``same_prompt``).
-    """
-    text = (new_prompt or "").strip()
-    mode = "edit_prompt" if text else "same_prompt"
+async def _regen_frame(project_id: int, number: int) -> Path:
+    """Перегенерация картинки кадра (same_prompt) без удержания сессии на время сети."""
     async with session_scope() as session:
         project = await session.get(Project, project_id)
         if project is None:
             raise RuntimeError(f"проект #{project_id} не найден")
-        prep = await prepare_image_regen(
-            session,
-            project,
-            number,
-            shot=1,
-            mode=mode,
-            new_prompt=text or None,
-        )
+        prep = await prepare_image_regen(session, project, number, shot=1, mode="same_prompt")
     new_path = await execute_image_regen(prep)
     async with session_scope() as session:
         project = await session.get(Project, project_id)
@@ -697,14 +641,7 @@ async def _regen_frame(project_id: int, number: int, *, new_prompt: str | None =
     return new_path
 
 
-def _history_entry(
-    ctx: FrameCtx,
-    result: dict[str, Any],
-    *,
-    source: str,
-    active: bool = True,
-    prompt: str | None = None,
-) -> dict[str, Any]:
+def _history_entry(ctx: FrameCtx, result: dict[str, Any], *, source: str, active: bool = True) -> dict[str, Any]:
     image = ctx.image
     return {
         "frame_number": ctx.number,
@@ -715,8 +652,6 @@ def _history_entry(
         "source": source,
         "verdict": str(result.get("verdict") or "unknown"),
         "problems": list(result.get("problems") or []),
-        # Промт, с которым перегенерировали (агент проверки вернул обновлённый).
-        "regen_prompt": (prompt or "").strip() or None,
         "active": active,
     }
 
@@ -746,22 +681,15 @@ async def _regen_and_recheck(
         if _stop_requested(project_id):
             return
         ctx.regen_round = attempt
-        # Обновлённый промт: агент вернул его в regen_prompt — перегенерируем с ним,
-        # а не с тем текстом, который и дал брак. Нет промта — старый текст кадра.
-        prompt_for_regen = str((results.get(ctx.number) or {}).get("regen_prompt") or "").strip()
-        if prompt_for_regen and ctx.number not in counters["regen_prompts"]:
-            # Кадр, который переделывают новым промтом (даже если генерация потом провалилась).
-            counters["regen_prompts"].append(ctx.number)
         if on_progress is not None:
             on_progress(
                 "regen",
-                f"кадр #{ctx.number}: перегенерация {attempt}/{max_regens}"
-                + (" с новым промтом" if prompt_for_regen else ""),
+                f"кадр #{ctx.number}: перегенерация {attempt}/{max_regens}",
                 phase_done,
                 phase_total,
             )
         try:
-            await _regen_frame(project_id, ctx.number, new_prompt=prompt_for_regen or None)
+            await _regen_frame(project_id, ctx.number)
         except Exception as exc:  # noqa: BLE001 — один кадр не должен ронять прогон
             logger.exception("montage check: регенерация кадра #{} не удалась", ctx.number)
             results[ctx.number] = {
@@ -778,12 +706,6 @@ async def _regen_and_recheck(
             return
         counters["regenerated"] += 1
         ctx.image = _frame_image(data_dir, ctx.number)
-        results[ctx.number] = {
-            **(results.get(ctx.number) or {}),
-            "regen_round": attempt,
-            "regen_prompt_used": bool(prompt_for_regen),
-        }
-        await _store_results(project_id, {ctx.number: results[ctx.number]})
         await _store_history(
             project_id,
             [
@@ -791,7 +713,6 @@ async def _regen_and_recheck(
                     ctx,
                     {"verdict": "unknown", "problems": []},
                     source="regen",
-                    prompt=prompt_for_regen,
                 )
             ],
         )
@@ -810,21 +731,9 @@ async def _regen_and_recheck(
                 task=str(settings.get("task") or ""),
             )
             counters["rechecks"] += 1
-            # Свежий вердикт не должен затирать промт, которым переделали кадр:
-            # он нужен и в истории, и в UI («промт на перегенерацию»).
-            merged = dict(fresh.get(ctx.number) or {})
-            if prompt_for_regen:
-                merged["regen_prompt"] = prompt_for_regen
-                merged["regen_prompt_used"] = True
-            results[ctx.number] = merged
-            await _store_results(project_id, {ctx.number: merged})
-            if str(merged.get("verdict")) == "pass":
-                # Правило: переделали и прошло — кадр принят, рука человека не нужна.
-                results[ctx.number] = {
-                    **merged,
-                    "action": ACTION_REGENERATED,
-                }
-                await _store_results(project_id, {ctx.number: results[ctx.number]})
+            results.update(fresh)
+            await _store_results(project_id, fresh)
+            if str((fresh.get(ctx.number) or {}).get("verdict")) == "pass":
                 return
     return
 
@@ -846,22 +755,11 @@ async def run_image_check(
     *,
     frame_numbers: list[int] | None = None,
     scene: int | None = None,
-    check_only: bool = False,
     progress: Callable[[str, str, int, int], None] | None = None,
 ) -> dict[str, Any]:
-    """Полный прогон проверки картинок. Пишет прогресс/результаты/историю в meta.
-
-    ``check_only`` — прогон без перегенерации: вердикты и проблемы считаем, картинки
-    не трогаем (сохранённый режим проекта не меняется).
-    """
+    """Полный прогон проверки картинок. Пишет прогресс/результаты/историю в meta."""
     try:
-        return await _run(
-            project_id,
-            frame_numbers=frame_numbers,
-            scene=scene,
-            check_only=check_only,
-            progress=progress,
-        )
+        return await _run(project_id, frame_numbers=frame_numbers, scene=scene, progress=progress)
     except asyncio.CancelledError:
         await _patch_job(
             project_id,
@@ -882,15 +780,11 @@ async def _run(
     *,
     frame_numbers: list[int] | None,
     scene: int | None,
-    check_only: bool = False,
     progress: Callable[[str, str, int, int], None] | None,
 ) -> dict[str, Any]:
     settings = await _read_settings_for(project_id)
     if settings.get("kind") != "images":
         raise RuntimeError("проверка видео ещё не включена")
-    # Прогон «только проверка»: режим auto не включаем, сохранённые настройки не трогаем.
-    mode = "notify" if check_only else str(settings.get("mode") or "notify")
-    settings = {**settings, "mode": mode}
     agent_prompt = load_agent_prompt(str(settings.get("agent") or "default"))
 
     data_dir, frames = await _frame_data(project_id)
@@ -927,7 +821,7 @@ async def _run(
     if results:
         await _store_results(project_id, results)
 
-    counters = {"regenerated": 0, "rechecks": 0, "regen_prompts": []}
+    counters = {"regenerated": 0, "rechecks": 0}
     cancelled = False
     error: str | None = None
     history_batch: list[dict[str, Any]] = []
@@ -1000,10 +894,6 @@ async def _run(
                 },
             )
 
-    wait_frames = sorted(
-        n for n, r in results.items() if str(r.get("action")) == ACTION_WAIT
-    )
-    model_spec = check_model_spec()
     summary = {
         "total": total_frames,
         "pass": sum(1 for r in results.values() if str(r.get("verdict")) == "pass"),
@@ -1012,15 +902,6 @@ async def _run(
         "sheets": len(sheets),
         "regenerated": counters["regenerated"],
         "rechecks": counters["rechecks"],
-        # Кадры, по которым агент вернул обновлённый промт (regen_prompt).
-        "regen_prompt_frames": sorted(set(counters.get("regen_prompts") or [])),
-        # Кадры, по которым ждём команду человека: переделать или оставить.
-        "wait": len(wait_frames),
-        "wait_frames": wait_frames,
-        "model": f"{model_spec[0]} {model_spec[1]}" if model_spec else "общий маршрут",
-        # Режим прогона: notify (только проверка) или auto (проверка + перегенерация).
-        "mode": mode,
-        "check_only": bool(check_only),
     }
     async with session_scope() as session:
         project = await session.get(Project, project_id)

@@ -78,35 +78,41 @@ def test_normalize_retains_deep_nested_filming_without_aliasing_or_rewriting_sta
     assert source[0]["съемка"]["начало"]["видимые"][0]["код"] == "c02"
 
 
-async def test_plan_scene_shots_sends_filming_requirement_and_preserves_source_contracts(monkeypatch):
+async def test_plan_scene_shots_sends_filming_requirement_and_preserves_source_contracts(monkeypatch, tmp_path):
     source = raw_shots()
+    for shot in source:
+        shot["пространство"] = {"initial": {}, "changes": []}
+        block = shot["съемка"]
+        block["точность"] = "старт/конец"
+        block["причина_пары"] = "Крупное лицо в начале не будет видно отдельно после отъезда."
+        block["изменения"] = {field: "отъезд камеры" for field in block["начало"]
+                              if block["начало"][field] != block["конец"][field]}
     speech = source_speech()
     logic = {"таймлайн": [{"порядок": 1, "что_делает": "Отец требует", "реплика": 1},
                           {"порядок": 2, "что_делает": "Сын соглашается", "реплика": 2}]}
     scene = {"id": "scene-id", "номер": 1, "место": "Дом",
              "паспорт_локации": {"description": "Стол на севере; вход на юге"}}
-    registry = [{"код": "c01", "имя": "Отец"}, {"код": "c02", "имя": "Сын"}]
+    registry = [{"id": "c01", "имя": "Отец"}, {"id": "c02", "имя": "Сын"}]
     before = copy.deepcopy((source, speech, logic, scene, registry))
     ask = AsyncMock(return_value={"ops": [{"frame_uuid": scene["id"], "fields": {"кадры": source}}]})
     monkeypatch.setattr(nodes, "_ask_json", ask)
     monkeypatch.setattr(nodes, "_read_master", lambda *args: (
-        "UUID={{UUID_СЦЕНЫ}}\nСЦЕНА={{СЦЕНА}}\nРЕЧЬ={{РЕЧЬ}}\n"
-        "ФОН={{ФОН}}\nРЕЕСТР={{РЕЕСТР}}\nЛОГИКА={{ЛОГИКА}}"
+        "UUID={{UUID_СЦЕНЫ}}\nСЦЕНА={{СЦЕНА}}\nЛОГИКА={{ЛОГИКА}}"
     ))
 
     result = await nodes._plan_scene_shots(
-        SimpleNamespace(id=4), "shots", scene, speech, None, registry=registry, logic=logic,
+        SimpleNamespace(id=4, data_dir=tmp_path), "shots", scene, speech, None, registry=registry, logic=logic,
     )
 
     ask.assert_awaited_once()
     _, node_key, prompt, accompany = ask.await_args.args
     assert node_key == "shots"
-    for payload in (scene, speech, logic, registry):
+    for payload in (scene, logic):
         assert nodes._json(payload) in prompt
-    for requirement in ("нода Шоты", "съемка", "начало и конец", "план", "ракурс", "точку", "высоту",
-                        "направление", "фокус", "видимый состав", "движение", "стык", "Локация",
-                        "логика_ids", "реплики_ids", "ровно один раз", "следующий старт"):
-        assert requirement in accompany
+    for excluded in (speech, registry):
+        assert nodes._json(excluded) not in prompt
+    # Скриптовых приписок к промту больше нет: мастер-промт — единственный текст.
+    assert accompany == ""
     assert logic_coverage_problems(result.kadry, logic) == []
     assert [reply for row in result.kadry for reply in row["реплики"]] == speech["реплики"]
     assert [row["реплики_ids"] for row in result.kadry] == [[1], [2]]

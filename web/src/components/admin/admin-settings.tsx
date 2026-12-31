@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Database } from "lucide-react";
+import { useT } from "@/i18n/provider";
 import {
   adminApi,
   type AdminOverview,
@@ -24,8 +25,7 @@ import {
   Skel,
   TextInput,
   Toggle,
-  fmtDateTime,
-  fmtNum,
+  useAdminFormat,
 } from "@/components/admin/admin-kit";
 
 const SETTINGS_KEY = ["admin", "settings"] as const;
@@ -83,6 +83,8 @@ const SOURCES: { key: keyof AdminOverview["sources"]; title: string; text: strin
 ];
 
 export function AdminSettingsTab() {
+  const t = useT("admin");
+  const af = useAdminFormat();
   const qc = useQueryClient();
   const [form, setForm] = useState<SettingsForm | null>(null);
 
@@ -114,13 +116,13 @@ export function AdminSettingsTab() {
     mutationFn: (patch: Partial<AdminSettings>) => adminApi.saveSettings(patch),
     onSuccess: (saved) => {
       setForm(formFrom(saved));
-      toast.success("Настройки сохранены");
+      toast.success(t("Настройки сохранены"));
       void qc.invalidateQueries({ queryKey: ["admin", "settings"] });
       void qc.invalidateQueries({ queryKey: ["admin", "overview"] });
       void qc.invalidateQueries({ queryKey: ["admin"] });
       void refetch();
     },
-    onError: (e: Error) => toast.error(e.message || "Не удалось сохранить настройки"),
+    onError: (e: Error) => toast.error(t(e.message || "Не удалось сохранить настройки")),
   });
 
   const patchForm = (p: Partial<SettingsForm>) => {
@@ -134,7 +136,7 @@ export function AdminSettingsTab() {
     const spendMarkup = numOr(form.spend_markup);
     const lowBalance = numOr(form.low_balance_threshold);
     if (usdRub === null || creditsPerUsd === null || spendMarkup === null || lowBalance === null) {
-      toast.error("Числовые поля должны содержать число");
+      toast.error(t("Числовые поля должны содержать число"));
       return;
     }
     save.mutate({
@@ -173,73 +175,73 @@ export function AdminSettingsTab() {
             className="rounded-[12px] border px-3.5 py-2.5 text-[13px] leading-relaxed text-zinc-300"
             style={{ borderColor: A + "33", background: A + "0f" }}
           >
-            Кредиты и лимиты здесь — учёт и ручные операции; автосписания с генераций пока нет.
-            registration_open теперь реально закрывает /register, default_plan применяется при
-            регистрации.
+            {t(
+              "Кредиты и лимиты здесь — учёт и ручные операции; автосписания с генераций пока нет. registration_open теперь реально закрывает /register, default_plan применяется при регистрации.",
+            )}
           </div>
           <Card
-            title="Параметры студии"
+            title={t("Параметры студии")}
             icon={<Database className="h-4 w-4" />}
             right={
               <span className="text-[12px] text-zinc-500">
-                обновлено {fmtDateTime(settings.updated_at)}
-                {settings.updated_by ? ` · ${settings.updated_by}` : ""}
+                {t("обновлено {date}", { date: af.dateTime(settings.updated_at) })}
+                {settings.updated_by ? <>{" · "}{settings.updated_by}</> : null}
               </span>
             }
           >
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              <Field label="Валюта" hint="код отображения, например RUB">
+              <Field label={t("Валюта")} hint={t("код отображения, например RUB")}>
                 <TextInput
                   value={form.currency}
                   onChange={(e) => patchForm({ currency: e.target.value })}
                   placeholder="RUB"
                 />
               </Field>
-              <Field label="Курс USD → RUB" hint="сколько рублей в одном долларе">
+              <Field label={t("Курс USD → RUB")} hint={t("сколько рублей в одном долларе")}>
                 <TextInput
                   type="number"
                   value={form.usd_rub}
                   onChange={(e) => patchForm({ usd_rub: e.target.value })}
                 />
               </Field>
-              <Field label="Кредитов за $1" hint="курс начисления кредитов">
+              <Field label={t("Кредитов за $1")} hint={t("курс начисления кредитов")}>
                 <TextInput
                   type="number"
                   value={form.credits_per_usd}
                   onChange={(e) => patchForm({ credits_per_usd: e.target.value })}
                 />
               </Field>
-              <Field label="Наценка расхода" hint="множитель отображения расхода">
+              <Field label={t("Наценка расхода")} hint={t("множитель отображения расхода")}>
                 <TextInput
                   type="number"
                   value={form.spend_markup}
                   onChange={(e) => patchForm({ spend_markup: e.target.value })}
                 />
               </Field>
-              <Field label="Порог низкого баланса" hint="в кредитах, для предупреждений">
+              <Field label={t("Порог низкого баланса")} hint={t("в кредитах, для предупреждений")}>
                 <TextInput
                   type="number"
                   value={form.low_balance_threshold}
                   onChange={(e) => patchForm({ low_balance_threshold: e.target.value })}
                 />
               </Field>
-              <Field label="Регистрация" hint="открыт ли приём новых пользователей">
+              <Field label={t("Регистрация")} hint={t("открыт ли приём новых пользователей")}>
                 <div className="flex h-9 items-center gap-2">
                   <Toggle
                     on={form.registration_open}
                     onChange={(v) => patchForm({ registration_open: v })}
                   />
                   <span className="text-[13px] text-zinc-400">
-                    {form.registration_open ? "открыта" : "закрыта"}
+                    {form.registration_open ? t("открыта") : t("закрыта")}
                   </span>
                 </div>
               </Field>
-              <Field label="Тариф по умолчанию">
+              <Field label={t("Тариф по умолчанию")}>
                 <Select
                   value={form.default_plan}
                   onChange={(e) => patchForm({ default_plan: e.target.value })}
                 >
-                  <option value="">— не выбран —</option>
+                  <option value="">{t("— не выбран —")}</option>
                   {planOptions.map((o) => (
                     <option key={o.id} value={o.id}>
                       {o.label}
@@ -248,7 +250,7 @@ export function AdminSettingsTab() {
                 </Select>
               </Field>
               <div className="sm:col-span-2">
-                <Field label="Путь к базе запросов" hint="путь к локальной базе запросов, только чтение">
+                <Field label={t("Путь к базе запросов")} hint={t("путь к локальной базе запросов, только чтение")}>
                   <TextInput
                     value={settings.tracker_db_path}
                     readOnly
@@ -260,23 +262,25 @@ export function AdminSettingsTab() {
 
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <Btn accent onClick={submit} disabled={save.isPending}>
-                {save.isPending ? "Сохраняю…" : "Сохранить"}
+                {save.isPending ? t("Сохраняю…") : t("Сохранить")}
               </Btn>
               <Btn
                 onClick={() => setForm(formFrom(settings))}
                 disabled={save.isPending}
-                title="Вернуть значения с сервера"
+                title={t("Вернуть значения с сервера")}
               >
-                Сбросить
+                {t("Сбросить")}
               </Btn>
               <div className="flex-1" />
               <span className="text-[12px] text-zinc-600">
-                {settings.updated_by ? `последняя правка: ${settings.updated_by}` : "правок ещё не было"}
+                {settings.updated_by
+                  ? t("последняя правка: {who}", { who: settings.updated_by })
+                  : t("правок ещё не было")}
               </span>
             </div>
           </Card>
 
-          <Card title="Источники данных">
+          <Card title={t("Источники данных")}>
             <div className="grid gap-2 sm:grid-cols-2">
               {SOURCES.map((s) => {
                 const on = Boolean(sources?.[s.key]);
@@ -292,20 +296,19 @@ export function AdminSettingsTab() {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <span className="font-mono text-[13px] text-zinc-200">{s.title}</span>
-                        <Badge tone={on ? "ok" : "neutral"}>{on ? "доступен" : "нет данных"}</Badge>
+                        <Badge tone={on ? "ok" : "neutral"}>{on ? t("доступен") : t("нет данных")}</Badge>
                       </div>
-                      <div className="mt-0.5 text-[12px] text-zinc-500">{s.text}</div>
+                      <div className="mt-0.5 text-[12px] text-zinc-500">{t(s.text)}</div>
                     </div>
                   </div>
                 );
               })}
             </div>
             <div className="mt-2 text-[12px] text-zinc-600">
-              Данные по источникам — из обзора за 7 дней
-              {overview
-                ? `, срез на ${fmtDateTime(overview.generated_at)}`
-                : ""}
-              . Всего записей в трекере: {fmtNum(overview?.requests.total)}.
+              {t("Данные по источникам — из обзора за 7 дней{cut}. Всего записей в трекере: {n}.", {
+                cut: overview ? `, ${t("срез на {date}", { date: af.dateTime(overview.generated_at) })}` : "",
+                n: af.num(overview?.requests.total),
+              })}
             </div>
           </Card>
         </>

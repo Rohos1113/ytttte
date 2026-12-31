@@ -59,6 +59,7 @@ import {
   updatePortal,
 } from "@/lib/nii67";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 const fieldClass =
   "w-full resize-y rounded-lg border border-white/10 bg-black/35 px-2.5 py-2 text-[13px] leading-snug text-zinc-100 placeholder:text-zinc-500 focus:border-teal-400/50 focus:outline-none";
@@ -197,11 +198,12 @@ function ImageSlot({
   testId: string;
   placeholder: string;
 }) {
+  const t = useT("canvas");
   return (
     <div className="rounded-lg border border-dashed border-teal-400/30 bg-black/25 p-2">
       <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wide text-teal-200/80">
         <ImageIcon className="h-3 w-3" />
-        Слот картинки
+        {t("Слот картинки")}
       </div>
       <div className="mb-2 flex items-center gap-2">
         <div className="flex h-16 w-24 shrink-0 items-center justify-center overflow-hidden rounded-md border border-white/10 bg-zinc-950">
@@ -213,7 +215,7 @@ function ImageSlot({
           )}
         </div>
         <label className="min-w-0 flex-1 text-[11px] text-zinc-400">
-          <span className="mb-1 block truncate">{fileName || "Файл не выбран"}</span>
+          <span className="mb-1 block truncate">{fileName || t("Файл не выбран")}</span>
           <input
             data-testid={`${testId}-file`}
             type="file"
@@ -256,13 +258,14 @@ function UploadSlot({
   busy: boolean;
   onFile: (file: File) => void;
 }) {
+  const t = useT("canvas");
   return (
     <label className="block rounded-lg border border-dashed border-teal-400/30 bg-black/25 p-2 text-[11px] text-zinc-400">
       <span className="mb-1 block font-medium uppercase tracking-wide text-teal-200/80">{label}</span>
       {previewUrl ? (
         <img src={previewUrl} alt="" className="mb-1.5 h-28 w-full rounded-md border border-white/10 object-cover" />
       ) : null}
-      <span className="mb-1 block truncate">{busy ? "Загрузка…" : fileName || "Файл не выбран"}</span>
+      <span className="mb-1 block truncate">{busy ? t("Загрузка…") : fileName || t("Файл не выбран")}</span>
       <input
         data-testid={testId}
         type="file"
@@ -287,6 +290,7 @@ function InsertMenu({
   label: string;
   onInsert: (kind: BlockKind) => void;
 }) {
+  const t = useT("canvas");
   const [open, setOpen] = useState(false);
   return (
     <div className="py-1">
@@ -313,7 +317,7 @@ function InsertMenu({
               }}
             >
               <span className="w-4 text-center font-semibold text-teal-300">{KIND_MARK[kind]}</span>
-              {KIND_LABEL[kind]}
+              {t(KIND_LABEL[kind])}
             </button>
           ))}
         </div>
@@ -335,6 +339,7 @@ function BlockImage({
   previewUrl?: string;
   onFile: (file: File) => void;
 }) {
+  const t = useT("canvas");
   return (
     <div className="rounded-lg border border-dashed border-teal-400/30 bg-black/25 p-2">
       <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wide text-teal-200/80">
@@ -350,7 +355,7 @@ function BlockImage({
           )}
         </div>
         <label className="min-w-0 flex-1 text-[11px] text-zinc-400">
-          <span className="mb-1 block truncate">{fileName || "Файл не выбран"}</span>
+          <span className="mb-1 block truncate">{fileName || t("Файл не выбран")}</span>
           <input
             data-testid={`${testId}-file`}
             type="file"
@@ -384,6 +389,7 @@ function BlockCard({
   onDelete: () => void;
   onFile: (slot: 1 | 2, file: File) => void;
 }) {
+  const t = useT("canvas");
   const finalPreview =
     previewUrl ?? (block.image_name ? api.nii67AssetUrl(projectId, block.image_name) : undefined);
   const deathPreview =
@@ -398,7 +404,7 @@ function BlockCard({
           {KIND_MARK[block.kind]}
         </span>
         <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-zinc-100">
-          {KIND_LABEL[block.kind]}
+          {t(KIND_LABEL[block.kind])}
         </span>
         <button
           type="button"
@@ -407,35 +413,35 @@ function BlockCard({
           onClick={onDelete}
         >
           <Trash2 className="mr-1 inline h-3 w-3" />
-          Удалить
+          {t("Удалить")}
         </button>
       </div>
       <div className="flex flex-col gap-2 border-t border-white/5 px-2.5 py-2.5">
         {block.kind === "death" ? (
           <>
             <BlockImage
-              label="Финальное изображение"
+              label={t("Финальное изображение")}
               testId={`nii67-block-final-${block.id}`}
               fileName={block.image_name}
               previewUrl={finalPreview}
               onFile={(file) => onFile(1, file)}
             />
             <Field
-              label="Описание действия"
+              label={t("Описание действия")}
               value={block.text}
               testId={`nii67-block-action-${block.id}`}
-              placeholder="Что герой делает в момент смерти"
+              placeholder={t("Что герой делает в момент смерти")}
               onChange={(text) => onPatch({ text })}
             />
             <Field
-              label="Описание иллюстрации смерти"
+              label={t("Описание иллюстрации смерти")}
               value={block.text2}
               testId={`nii67-block-death-illustration-${block.id}`}
-              placeholder="Что изображено на иллюстрации смерти"
+              placeholder={t("Что изображено на иллюстрации смерти")}
               onChange={(text2) => onPatch({ text2 })}
             />
             <BlockImage
-              label="Иллюстрация смерти"
+              label={t("Иллюстрация смерти")}
               testId={`nii67-block-death-image-${block.id}`}
               fileName={block.image_name2}
               previewUrl={deathPreview}
@@ -446,22 +452,22 @@ function BlockCard({
         {block.kind === "creature" ? (
           <>
             <Field
-              label="Описание появления"
+              label={t("Описание появления")}
               value={block.character.position}
               testId={`nii67-block-creature-appear-${block.id}`}
-              placeholder="Как существо появляется в кадре"
+              placeholder={t("Как существо появляется в кадре")}
               onChange={(position) => onPatch({ character: { enabled: true, position } })}
             />
             <Field
-              label="Описание действия"
+              label={t("Описание действия")}
               value={block.character.behavior}
               testId={`nii67-block-creature-action-${block.id}`}
-              placeholder="Что существо делает"
+              placeholder={t("Что существо делает")}
               onChange={(behavior) => onPatch({ character: { enabled: true, behavior } })}
             />
             <label className="block">
               <span className="mb-1 block text-[10px] font-medium uppercase tracking-wide text-zinc-400">
-                Исход существа
+                {t("Исход существа")}
               </span>
               <select
                 data-testid={`nii67-block-outcome-${block.id}`}
@@ -471,7 +477,7 @@ function BlockCard({
               >
                 {BLOCK_OUTCOME_OPTIONS.map((option) => (
                   <option key={option.id} value={option.id} className="bg-zinc-900">
-                    {option.label}
+                    {t(option.label)}
                   </option>
                 ))}
               </select>
@@ -481,17 +487,17 @@ function BlockCard({
         {block.kind === "neutral" ? (
           <>
             <BlockImage
-              label="Кадр: где оказался герой"
+              label={t("Кадр: где оказался герой")}
               testId={`nii67-block-place-${block.id}`}
               fileName={block.image_name}
               previewUrl={finalPreview}
               onFile={(file) => onFile(1, file)}
             />
             <Field
-              label="Что видит герой"
+              label={t("Что видит герой")}
               value={block.text}
               testId={`nii67-block-place-text-${block.id}`}
-              placeholder="Место, в котором оказался герой после двери"
+              placeholder={t("Место, в котором оказался герой после двери")}
               onChange={(text) => onPatch({ text })}
             />
           </>
@@ -499,14 +505,14 @@ function BlockCard({
         {block.kind === "back" ? (
           <>
             <Field
-              label="Описание мира"
+              label={t("Описание мира")}
               value={block.text}
               testId={`nii67-block-back-text-${block.id}`}
-              placeholder="Что герой увидел за дверью и почему вернулся"
+              placeholder={t("Что герой увидел за дверью и почему вернулся")}
               onChange={(text) => onPatch({ text })}
             />
             <BlockImage
-              label="Тематическая иллюстрация"
+              label={t("Тематическая иллюстрация")}
               testId={`nii67-block-back-image-${block.id}`}
               fileName={block.image_name}
               previewUrl={finalPreview}
@@ -528,6 +534,7 @@ function DoorMatrixFields({
   onChange: (mutator: (card: Nii67Card) => Nii67Card) => void;
   compact?: boolean;
 }) {
+  const t = useT("canvas");
   const filled = MATRIX_STATE_FIELDS.filter((item) => door.state[item.key].trim()).length;
   return (
     <div className={cn("flex flex-col gap-1.5", compact && "rounded-lg border border-white/10 bg-black/20 p-2")}>
@@ -545,7 +552,7 @@ function DoorMatrixFields({
       >
         <summary className="flex cursor-pointer list-none items-center gap-1.5 px-2 py-1.5 text-[10px] font-medium uppercase tracking-wide text-zinc-400 transition hover:text-zinc-200">
           <ChevronDown className="h-3 w-3 transition group-open:rotate-180" />
-          Доп. данные для промтов
+          {t("Доп. данные для промтов")}
           <span className="ml-auto tabular-nums text-zinc-500">
             {filled}/{MATRIX_STATE_FIELDS.length}
           </span>
@@ -555,10 +562,10 @@ function DoorMatrixFields({
             {MATRIX_STATE_FIELDS.map((item) => (
               <Field
                 key={item.key}
-                label={item.label}
+                label={t(item.label)}
                 value={door.state[item.key]}
                 rows={item.rows}
-                placeholder={item.hint}
+                placeholder={t(item.hint)}
                 testId={`nii67-state-${door.id}-${item.key}`}
                 onChange={(value) =>
                   onChange((card) =>
@@ -591,6 +598,7 @@ function DoorColumn({
   onAddBlock: (doorId: string, kind: BlockKind) => void;
   onFile: (key: string, file: File, applyName: (name: string) => void) => void;
 }) {
+  const t = useT("canvas");
   return (
     <section
       data-testid={`nii67-door-${door.id}`}
@@ -605,12 +613,12 @@ function DoorColumn({
           <div className="text-[11px] text-zinc-400">{door.branch}</div>
         </div>
         <span className="rounded-full border border-white/10 px-2 py-0.5 text-[10px] uppercase tracking-wide text-zinc-400">
-          {door.id === "door1" ? "Путь 1" : "Путь 2"}
+          {door.id === "door1" ? t("Путь 1") : t("Путь 2")}
         </span>
       </header>
       <div className="mb-2 flex flex-col gap-2">
         <BlockImage
-          label="Мир при открытии двери"
+          label={t("Мир при открытии двери")}
           testId={`nii67-door-world-${door.id}`}
           fileName={door.image_name}
           previewUrl={
@@ -624,19 +632,19 @@ function DoorColumn({
           }
         />
         <ShortField
-          label="Мир"
+          label={t("Мир")}
           value={door.theme}
           maxLength={240}
           testId={`nii67-theme-${door.id}`}
-          placeholder="Опишите мир за этой дверью"
+          placeholder={t("Опишите мир за этой дверью")}
           onChange={(theme) => onChange((card) => updateDoor(card, door.id, { theme }))}
         />
         <Field
-          label="Закон мира"
+          label={t("Закон мира")}
           value={door.theme_note}
           rows={2}
           testId={`nii67-law-${door.id}`}
-          placeholder="Один закон мира"
+          placeholder={t("Один закон мира")}
           onChange={(theme_note) => onChange((card) => updateDoor(card, door.id, { theme_note }))}
         />
         <DoorMatrixFields door={door} onChange={onChange} />
@@ -669,7 +677,7 @@ function DoorColumn({
             />
             <InsertMenu
               testId={`nii67-insert-${door.id}-${block.id}`}
-              label="Добавить блок"
+              label={t("Добавить блок")}
               onInsert={(kind) => onAddBlock(door.id, kind)}
             />
           </div>
@@ -678,11 +686,11 @@ function DoorColumn({
           <>
             <InsertMenu
               testId={`nii67-insert-${door.id}`}
-              label="Добавить блок"
+              label={t("Добавить блок")}
               onInsert={(kind) => onAddBlock(door.id, kind)}
             />
             <p className="rounded-lg border border-dashed border-white/10 px-2 py-3 text-center text-[12px] leading-snug text-zinc-500">
-              Смерть, Существо, Действие или Возвращается обратно.
+              {t("Смерть, Существо, Действие или Возвращается обратно.")}
             </p>
           </>
         ) : null}
@@ -693,6 +701,7 @@ function DoorColumn({
 
 /** Редактор сценария NII 67 на ноде «Сценарий». */
 export function Nii67CardPanel({ projectId }: { projectId: number }) {
+  const t = useT("canvas");
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [card, setCard] = useState<Nii67Card>(() => defaultCard());
@@ -761,7 +770,7 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
       const res = await api.uploadNii67(pid, slot, file);
       if (pid !== projectRef.current || gen !== editGen.current) return;
       applyName(res.name);
-      toast.success("Файл сохранён в проект");
+      toast.success(t("Файл сохранён в проект"));
     } catch (error) {
       toast.error(errorMessageFromUnknown(error));
     } finally {
@@ -811,7 +820,7 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
         setDirty(false);
         setCard(cardFromUnknown(res.card));
       }
-      toast.success(mode === "draft" ? "Черновик сохранён" : "Карточка сохранена");
+      toast.success(mode === "draft" ? t("Черновик сохранён") : t("Карточка сохранена"));
       void qc.invalidateQueries({ queryKey: ["nii67", projectId] });
     },
     onError: (error) => toast.error(errorMessageFromUnknown(error)),
@@ -833,9 +842,9 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
       if (pid !== projectRef.current) return;
       framesDirtyRef.current = false;
       setFrames(res.frames);
-      toast.success("Кадры сохранены");
+      toast.success(t("Кадры сохранены"));
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "Не удалось сохранить кадры"),
+    onError: (err) => toast.error(err instanceof Error ? err.message : t("Не удалось сохранить кадры")),
   });
 
   const matrix = useMutation({
@@ -852,9 +861,9 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
       framesDirtyRef.current = true;
       if (Array.isArray(res.frames)) setFrames(res.frames);
       if (res.preview) {
-        toast.info("Кадры черновые: заполните условия двери, чтобы сохранить раскадровку");
+        toast.info(t("Кадры черновые: заполните условия двери, чтобы сохранить раскадровку"));
       } else {
-        toast.success("Кадры матрицы собраны и записаны");
+        toast.success(t("Кадры матрицы собраны и записаны"));
       }
       void qc.invalidateQueries({ queryKey: ["nii67", projectId] });
     },
@@ -872,14 +881,14 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
       setPreviewText(null);
       setFrames([]);
       setPreviews((prev) => clearNii67ProjectViews(prev).previews);
-      toast.success("Карточка сброшена");
+      toast.success(t("Карточка сброшена"));
       void qc.invalidateQueries({ queryKey: ["nii67", projectId] });
     },
     onError: (error) => toast.error(errorMessageFromUnknown(error)),
   });
 
   const busy = save.isPending || preview.isPending || matrix.isPending || reset.isPending;
-  const ggLabel = card.gg.name.trim() || "1 ГГ";
+  const ggLabel = card.gg.name.trim() || t("1 ГГ");
 
   function addBlock(doorId: string, kind: BlockKind) {
     editGen.current += 1;
@@ -907,8 +916,8 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
         onClick={() => setOpen(true)}
       >
         <DoorOpen className="h-3.5 w-3.5 shrink-0 text-teal-300" />
-        <span className="font-semibold">Карточка NII 67</span>
-        <span className="ml-auto text-zinc-400">{dirty ? "не сохранено" : "две двери"}</span>
+        <span className="font-semibold">{t("Карточка NII 67")}</span>
+        <span className="ml-auto text-zinc-400">{dirty ? t("не сохранено") : t("две двери")}</span>
       </button>
 
       {!open ? (
@@ -918,7 +927,7 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
         >
           <div className="mb-1.5 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-teal-200/90">
             <ListChecks className="h-3.5 w-3.5" />
-            Данные для промтов
+            {t("Данные для промтов")}
           </div>
           <div className="grid gap-2">
             {card.doors.map((door) => (
@@ -934,7 +943,7 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
             onClick={() => matrix.mutate(undefined)}
           >
             {matrix.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ListChecks className="h-3.5 w-3.5" />}
-            Собрать кадры
+            {t("Собрать кадры")}
           </Button>
         </section>
       ) : null}
@@ -947,10 +956,10 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
           <header className="flex shrink-0 items-start justify-between gap-3 border-b border-white/10 px-4 py-3 pr-12">
             <div className="min-w-0">
               <DialogTitle className="text-base font-semibold tracking-tight text-zinc-50">
-                Видео Pipeline
+                {t("Видео Pipeline")}
               </DialogTitle>
               <p className="mt-0.5 text-[12px] text-zinc-400">
-                Создайте сценарий для одного главного героя (1 ГГ)
+                {t("Создайте сценарий для одного главного героя (1 ГГ)")}
               </p>
             </div>
             <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
@@ -963,7 +972,7 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
                 onClick={() => save.mutate("draft")}
               >
                 <Save className="h-3.5 w-3.5" />
-                Сохранить черновик
+                {t("Сохранить черновик")}
               </Button>
               <Button
                 type="button"
@@ -974,7 +983,7 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
                 onClick={() => preview.mutate()}
               >
                 {preview.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Eye className="h-3.5 w-3.5" />}
-                Предпросмотр
+                {t("Предпросмотр")}
               </Button>
               <span className="rounded-full border border-teal-300/40 bg-teal-400/10 px-2.5 py-1 text-[11px] font-semibold text-teal-100">
                 {ggLabel}
@@ -997,21 +1006,21 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
               onSaveCard={() => save.mutate("save")}
             />
             {cardQ.isLoading ? (
-              <p className="mb-2 text-[12px] text-zinc-500">Загружаю карточку…</p>
+              <p className="mb-2 text-[12px] text-zinc-500">{t("Загружаю карточку…")}</p>
             ) : null}
             {dirty ? (
-              <p className="mb-2 text-[12px] text-amber-200/90">Есть несохранённые правки</p>
+              <p className="mb-2 text-[12px] text-amber-200/90">{t("Есть несохранённые правки")}</p>
             ) : null}
             {previewText !== null ? (
               <section className="mb-3 rounded-xl border border-teal-400/30 bg-black/40 p-3">
                 <div className="mb-2 flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-teal-100">Предпросмотр сценария</span>
+                  <span className="text-xs font-semibold text-teal-100">{t("Предпросмотр сценария")}</span>
                   <button
                     type="button"
                     className="text-[11px] text-zinc-400 hover:text-zinc-200"
                     onClick={() => setPreviewText(null)}
                   >
-                    Закрыть
+                    {t("Закрыть")}
                   </button>
                 </div>
                 <pre
@@ -1025,10 +1034,10 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
 
             <section data-testid="nii67-intro-block" className="mb-3 rounded-2xl border border-white/10 bg-[#0c161e] p-3">
               <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-teal-200/90">
-                Интро
+                {t("Интро")}
               </div>
               <UploadSlot
-                label="Исходное видео"
+                label={t("Исходное видео")}
                 accept="video/*"
                 testId="nii67-intro-video"
                 fileName={card.intro.video_name}
@@ -1037,16 +1046,16 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
                   upload("intro_video", file, (name) => change((current) => updateIntroVideo(current, name)))
                 }
               />
-              <p className="mt-2 text-[11px] leading-snug text-zinc-500">{GENERATE_HINT}</p>
+              <p className="mt-2 text-[11px] leading-snug text-zinc-500">{t(GENERATE_HINT)}</p>
             </section>
 
             <section data-testid="nii67-portal-block" className="mb-3 rounded-2xl border border-white/10 bg-[#0c161e] p-3">
               <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-teal-200/90">
-                Двери
+                {t("Двери")}
               </div>
               <div className="grid gap-2 md:grid-cols-2">
                 <UploadSlot
-                  label="Фото левой двери"
+                  label={t("Фото левой двери")}
                   accept="image/*"
                   testId="nii67-portal-left-image"
                   fileName={card.portal.left_image_name}
@@ -1064,7 +1073,7 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
                   }
                 />
                 <UploadSlot
-                  label="Фото правой двери"
+                  label={t("Фото правой двери")}
                   accept="image/*"
                   testId="nii67-portal-right-image"
                   fileName={card.portal.right_image_name}
@@ -1084,7 +1093,7 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
               </div>
               <div className="mt-2">
                 <UploadSlot
-                  label="Референс рук"
+                  label={t("Референс рук")}
                   accept="image/*"
                   testId="nii67-hands-image"
                   fileName={card.hands_image_name}
@@ -1105,10 +1114,10 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
 
             <div className="mb-3 text-center">
               <div className="text-[10px] font-semibold uppercase tracking-[0.18em] text-teal-300/90">
-                Разделение
+                {t("Разделение")}
               </div>
               <p className="text-[12px] text-zinc-400">
-                сценарий раздваивается и идёт параллельно
+                {t("сценарий раздваивается и идёт параллельно")}
               </p>
             </div>
 
@@ -1129,26 +1138,26 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
             <section className="mt-3 rounded-2xl border border-teal-400/25 bg-[#0c161e] p-3">
               <div className="mb-1 flex items-center gap-2 text-sm font-semibold text-zinc-50">
                 <Flag className="h-4 w-4 text-teal-300" />
-                Общий финал
+                {t("Общий финал")}
               </div>
               <p className="mb-2 text-[12px] text-zinc-400">
-                Финальная часть сценария (стандарт + заметки). Обе двери сходятся сюда.
+                {t("Финальная часть сценария (стандарт + заметки). Обе двери сходятся сюда.")}
               </p>
               <div className="grid gap-2 md:grid-cols-2">
                 <Field
-                  label="Стандарт финала"
+                  label={t("Стандарт финала")}
                   value={card.finale.standard}
                   maxLength={FINALE_LIMIT}
                   testId="nii67-finale-standard"
-                  placeholder="Финальный кадр, посыл, эмоциональная точка..."
+                  placeholder={t("Финальный кадр, посыл, эмоциональная точка...")}
                   onChange={(standard) => change((current) => updateFinale(current, { standard }))}
                 />
                 <Field
-                  label="Заметки"
+                  label={t("Заметки")}
                   value={card.finale.notes}
                   maxLength={FINALE_LIMIT}
                   testId="nii67-finale-notes"
-                  placeholder="Дополнительные идеи, важные детали, исключения..."
+                  placeholder={t("Дополнительные идеи, важные детали, исключения...")}
                   onChange={(notes) => change((current) => updateFinale(current, { notes }))}
                 />
               </div>
@@ -1157,7 +1166,7 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
 
           <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/10 px-4 py-3">
             <p className="max-w-md text-[11px] text-zinc-500">
-              Блоки — последовательные элементы, вставляются между любыми другими.
+              {t("Блоки — последовательные элементы, вставляются между любыми другими.")}
             </p>
             <div className="flex flex-wrap items-center gap-1.5">
               <Button
@@ -1167,12 +1176,12 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
                 data-testid="nii67-reset"
                 disabled={busy}
                 onClick={() => {
-                  if (!window.confirm("Сбросить карточку NII 67 к пустому шаблону двух дверей?")) return;
+                  if (!window.confirm(t("Сбросить карточку NII 67 к пустому шаблону двух дверей?"))) return;
                   reset.mutate();
                 }}
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                Сбросить
+                {t("Сбросить")}
               </Button>
               <Button
                 type="button"
@@ -1183,7 +1192,7 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
                 onClick={() => save.mutate("save")}
               >
                 {save.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-                Сохранить
+                {t("Сохранить")}
               </Button>
               <Button
                 type="button"
@@ -1191,11 +1200,11 @@ export function Nii67CardPanel({ projectId }: { projectId: number }) {
                 variant="outline"
                 data-testid="nii67-matrix-plan"
                 disabled={busy}
-                title="Собрать кадры по полям матрицы (ход, состояние, существо) без GPT"
+                title={t("Собрать кадры по полям матрицы (ход, состояние, существо) без GPT")}
                 onClick={() => matrix.mutate(undefined)}
               >
                 {matrix.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ListChecks className="h-3.5 w-3.5" />}
-                Матрица
+                {t("Матрица")}
               </Button>
             </div>
           </footer>

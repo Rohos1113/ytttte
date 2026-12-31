@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, ListOrdered } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessageFromUnknown } from "@/lib/error-message";
+import { useT } from "@/i18n/provider";
 import { api } from "@/lib/api";
 import { getNodeSpec } from "@/lib/node-catalog";
 import type { ProjectSummary, WorkflowNode } from "@/lib/types";
@@ -60,6 +61,7 @@ export function GenQueueDialog({
   onOpenChange: (open: boolean) => void;
   project: ProjectSummary | null;
 }) {
+  const t = useT("sidebar");
   const qc = useQueryClient();
   const workflows = useQuery({
     queryKey: ["workflows"],
@@ -106,7 +108,7 @@ export function GenQueueDialog({
       qc.invalidateQueries({ queryKey: ["projects"] });
       qc.invalidateQueries({ queryKey: ["sidebar-layout"] });
       const pos = data.position;
-      toast.success(pos ? `Проект в очереди (#${pos})` : "Проект в очереди");
+      toast.success(pos ? t("Проект в очереди (#{pos})", { pos }) : t("Проект в очереди"));
       onOpenChange(false);
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
@@ -115,7 +117,7 @@ export function GenQueueDialog({
   const submitFull = () => {
     if (!project) return;
     if (!project.auto_mode) {
-      toast.error("Включите режим ИИ (auto_mode) для проекта");
+      toast.error(t("Включите режим ИИ (auto_mode) для проекта"));
       return;
     }
     enqueue.mutate({ mode: "full" });
@@ -124,7 +126,7 @@ export function GenQueueDialog({
   const submitUntil = (node: WorkflowNode) => {
     if (!project) return;
     if (!project.auto_mode) {
-      toast.error("Включите режим ИИ (auto_mode) для проекта");
+      toast.error(t("Включите режим ИИ (auto_mode) для проекта"));
       return;
     }
     enqueue.mutate({
@@ -140,16 +142,16 @@ export function GenQueueDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <ListOrdered className="h-4 w-4 text-sky-400" />
-            Очередь генерации
+            {t("Очередь генерации")}
           </DialogTitle>
           <DialogDescription>
             {project ? (
               <>
-                Проект <span className="font-medium text-foreground">#{project.id}</span> — до
-                какой ноды выполнить работу?
+                {t("Проект")} <span className="font-medium text-foreground">#{project.id}</span>{" "}
+                {t("— до какой ноды выполнить работу?")}
               </>
             ) : (
-              "Выберите цель прогона"
+              t("Выберите цель прогона")
             )}
           </DialogDescription>
         </DialogHeader>
@@ -162,14 +164,14 @@ export function GenQueueDialog({
             disabled={enqueue.isPending || !project}
             onClick={submitFull}
           >
-            <span className="font-medium">Выполнить проект полностью</span>
+            <span className="font-medium">{t("Выполнить проект полностью")}</span>
             <span className="mt-0.5 block text-[10px] font-normal text-primary-foreground/80">
-              До публикации или конца пайплайна
+              {t("До публикации или конца пайплайна")}
             </span>
           </Button>
 
           <p className="pt-1 text-[10px] uppercase tracking-wider text-muted-foreground">
-            Или до ноды (включительно)
+            {t("Или до ноды (включительно)")}
           </p>
 
           {workflow.isLoading || workflows.isLoading ? (
@@ -193,9 +195,9 @@ export function GenQueueDialog({
                   disabled={enqueue.isPending || !project}
                   onClick={() => submitUntil(node)}
                 >
-                  <span className="font-medium">{label}</span>
+                  <span className="font-medium">{t(label)}</span>
                   <span className="mt-0.5 block text-[10px] font-normal text-muted-foreground">
-                    {spec.description}
+                    {t(spec.description)}
                   </span>
                 </Button>
               );
@@ -205,7 +207,7 @@ export function GenQueueDialog({
 
         <DialogFooter className="sm:justify-start">
           <p className="text-[10px] text-muted-foreground">
-            Нужен включённый режим ИИ. HITL-точки при auto_mode проходятся автоматически.
+            {t("Нужен включённый режим ИИ. HITL-точки при auto_mode проходятся автоматически.")}
           </p>
         </DialogFooter>
       </DialogContent>

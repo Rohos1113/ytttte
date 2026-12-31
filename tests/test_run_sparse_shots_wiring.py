@@ -14,7 +14,7 @@ from tests.test_shot_filming import endpoint
 
 def rows():
     return [{"id": "S1-K1", "порядок": 1, "номер": 1, "сцена": 1, "место": "Дом",
-             "действие": "Отец стоит у стола и слушает.", "логика_ids": [],
+             "действие": "Отец стоит у стола и слушает.", "логика_ids": [1],
              "кто_где": "Отец (c01) — у стола.", "позы": "Отец (c01) — стоит.",
              "реплики_ids": [], "реплики": [], "говорит": "", "реплика": "",
              "пространство": {"initial": {"c01": {"zone": "у стола", "pose": "стоит", "visible": True,
@@ -26,7 +26,7 @@ def rows():
 
 @pytest.fixture
 def wiring(monkeypatch, tmp_path):
-    frame = SimpleNamespace(uuid="scene-one", number=1, attrs={"логика_сцены": {"таймлайн": []}})
+    frame = SimpleNamespace(uuid="scene-one", number=1, attrs={"логика_сцены": {"таймлайн": [{"порядок": 1}]}})
     untouched = SimpleNamespace(uuid="scene-two", number=2, attrs={"sentinel": "unchanged"})
     passport = {"id": "room", "description": "Дом со столом"}
     plan = {"locations": {"room": passport}, "scenes": {str(i): {"location_id": "room", "initial_state": {}} for i in (1, 2)}}
@@ -90,6 +90,36 @@ async def test_fresh_v9_single_publishes_sparse_only_selected_scene_and_safe_rep
     assert w.apply.write_scene_attrs.await_count == 2
 
 
+async def test_run_shots_never_requests_full_scene_before_pairs(wiring):
+    w = wiring
+    w.frame.attrs["логика_сцены"]["таймлайн"] = [{"порядок": i} for i in range(1, 7)]
+
+    async def model(project, key, scene, speech, background, **kwargs):
+        ids = [beat["порядок"] for beat in kwargs["logic"]["таймлайн"]]
+        assert len(ids) <= 2
+        assert kwargs["_batch_mode"] is True
+        candidate = rows()
+        candidate[0]["логика_ids"] = ids
+        return nodes._ShotAttempt(candidate, [])
+
+    w.planner.side_effect = model
+    await nodes._run_shots(w.session, w.project, node_key="actual-shots")
+    assert [[beat["порядок"] for beat in call.kwargs["logic"]["таймлайн"]]
+            for call in w.planner.await_args_list] == [[1, 2], [3, 4], [5, 6]]
+    assert len(w.apply.write_scene_attrs.await_args.args[3]["кадры"]) == 3
+
+
+async def test_run_shots_keeps_existing_accepted_scene_untouched(wiring):
+    w = wiring
+    accepted = rows()
+    w.frame.attrs["кадры"] = accepted
+    before = copy.deepcopy(w.frame.attrs)
+    await nodes._run_shots(w.session, w.project, node_key="actual-shots")
+    w.planner.assert_not_awaited()
+    w.apply.write_scene_attrs.assert_not_awaited()
+    assert w.frame.attrs == before
+
+
 async def test_changed_spatial_initial_invalidates_checkpoint_without_repeating_known_facts(wiring):
     w = wiring
     plan_path = w.tmp / "spatial-layout-v1.json"
@@ -114,19 +144,32 @@ async def test_changed_spatial_initial_invalidates_checkpoint_without_repeating_
     assert {item["initial_state"]["door"]["door"] for item in saved} == {"closed", "open"}
 
 
-async def test_fresh_response_noop_transition_is_rejected_before_publish(wiring):
+@pytest.mark.parametrize("difference", ["no_op", "wrong_from", "initial", "from_null"])
+async def test_fresh_response_semantic_state_difference_is_published(wiring, difference):
     w = wiring
-    invalid = rows()
-    invalid[0]["пространство"]["changes"] = [{"entity": "c01", "field": "zone", "from": "у стола", "to": "у стола", "action": "Нет изменения"}]
-    w.planner.return_value = nodes._ShotAttempt(invalid, [])
-    with pytest.raises(RuntimeError, match="проверку"):
-        await nodes._run_shots(w.session, w.project, node_key="actual-shots")
-    assert w.planner.await_count == 2
-    w.apply.write_scene_attrs.assert_not_awaited()
-    assert not list((w.tmp / "shots-received").glob("*.json"))
+    candidate = rows()
+    space = candidate[0]["пространство"]
+    target = "у стола" if difference == "no_op" else "у двери"
+    if difference == "initial":
+        space["initial"]["c01"]["zone"] = target
+    else:
+        before = None if difference == "from_null" else "у стола" if difference == "no_op" else "у окна"
+        space["changes"] = [{"entity": "c01", "field": "zone", "from": before,
+                             "to": target, "action": "Модель задала положение"}]
+    w.planner.return_value = nodes._ShotAttempt(candidate, [])
+    await nodes._run_shots(w.session, w.project, node_key="actual-shots")
+    w.planner.assert_awaited_once()
+    fields = w.apply.write_scene_attrs.await_args.args[3]
+    assert fields["конечное_состояние"]["c01"]["zone"] == target
+    stored = fields["кадры"][0]["пространство"]
+    if difference in ("no_op", "wrong_from"):
+        assert stored["changes"] == space["changes"]
+    else:
+        assert stored["initial"]["c01"]["zone"] == target
+    assert len(list((w.tmp / "shots-received").glob("*.json"))) == 1
 
 
-@pytest.mark.parametrize("fault", ["missing_mode", "from_null", "persisted_state", "single_with_end"])
+@pytest.mark.parametrize("fault", ["missing_mode", "persisted_state", "single_with_end"])
 async def test_fresh_response_strict_wire_fault_is_rejected_before_publish(wiring, fault):
     w = wiring
     invalid = rows()
@@ -134,13 +177,6 @@ async def test_fresh_response_strict_wire_fault_is_rejected_before_publish(wirin
         invalid[0]["съемка"].pop("точность")
     elif fault == "single_with_end":
         invalid[0]["съемка"]["конец"] = copy.deepcopy(invalid[0]["съемка"]["начало"])
-    elif fault == "from_null":
-        initial = invalid[0]["пространство"].pop("initial")
-        invalid[0]["пространство"]["initial"] = {}
-        invalid[0]["пространство"]["changes"] = [
-            {"entity": entity, "field": field, "from": None, "to": value, "action": "Исходное положение"}
-            for entity, fields in initial.items() for field, value in fields.items()
-        ]
     else:
         invalid[0]["пространство"]["state"] = copy.deepcopy(invalid[0]["пространство"]["initial"])
     w.planner.return_value = nodes._ShotAttempt(invalid, [])

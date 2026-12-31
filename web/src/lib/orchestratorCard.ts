@@ -1,10 +1,29 @@
 /** Тексты и раскладка карточки подтверждения и ленты чата оркестратора: суммы, цена, шаги. */
 
+import { readUserPrefs } from "./user-prefs.ts";
+
+function labelLang(): "ru" | "en" {
+  try {
+    return readUserPrefs().lang === "en" ? "en" : "ru";
+  } catch {
+    return "ru";
+  }
+}
+
+function pickMap<T extends Record<string, unknown>>(ru: T, en: T): T {
+  return new Proxy(ru, {
+    get(target, prop, receiver) {
+      if (labelLang() === "en" && typeof prop === "string" && Object.prototype.hasOwnProperty.call(en, prop)) return en[prop];
+      return Reflect.get(target, prop, receiver);
+    },
+  }) as T;
+}
+
 const LONG_MONEY = /\$(\d+\.\d{3,})(?!\d)/g;
 
 /** Сумма до центов; меньше цента так и пишем, а не «$0.00». */
 export function moneyCents(value: number): string {
-  if (value > 0 && value < 0.005) return "меньше $0.01";
+  if (value > 0 && value < 0.005) return labelLang() === "en" ? "less than $0.01" : "меньше $0.01";
   // Сдвиг через запись «1.005e2»: у числа 1.005 лежит 1.00499…, и toFixed округлил бы вниз.
   const cents = Math.round(Number(`${value}e2`));
   return Number.isFinite(cents) ? `$${(cents / 100).toFixed(2)}` : `$${value.toFixed(2)}`;
@@ -33,7 +52,7 @@ export interface CardPriceInput {
   effects?: string[];
 }
 
-const SPENDS_LATER = /потрат\S* деньги|платные (?:шаги|вызовы)/i;
+const SPENDS_LATER = /потрат\S* деньги|платные (?:шаги|вызовы)|spends? money|paid (?:steps|calls)/i;
 
 export interface CardPrice {
   text: string;
@@ -46,26 +65,31 @@ export interface CardPrice {
  * оценка $0 при платных шагах значит «сумму заранее не посчитать».
  */
 export function cardPrice({ costEstimate, costCredits, costText, paid: paidSteps, effects = [] }: CardPriceInput): CardPrice {
+  const en = labelLang() === "en";
   const paid = paidSteps || effects.some((text) => SPENDS_LATER.test(text));
   if (costEstimate != null && Number.isFinite(costEstimate) && costEstimate > 0) {
-    return { text: `около ${moneyCents(costEstimate)}`, unknown: false };
+    return { text: en ? `about ${moneyCents(costEstimate)}` : `около ${moneyCents(costEstimate)}`, unknown: false };
   }
   if (costCredits) {
     const { low, high } = costCredits;
-    return { text: low === high ? `${low} кр.` : `${low}–${high} кр.`, unknown: false };
+    const unit = en ? "cr." : "кр.";
+    return { text: low === high ? `${low} ${unit}` : `${low}–${high} ${unit}`, unknown: false };
   }
   const text = roundMoneyText(costText.trim());
   const unknownText = /^неизвестн/i.test(text);
   if (text && !unknownText && !(paid && /\$0(?:\.0+)?(?!\.?\d)/.test(text))) return { text, unknown: false };
-  if (unknownText) return { text: `Цена ${text}`, unknown: true };
-  if (paid) return { text: "Цена неизвестна, но траты будут", unknown: true };
-  if (costEstimate === 0) return { text: "бесплатно", unknown: false };
-  return { text: "Цена неизвестна", unknown: true };
+  if (unknownText) return { text: en ? `Price ${text}` : `Цена ${text}`, unknown: true };
+  if (paid) return { text: en ? "Price unknown, but it will spend" : "Цена неизвестна, но траты будут", unknown: true };
+  if (costEstimate === 0) return { text: en ? "free" : "бесплатно", unknown: false };
+  return { text: en ? "Price unknown" : "Цена неизвестна", unknown: true };
 }
 
 /** «проект #5: шаг 1: …» → «проект #5: …»: номер шага плана человеку ничего не говорит. */
 export function blockReasonText(text: string): string {
-  return roundMoneyText(text.replace(/^(проект #\d+: )?шаг \d+: /, "$1"));
+  const stripped = text
+    .replace(/^(проект #\d+: )?шаг \d+: /, "$1")
+    .replace(/^(project #\d+: )?step \d+: /i, "$1");
+  return roundMoneyText(stripped);
 }
 
 export interface CardStepLike {
@@ -88,8 +112,13 @@ export function splitCardSteps<T extends CardStepLike>(steps: T[]): { main: T[];
     const title = step.title.charAt(0).toLowerCase() + step.title.slice(1);
     counts.set(title, (counts.get(title) ?? 0) + 1);
   }
+  const en = labelLang() === "en";
   const reads = [...counts]
-    .map(([title, count]) => (count > 1 ? `${title} (${count} ${pluralRu(count, "раз", "раза", "раз")})` : title))
+    .map(([title, count]) => (
+      count > 1
+        ? `${title} (${count} ${en ? "times" : pluralRu(count, "раз", "раза", "раз")})`
+        : title
+    ))
     .join(", ");
   return { main, reads };
 }
@@ -103,6 +132,7 @@ export function activeTaskCount(tasks: { status: string }[]): number {
 
 export function tasksTabLabel(tasks: { status: string }[]): string {
   const active = activeTaskCount(tasks);
+  if (labelLang() === "en") return active > 0 ? `Tasks (${active} active)` : "Tasks";
   return active > 0 ? `Задачи (${active} в работе)` : "Задачи";
 }
 
@@ -122,7 +152,7 @@ export function detailsWorthShowing(
 }
 
 /** Как builtin_insight._TYPE_RU на сервере: одна нода называется одинаково в карточке и в ответе. */
-const NODE_TYPE_RU: Record<string, string> = {
+const NODE_TYPE_RU_BASE: Record<string, string> = {
   plan: "План",
   script: "Закадровый текст",
   split: "Разбивка",
@@ -130,7 +160,6 @@ const NODE_TYPE_RU: Record<string, string> = {
   items: "Предметы",
   image_prompts: "Промты картинок",
   images: "Картинки",
-  locations: "Локации",
   animation_prompts: "Промты анимации",
   videos: "Видео",
   audio: "Озвучка",
@@ -148,6 +177,34 @@ const NODE_TYPE_RU: Record<string, string> = {
   shot_menu: "Меню съёмки",
   excel_feed: "Вход Excel",
 };
+
+const NODE_TYPE_EN: Record<string, string> = {
+  plan: "Plan",
+  script: "Voiceover script",
+  split: "Breakdown",
+  hero: "Characters",
+  items: "Items",
+  image_prompts: "Image prompts",
+  images: "Images",
+  animation_prompts: "Animation prompts",
+  videos: "Videos",
+  audio: "Voiceover",
+  music: "Music",
+  assemble: "Assembly",
+  publish: "Publishing",
+  topic: "Topic",
+  storage: "Storage",
+  excel_gpt: "Working with GPT",
+  sd_agent: "Scene agent",
+  sd_assemble: "Scene assembly",
+  scene_design: "Scene design",
+  sfx_plan: "Sound plan",
+  sfx_gen: "Sounds",
+  shot_menu: "Shot menu",
+  excel_feed: "Excel input",
+};
+
+const NODE_TYPE_RU: Record<string, string> = pickMap(NODE_TYPE_RU_BASE, NODE_TYPE_EN);
 
 /** Название ноды по ключу (n_excel_gpt_2 → «Работа с GPT 2»); незнакомый ключ — пустая строка, не код. */
 export function nodeKeyRu(key: string): string {

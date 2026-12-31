@@ -2,6 +2,7 @@
 import copy
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -9,7 +10,7 @@ from app.services.plan_cinema import nodes
 
 
 @pytest.mark.asyncio
-async def test_planner_passes_saved_logic_and_spatial_scene_without_regenerating(monkeypatch):
+async def test_planner_passes_saved_logic_and_spatial_scene_without_regenerating(monkeypatch, tmp_path):
     logic = {"начальное_состояние": [{"код": "c04", "место": "у сортировочного стола"}],
              "таймлайн": [{"порядок": 1, "код": "c03", "что_делает": "подходит к хозяину"}]}
     scene = {"id": "saved-scene-uuid", "номер": 2, "место": "Магазин",
@@ -19,6 +20,9 @@ async def test_planner_passes_saved_logic_and_spatial_scene_without_regenerating
     before = copy.deepcopy((logic, scene, speech))
     captured = {}
     monkeypatch.setattr(nodes, "_read_master", lambda *_: "{{ЛОГИКА}}\n---\n{{СЦЕНА}}\n---\n{{РЕЧЬ}}\n{{РЕЕСТР}}")
+    from app.services.plan_cinema import adaptive_shots
+
+    monkeypatch.setattr(adaptive_shots, "validate_scene_shots", lambda *args, **kwargs: [])
 
     async def ask(project, node_key, prompt, accompanying):
         captured.update(prompt=prompt, accompanying=accompanying)
@@ -28,19 +32,17 @@ async def test_planner_passes_saved_logic_and_spatial_scene_without_regenerating
         }]}}]}
 
     monkeypatch.setattr(nodes, "_ask_json", ask)
-    attempt = await nodes._plan_scene_shots(object(), "n_excel_gpt_pk_shots", scene, speech,
-                                           {}, registry=[], logic=logic)
+    attempt = await nodes._plan_scene_shots(
+        SimpleNamespace(id=7, data_dir=tmp_path), "n_excel_gpt_pk_shots", scene, speech,
+        {}, registry=[], logic=logic,
+    )
     transmitted_logic, transmitted_scene, _ = captured["prompt"].split("\n---\n", 2)
     assert json.loads(transmitted_logic) == logic
     assert json.loads(transmitted_scene) == scene
     assert (logic, scene, speech) == before
     assert attempt.kadry[0]["кто_где"] == "Аделфус (c03) — в шаге от стола"
-    assert "СТАРТ ДО действия" in captured["accompanying"]
-    assert "перед/за/слева/справа" in captured["accompanying"]
-    assert "Объединяй непрерывный разговор" not in captured["accompanying"]
-    assert "перебивка или последствие" in captured["accompanying"]
-    assert "совместный диалог" in captured["accompanying"]
-    assert "не своди взаимодействие к одному обязательному лицу" in captured["accompanying"]
+    # Приписок к мастер-промту больше нет: только данные сцены и Логика.
+    assert captured["accompanying"] == ""
 
 
 def test_spatial_prompt_owns_staging_and_keeps_start_identity_and_terminal_rules():

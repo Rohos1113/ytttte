@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { Check, Copy, FileCode, Terminal } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 interface CodeBlockProps {
   language: string;
@@ -10,6 +11,7 @@ interface CodeBlockProps {
 }
 
 export function CodeBlock({ language, code }: CodeBlockProps) {
+  const t = useT("gpt");
   const [copied, setCopied] = useState(false);
 
   const onCopy = async () => {
@@ -37,7 +39,7 @@ export function CodeBlock({ language, code }: CodeBlockProps) {
           )}
           <span className="font-semibold">{displayLang}</span>
           <span className="text-[10px] text-white/30 lowercase font-normal">
-            ({lines.length} {lines.length === 1 ? "строка" : lines.length < 5 ? "строки" : "строк"})
+            ({lines.length} {lines.length === 1 ? t("строка") : lines.length < 5 ? t("строки") : t("строк")})
           </span>
         </div>
         <button
@@ -49,17 +51,17 @@ export function CodeBlock({ language, code }: CodeBlockProps) {
               ? "bg-[#22d3ee]/20 text-[#22d3ee] border border-[#22d3ee]/40"
               : "text-white/60 hover:bg-white/[0.08] hover:text-white"
           )}
-          title="Копировать код"
+          title={t("Копировать код")}
         >
           {copied ? (
             <>
               <Check className="h-3 w-3 text-[#22d3ee]" />
-              <span>Скопировано</span>
+              <span>{t("Скопировано")}</span>
             </>
           ) : (
             <>
               <Copy className="h-3 w-3" />
-              <span>Копировать код</span>
+              <span>{t("Копировать код")}</span>
             </>
           )}
         </button>

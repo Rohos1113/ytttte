@@ -3,7 +3,7 @@
 import asyncio
 import re
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, status
 from loguru import logger
@@ -249,6 +249,26 @@ async def create_project(
 ) -> ProjectDetail:
     if not body.title or not body.title.strip():
         raise HTTPException(status_code=400, detail="title is required")
+
+    # Проверяем стартовую группу до создания проекта: несовместимость — 409,
+    # неизвестная группа — 400; иначе не останется проект-сирота.
+    start_group = None
+    if body.start_group_id:
+        from app.services.node_groups import (
+            GroupPipelineModeError,
+            get_node_group,
+            group_matches_pipeline_mode,
+        )
+
+        start_group = get_node_group(body.start_group_id)
+        if start_group is None:
+            raise HTTPException(status_code=400, detail=f"неизвестная группа {body.start_group_id!r}")
+        if not group_matches_pipeline_mode(start_group.pipeline_mode, body.pipeline_mode):
+            raise HTTPException(
+                status_code=409,
+                detail=str(GroupPipelineModeError(start_group, body.pipeline_mode)),
+            )
+
     display_title = body.title.strip()
     base_slug = _slugify(display_title)
     # Уникализируем slug.
@@ -305,6 +325,16 @@ async def create_project(
             await sync_run_for_project(p.id)
         except Exception:
             pass
+    if start_group is not None:
+        from app.services.node_groups import GroupPipelineModeError, insert_node_group
+
+        try:
+            await insert_node_group(session, p, start_group.group_id)
+        except GroupPipelineModeError as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        await session.refresh(p)
     await recompute_status(session, p, log_prefix="recompute(create)")
     await commit_with_retry(session)
     await session.refresh(p)
@@ -392,7 +422,9 @@ async def get_project_run(project_id: int, session: AsyncSession = Depends(get_s
     run = await _load()
     if run is None:
         raise HTTPException(status_code=404, detail="run not found")
-    return run
+    from app.services.node_progress import project_run_progress
+
+    return await project_run_progress(session, p, run)
 
 
 @router.post("/{project_id}/ensure-run")
@@ -568,6 +600,27 @@ async def patch_project(
     return p
 
 
+def _media_frame_label(frame: Frame, art: Any) -> str:
+    """Код кадра для просмотра: шот из метаданных или карточки текущих Шотов."""
+    meta = dict(art.meta or {}) if art is not None else {}
+    shot_id = str(meta.get("shot_id") or "").strip()
+    if shot_id:
+        return shot_id
+    try:
+        shot_no = int(meta.get("shot") or 0)
+    except (TypeError, ValueError):
+        shot_no = 0
+    attrs = frame.attrs if isinstance(frame.attrs, dict) else {}
+    cards = attrs.get("кадры")
+    if isinstance(cards, list) and 1 <= shot_no <= len(cards):
+        card = cards[shot_no - 1]
+        if isinstance(card, dict):
+            code = str(card.get("id") or "").strip()
+            if code:
+                return code
+    return f"Кадр {frame.number}"
+
+
 @router.get("/{project_id}/media-review")
 async def media_review(
     project_id: int,
@@ -603,6 +656,7 @@ async def media_review(
             {
                 "frame_id": fr.id,
                 "number": fr.number,
+                "label": _media_frame_label(fr, art),
                 "voiceover_text": fr.voiceover_text,
                 "image_prompt": fr.image_prompt,
                 "animation_prompt": fr.animation_prompt,
@@ -620,6 +674,32 @@ async def media_review(
         if shot_rows:
             return shot_rows
     return out
+
+
+def _shot_card_prompt(card: dict | None, *, end: bool) -> str:
+    """Промт, которым реально рисовался шот (V2 start/end или legacy)."""
+    if not isinstance(card, dict):
+        return ""
+    v2 = card.get("image_prompt")
+    if isinstance(v2, dict):
+        part = v2.get("end" if end else "start")
+        if isinstance(part, dict):
+            prompt = str(part.get("prompt") or "").strip()
+            if prompt:
+                return prompt
+        fallback = str(v2.get("prompt") or "").strip()
+        if fallback:
+            return fallback
+    keys = (
+        ("промт_картинки_конец", "промт_конец")
+        if end
+        else ("промт_картинки", "промт_старт", "промт")
+    )
+    for key in keys:
+        prompt = str(card.get(key) or "").strip()
+        if prompt:
+            return prompt
+    return ""
 
 
 async def _shot_image_rows(
@@ -650,6 +730,20 @@ async def _shot_image_rows(
         if not shot_id or not art.path:
             continue
         frame = by_number.get(int(meta.get("frame_number") or 0))
+        is_end = shot_id.upper().endswith("-END")
+        base_shot_id = shot_id[:-4] if is_end else shot_id
+        card = None
+        if frame is not None:
+            attrs = frame.attrs if isinstance(frame.attrs, dict) else {}
+            card = next(
+                (
+                    c
+                    for c in (attrs.get("кадры") or [])
+                    if isinstance(c, dict) and str(c.get("id") or "") == base_shot_id
+                ),
+                None,
+            )
+        prompt = _shot_card_prompt(card, end=is_end)
         version = meta.get("mtime")
         preview = (
             f"/api/artifacts/{art.uuid}/file?v={version}"
@@ -662,7 +756,7 @@ async def _shot_image_rows(
                 "number": frame.number if frame is not None else 0,
                 "label": shot_id,
                 "voiceover_text": "",
-                "image_prompt": "",
+                "image_prompt": prompt,
                 "animation_prompt": "",
                 "status": "generated",
                 "artifact_uuid": art.uuid,
@@ -732,7 +826,7 @@ async def run_project_step(
             from app.services.plan_cinema.nodes import plan_cinema_node_spec
 
             spec = plan_cinema_node_spec(node_key)
-            if spec is None or spec.kind not in {"backgrounds", "prompts_v2"}:
+            if spec is None or spec.kind not in {"logic", "shots", "backgrounds", "prompts_v2"}:
                 raise HTTPException(status_code=400, detail="Эта нода не поддерживает выбор сцен")
         try:
             requested_scope = validate_scene_numbers(scene_numbers)
@@ -785,7 +879,71 @@ async def run_project_step(
     resolved_force_wipe = force_wipe
     from sqlalchemy.orm.attributes import flag_modified
 
-    from app.services import spend_guard
+    from app.services import node_jobs, spend_guard
+    from app.services.plan_cinema.nodes import is_plan_cinema_node
+    from app.services.project_steps import manual_start_is_busy, queue_manual_start
+
+    # Параллельные ноды: нода «кино по плану» исполняется по своему node_key и
+    # от Project.status не зависит (run_plan_cinema_node). Если проект уже
+    # занят другой работой, а слот общего бюджета свободен — запускаем ноду
+    # сразу, а не ставим в очередь до конца чужого шага. Полный перезапуск с
+    # wipe и запуск по выбору сцен идут прежним путём: они меняют глобальное
+    # состояние шага.
+    parallel_excel = bool(step_code == "excel_gpt" and node_key and is_plan_cinema_node(node_key))
+    parallel_step = bool(node_key) and node_jobs.supports_parallel_step(step_code)
+    if (
+        (parallel_excel or parallel_step)
+        and requested_scope is None
+        # Scene scope belongs to the running owner; a parallel full start must
+        # wait rather than inherit or clear that owner's selection.
+        and not (p.meta or {}).get(SCOPE_KEY)
+        and not (parallel_excel and resolved_force_wipe is True)
+        and not node_jobs.is_node_job_live(project_id, str(node_key))
+        and (manual_start_is_busy(p, step_code, node_key) or node_jobs.project_has_live_jobs(project_id))
+        and node_jobs.node_slots_free() > 0
+    ):
+        if parallel_step:
+            node_jobs.spawn_step_node_job(
+                project_id, step_code, str(node_key), force_wipe=resolved_force_wipe is True
+            )
+        else:
+            node_jobs.spawn_excel_node_job(project_id, str(node_key))
+        logger.info(
+            "[#{}] steps/{}/run: нода {} → параллельный запуск (свободных слотов {})",
+            project_id,
+            step_code,
+            node_key,
+            node_jobs.node_slots_free(),
+        )
+        await publish_project_event(
+            project_id,
+            event_type="project_updated",
+            payload={"step": step_code, "node_key": str(node_key), "status": p.status.value},
+        )
+        return p
+
+    # Queue before changing the live node's scope, budget, stop key or outputs.
+    if manual_start_is_busy(p, step_code, node_key):
+        queue_manual_start(
+            p, step_code, node_key=node_key, force_wipe=resolved_force_wipe,
+            mode=mode, only_node=only_node, waiting_step=p.status.value,
+            keep_chat_owner=await _from_action_layer(action_operator, action_plan),
+            meta_patch={
+                SCOPE_KEY: ({"node_key": node_key, "scene_numbers": requested_scope,
+                             "previous_status": p.status.value} if requested_scope is not None else None),
+                spend_guard.CHAIN_BUDGET_META: (
+                    spend_guard.chain_budget_meta(project_id, run_cap_credits, run_tag)
+                    if run_cap_credits is not None and run_tag else None
+                ),
+            },
+        )
+        await commit_with_retry(session)
+        await session.refresh(p)
+        await publish_project_event(
+            project_id, event_type="project_updated",
+            payload={"step": step_code, "status": p.status.value},
+        )
+        return p
 
     _meta = dict(p.meta or {})
     if requested_scope is None:
@@ -816,9 +974,9 @@ async def run_project_step(
         await commit_with_retry(session)
         await session.refresh(p)
     if resolved_force_wipe is True and node_key and step_code == "excel_gpt":
-        from app.services.excel_gpt_node import wipe_node_result_outputs
+        from app.services.excel_gpt_node import wipe_node_outputs
 
-        removed = wipe_node_result_outputs(p, str(node_key))
+        removed = await wipe_node_outputs(session, p, str(node_key))
         if removed:
             logger.info(
                 "[#{}] restart node {}: стёрты старые ответы {}",
@@ -836,6 +994,7 @@ async def run_project_step(
             explicit_ui_start=True,
             force_wipe=resolved_force_wipe,
             keep_chat_owner=await _from_action_layer(action_operator, action_plan),
+            queue_if_busy=True,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e

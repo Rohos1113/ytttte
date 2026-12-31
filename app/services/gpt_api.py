@@ -1527,6 +1527,21 @@ def looks_empty_ops_stub(text: str) -> bool:
     return isinstance(data, dict) and data.get("ops") == [] and set(data.keys()) <= {"ops"}
 
 
+def _reject_provider_finish(text: str, finish: str) -> None:
+    """Apply the same terminal classification to plain and streaming transports."""
+    if finish != "content_filter":
+        return
+    too_long = "回复过长" in text
+    raise GptApiError(
+        ("GPT: провайдер оборвал слишком длинный ответ; " if too_long else
+         "GPT: провайдер прервал ответ (finish_reason=content_filter); ")
+        + "частичный результат не принят, автоматический повтор остановлен",
+        context={"finish_reason": finish, "retryable": False,
+                 "error_kind": "provider_response_too_long" if too_long else "provider_content_filter",
+                 "partial_chars": len(text)},
+    )
+
+
 def _log_chat_finished(
     *,
     provider_label: str,
@@ -1535,6 +1550,7 @@ def _log_chat_finished(
     result: GptChatResult,
     include_task_id: bool = True,
 ) -> None:
+    _reject_provider_finish(result.text, result.finish_reason)
     task_id = ""
     if include_task_id:
         task_id = result.response_id or (result.raw or {}).get("id") or "-"
@@ -1798,6 +1814,7 @@ async def _record_transport_call(
     err_kind = ""
     try:
         result = await coro_factory()
+        _reject_provider_finish(result.text, result.finish_reason)
         return result
     except GptApiError as e:
         err_kind = str(
@@ -2474,6 +2491,7 @@ def _parse_choice(payload: dict[str, Any]) -> tuple[str, str]:
         text = str(first.get("text") or message.get("text") or "")
 
     finish = str(first.get("finish_reason") or "")
+    _reject_provider_finish(text, finish)
     if not text.strip():
         # Резерв: reasoning_content / thought / reasoning если модель вернула цепочку мыслей без content
         reasoning = str(
@@ -2681,12 +2699,12 @@ async def _chat_adaptive_1_2_4(
     on_delta: Any | None = None,
     reasoning_effort: str | None = None,
 ) -> GptChatResult:
-    """Сначала один вызов. Ошибка/обрез → этот кусок пополам (2). Снова → 4."""
-    from app.services.adaptive_llm_batches import next_split_level
-    from app.services.output_batch_plan import plan_db_frames_slices
-    from app.services.volume_batches import is_db_frames_path
+    """Compatibility entry point; semantic adapters own splitting and merging.
 
-    kwargs = dict(
+    A single shared recovery tree ensures strict decrease to singleton batches,
+    checkpoints and contract-aware merging instead of a second recursive loop.
+    """
+    return await chat(
         prompt=prompt,
         accompanying=accompanying,
         input_paths=input_paths,
@@ -2704,82 +2722,6 @@ async def _chat_adaptive_1_2_4(
         on_delta=on_delta,
         reasoning_effort=reasoning_effort,
     )
-    try:
-        result = await chat(**kwargs)
-        if not looks_truncated_llm_text(result.text or ""):
-            return result
-        nxt = next_split_level(level)
-        slices = plan_db_frames_slices(
-            input_paths,
-            pack_kind=pack_kind,
-            prompt=prompt,
-            accompanying=accompanying,
-            force_batches=2,
-        )
-        if nxt is None or not slices:
-            return result
-        raise GptApiError(
-            f"GPT: ответ обрезан — дроблю батч L{level}",
-            context={"retryable": True, "error_kind": "truncated"},
-        )
-    except GptApiError as err:
-        nxt = next_split_level(level)
-        slices = plan_db_frames_slices(
-            input_paths,
-            pack_kind=pack_kind,
-            prompt=prompt,
-            accompanying=accompanying,
-            force_batches=2,
-        )
-        if nxt is None or not slices:
-            raise
-        logger.warning(
-            "gpt_api.chat adaptive L{}→{} after {} slices={}",
-            level,
-            nxt,
-            err,
-            len(slices),
-        )
-        parts: list[GptChatResult] = []
-        for i, slice_path in enumerate(slices, start=1):
-            new_paths = [slice_path if is_db_frames_path(p) else p for p in list(input_paths or [])]
-            acc = (
-                f"{accompanying}\n\n"
-                f"# SPLIT L{nxt} {i}/{len(slices)} — только uuid из "
-                f"{slice_path.name}. JSON ops на ВСЕ кадры ЭТОГО файла.\n"
-            )
-            part = await _chat_adaptive_1_2_4(
-                prompt=prompt,
-                accompanying=acc,
-                input_paths=new_paths,
-                system=system,
-                history=None,
-                model=model,
-                temperature=temperature,
-                timeout=timeout,
-                max_retries=max_retries,
-                xlsx_write_contract=xlsx_write_contract,
-                pack_kind=pack_kind,
-                level=nxt,
-                response_schema=response_schema,
-                on_delta=on_delta,
-            )
-            parts.append(part)
-        merged = _merge_packed_apply_ops([p.text for p in parts])
-        first = parts[0]
-        return GptChatResult(
-            text=merged,
-            model=first.model,
-            finish_reason="packed",
-            usage=sum_usage(*(p.usage for p in parts)),
-            raw={
-                **(first.raw or {}),
-                "packed_slices": len(parts),
-                "packed_chars": len(merged),
-                "adaptive_level": nxt,
-            },
-            response_id=first.response_id,
-        )
 
 
 async def chat(**kwargs: Any) -> GptChatResult:
@@ -2790,6 +2732,17 @@ async def chat(**kwargs: Any) -> GptChatResult:
     последовательные внешние операции получают разные id).
     """
     from app.services import llm_ledger
+    from app.services.llm_batch_recovery import (
+        batch_adapter,
+        batch_recovering,
+        recover_batch_failure,
+        resume_known_batches,
+    )
+
+    adapter = batch_adapter(kwargs)
+    resumed = await resume_known_batches(kwargs, chat)
+    if resumed is not None:
+        return resumed
 
     # Fallback prompt_version_hash: если call-site ничего не забиндил —
     # хэш prompt-аргумента внешнего вызова тем же модулем input_hash.
@@ -2808,8 +2761,17 @@ async def chat(**kwargs: Any) -> GptChatResult:
         pid, token = await _check_budget_before_call(kwargs)
         with llm_ledger.hold_reservation(pid, token):
             try:
-                return await _chat_unscoped(**kwargs)
-            except (GptApiError, ProviderCircuitOpen) as e:
+                result = await _chat_unscoped(**{**kwargs, "auto_pack": False})
+                if adapter is not None:
+                    adapter.validate(adapter.units, result)
+                return result
+            except Exception as e:
+                from app.services.adaptive_batching import is_control_exception
+
+                if is_control_exception(e) or batch_recovering():
+                    raise
+                if adapter is not None:
+                    return await recover_batch_failure(e, kwargs, chat)
                 fallback = provider_fallback(e, kwargs)
                 if fallback is None:
                     raise
@@ -2821,7 +2783,7 @@ async def chat(**kwargs: Any) -> GptChatResult:
                     fallback.model_id,
                 )
                 with use_override(fallback):
-                    return await _chat_unscoped(**kwargs)
+                    return await _chat_unscoped(**{**kwargs, "auto_pack": False})
 
 
 def provider_fallback(error: BaseException, kwargs: dict[str, Any]) -> Any:
@@ -2908,8 +2870,8 @@ async def _chat_unscoped(
 
     ``volume_complete``: True — после частичного apply-ops добрать остаток.
     По умолчанию выключено (None/False), чтобы не плодить десятки вызовов.
-    ``auto_pack``: схема 1→2→4: сначала один вызов на все кадры;
-    ошибка/обрез → этот кусок пополам; снова ошибка → ещё раз пополам (4).
+    ``auto_pack``: совместимый вход в общий semantic batch recovery;
+    ошибки делят пачку пополам до одного элемента при наличии адаптера.
     ``pack_kind``: явный ``img_pr`` | ``vo`` при force-split db_frames.
     ``response_schema``: контракт structured output (этап 5) — см.
     :class:`ResponseSchema`; включает контрактный режим вызова.

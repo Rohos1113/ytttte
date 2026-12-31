@@ -25,12 +25,20 @@ MAX_CELLS = 8
 MAX_UNIT_PROMPT_CHARS = 6000
 
 
+class MechanicScore(BaseModel):
+    id: str
+    score: float = Field(ge=0, le=100, strict=True)
+    reason: str
+
+
 class NodeCheckCell(BaseModel):
     """Вердикт по одной единице проверки."""
 
     unit: str = Field(description="Ключ единицы ровно как в промте: loc:f16, hero:c03, bg:f22")
     verdict: Literal["pass", "fail"]
     score: float | None = Field(default=None, ge=0.0, le=1.0)
+    score_percent: float | None = Field(default=None, ge=0.0, le=100.0)
+    mechanic_scores: list[MechanicScore] = Field(default_factory=list)
     prompt_match: bool = Field(
         default=True,
         description="Соответствует ли картинка промту, по которому её генерировали",

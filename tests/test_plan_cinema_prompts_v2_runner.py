@@ -23,7 +23,7 @@ async def test_runner_publishes_once_without_style_or_provider(monkeypatch, tmp_
     scene = SimpleNamespace(uuid="scene", number=1, image_prompt="old", attrs={"кадры": [{"id": "S1-K1"}]})
     project = SimpleNamespace(id=4, data_dir=tmp_path, meta={})
     session = SimpleNamespace(execute=AsyncMock(), commit=AsyncMock(), rollback=AsyncMock())
-    output = {"id": "S1-K1", "промт_картинки": "c12 start", "image_prompt_v2": {"status": "ready"}}
+    output = {"id": "S1-K1", "промт_картинки": "c12 start", "image_prompt": {"status": "ready"}}
     result = {
         "entries": [{"scene_uuid": "scene", "scene_number": 1, "cards": [output]}],
         "counts": {"ready": 1, "blocked": 0, "skipped": 0},

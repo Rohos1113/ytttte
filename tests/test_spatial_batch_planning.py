@@ -43,7 +43,7 @@ def scenes():
 
 
 @pytest.mark.asyncio
-async def test_cap_two_merge_and_final_cache_compatible(tmp_path, monkeypatch, scenes):
+async def test_cap_four_merge_and_final_cache_compatible(tmp_path, monkeypatch, scenes):
     active = maximum = 0
     gate = asyncio.Event()
     calls = []
@@ -53,7 +53,7 @@ async def test_cap_two_merge_and_final_cache_compatible(tmp_path, monkeypatch, s
         calls.append(group_scenes)
         active += 1
         maximum = max(maximum, active)
-        if active == 2:
+        if active == 4:
             gate.set()
         await gate.wait()
         await asyncio.sleep(0)
@@ -64,7 +64,7 @@ async def test_cap_two_merge_and_final_cache_compatible(tmp_path, monkeypatch, s
     ask = AsyncMock(return_value={"scenes": {str(n): f"loc{n}" for n in range(1, 5)}})
     path = tmp_path / "plan.json"
     result = await batch.load_batched_spatial_plan(path, scenes, [], ask)
-    assert maximum == 2 and len(calls) == 4 and ask.await_count == 1
+    assert maximum == 4 and len(calls) == 4 and ask.await_count == 1
     assert set(result["locations"]) == {"loc1", "loc2", "loc3", "loc4"}
     assert "SOURCE1" not in ask.await_args.args[0]
     never = AsyncMock(side_effect=AssertionError("No model call expected"))

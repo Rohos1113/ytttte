@@ -1,3 +1,4 @@
+import { readUserPrefs } from "./user-prefs.ts";
 
 export type CoverageLevel = "managed" | "observed" | "human_only";
 
@@ -20,10 +21,25 @@ export interface NodeCoverage {
   semantic_quality_verified?: boolean;
 }
 
+/** UI-подписи покрытия локализуются здесь: секция показывает их без обёртки t(). */
+function coverageLang(): "ru" | "en" {
+  try {
+    return readUserPrefs().lang === "en" ? "en" : "ru";
+  } catch {
+    return "ru";
+  }
+}
+
 export const COVERAGE_LEVEL_RU: Record<CoverageLevel, string> = {
   managed: "Под управлением",
   observed: "Под наблюдением",
   human_only: "Только человек",
+};
+
+const COVERAGE_LEVEL_EN: Record<CoverageLevel, string> = {
+  managed: "Managed",
+  observed: "Observed",
+  human_only: "Human only",
 };
 
 export const COVERAGE_LEVEL_CLASS: Record<CoverageLevel, string> = {
@@ -33,24 +49,34 @@ export const COVERAGE_LEVEL_CLASS: Record<CoverageLevel, string> = {
 };
 
 export function coverageLevelLabel(level: string): string {
-  return COVERAGE_LEVEL_RU[level as CoverageLevel] ?? "Неизвестно";
+  const map = coverageLang() === "en" ? COVERAGE_LEVEL_EN : COVERAGE_LEVEL_RU;
+  return map[level as CoverageLevel] ?? (coverageLang() === "en" ? "Unknown" : "Неизвестно");
 }
 
 export function coverageSummaryLine(summary: NodeCoverage["summary"] | null | undefined): string {
-  if (!summary) return "Покрытие не прочитано.";
-  return `управляется ${summary.managed} из ${summary.total}, наблюдается ${summary.observed}, только человек ${summary.human_only}`;
+  const en = coverageLang() === "en";
+  if (!summary) return en ? "Coverage not loaded." : "Покрытие не прочитано.";
+  return en
+    ? `managed ${summary.managed} of ${summary.total}, observed ${summary.observed}, human only ${summary.human_only}`
+    : `управляется ${summary.managed} из ${summary.total}, наблюдается ${summary.observed}, только человек ${summary.human_only}`;
 }
 
 export function forbiddenText(row: Pick<NodeCoverageRow, "forbidden" | "recovery">): string {
+  const en = coverageLang() === "en";
   if (row.recovery.actions.length > 0) {
     const n = row.recovery.cap_per_node;
-    return `Автоповтор разрешён: ${row.recovery.actions.join(", ")}${n ? `, не более ${n} за запуск` : ""}.`;
+    return en
+      ? `Auto-retry allowed: ${row.recovery.actions.join(", ")}${n ? `, at most ${n} per run` : ""}.`
+      : `Автоповтор разрешён: ${row.recovery.actions.join(", ")}${n ? `, не более ${n} за запуск` : ""}.`;
   }
   const f = row.forbidden;
   const text = f?.reason?.trim() || f?.meaning?.trim();
-  return text || "Причина запрета в реестре не указана.";
+  return text || (en ? "No reason for the restriction is listed in the registry." : "Причина запрета в реестре не указана.");
 }
 
 export function verifiesText(row: Pick<NodeCoverageRow, "verifies">): string {
-  return row.verifies.length ? row.verifies.join("; ") : "Только общий журнал попыток, проверки результата нет.";
+  if (row.verifies.length) return row.verifies.join("; ");
+  return coverageLang() === "en"
+    ? "Attempt journal only; no result checks."
+    : "Только общий журнал попыток, проверки результата нет.";
 }

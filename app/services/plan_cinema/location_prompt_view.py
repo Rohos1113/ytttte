@@ -49,6 +49,45 @@ def _direction(text: str) -> str | None:
     return next(iter(found)) if len(found) == 1 else None
 
 
+_LEADING_SIDE_PREFIX = re.compile(
+    # A lens-tilt adverb may precede the cardinal phrase ("Вниз и на восток…").
+    # It describes camera pitch; the first following cardinal remains the
+    # horizontal/side direction.
+    r"^\s*(?:(?:вниз|вверх|сверху|снизу|прямо)(?:\s+и)?\s+)?"
+    r"(?:по-прежнему\s+на|по|на|к|в)\s+",
+    re.IGNORECASE,
+)
+_LEADING_DIRECTION = re.compile(
+    r"(?P<northwest>north[ -]?west|северо[ -]?запад\w*|\bnw\b)"
+    r"|(?P<northeast>north[ -]?east|северо[ -]?восточ\w*|северо[ -]?восток\w*|\bne\b)"
+    r"|(?P<southwest>south[ -]?west|юго[ -]?запад\w*|\bsw\b)"
+    r"|(?P<southeast>south[ -]?east|юго[ -]?восточ\w*|юго[ -]?восток\w*|\bse\b)"
+    r"|(?P<north>\bnorth\b|\bсевер\w*|\bn\b)"
+    r"|(?P<south>\bsouth\b|\bюг\w*|\bюж\w*|\bs\b)"
+    r"|(?P<east>\beast\b|\bвосток\w*|\bвосточ\w*|\be\b)"
+    r"|(?P<west>\bwest\b|\bзапад\w*|\bw\b)",
+    re.IGNORECASE,
+)
+
+
+def _leading_side_direction(text: str) -> str | None:
+    """First cardinal in an explicit leading camera phrase, offsets included.
+
+    "На север с небольшим отклонением к востоку" uses the north panel; the
+    offset describes the lens angle, not another side. Subject-relative or
+    non-directional phrases ("На персонажа у двери", "Вниз…") stay unknown.
+    """
+    leading = re.split(r"[:;.\n]", str(text or ""), maxsplit=1)[0]
+    prefix = _LEADING_SIDE_PREFIX.match(leading)
+    if prefix is None:
+        return None
+    rest = leading[prefix.end():]
+    match = _LEADING_DIRECTION.search(rest)
+    if match is None:
+        return None
+    return match.lastgroup
+
+
 def canonical_orientations(location: Mapping[str, Any], *, strict: bool = False) -> dict[str, str]:
     """Return explicit upper/lower facing directions, never read object compass words."""
     mapping = location.get("view_orientations")
@@ -87,6 +126,31 @@ def canonical_orientations(location: Mapping[str, Any], *, strict: bool = False)
     return {}
 
 
+def location_view_side(location: Mapping[str, Any], camera_endpoint: Mapping[str, Any]) -> str | None:
+    """Which cardinal side's panel this camera uses; None if it cannot be known.
+
+    The chain matches frames by the side of the location they actually use:
+    north/south for the two-view sheet (diagonals inherit the panel they select
+    via the same leading-direction rule), and east/west for an exact lateral
+    camera. An oblique, unparsed direction has no single side and must not be
+    guessed.
+    """
+    if not isinstance(location, Mapping) or location.get("layout") != "two_views_9x16":
+        return None
+    try:
+        orientations = canonical_orientations(location)
+    except ValueError:
+        return None
+    raw = str(camera_endpoint.get("направление") or camera_endpoint.get("цель") or "").strip()
+    direction = _direction(raw)
+    if direction is None:
+        direction = _leading_side_direction(raw)
+    if direction is None:
+        return None
+    selected = next((panel for panel, facing in orientations.items() if facing in direction), None)
+    return orientations[selected] if selected is not None else direction
+
+
 def location_view_text(location: Mapping[str, Any], camera_endpoint: Mapping[str, Any], *, strict: bool = False, compact: bool = False) -> str:
     """Select textually; the complete original remains attached, never a crop.
 
@@ -98,12 +162,13 @@ def location_view_text(location: Mapping[str, Any], camera_endpoint: Mapping[str
             raise ValueError("location orientation: a perspective two-view source is required, not top-down")
         return ""
     orientations = canonical_orientations(location, strict=strict)
-    direction = _direction(str(camera_endpoint.get("направление") or camera_endpoint.get("цель") or ""))
-    if not orientations or direction is None:
+    raw_direction = str(camera_endpoint.get("направление") or camera_endpoint.get("цель") or "").strip()
+    direction = _direction(raw_direction)
+    if not orientations or (direction is None and not (compact and raw_direction)):
         if strict:
             raise ValueError("location orientation: current camera direction is not explicit")
         return ""
-    selected = next((panel for panel, facing in orientations.items() if facing in direction), None)
+    selected = next((panel for panel, facing in orientations.items() if direction is not None and facing in direction), None)
     if compact:
         # Historical keyword retained for callers; never emit compass shorthand.
         names = {"north": "север", "south": "юг", "east": "восток", "west": "запад",
@@ -116,6 +181,14 @@ def location_view_text(location: Mapping[str, Any], camera_endpoint: Mapping[str
             declarations.append(
                 f"На {label} изображении взгляд направлен на {names[facing]}: "
                 f"{names[left]} слева, {names[right]} справа, {names[far]} в глубине, {names[near]} ближе к зрителю.")
+        if direction is None:
+            # An audited reference mapping does not disappear when the shot uses
+            # an oblique or subject-relative direction outside the eight sectors.
+            # Preserve that direction instead of inventing exact screen axes.
+            return ("ОРИЕНТАЦИЯ РЕФЕРЕНСА ЛОКАЦИИ. " + " ".join(declarations)
+                    + " Направление камеры этого кадра из Шота: " + raw_direction
+                    + " Использовать полное исходное описание камеры; точные экранные стороны "
+                    "не выводятся из направлений панелей референса.")
         support = ({"upper": "Ориентир — верхнее изображение.", "lower": "Ориентир — нижнее изображение."}.get(selected or "")
                    or "Ориентиры — оба изображения; точного бокового вида среди них нет.")
         left, right, far, near = _SCREEN[direction]

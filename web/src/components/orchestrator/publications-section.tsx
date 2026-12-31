@@ -1,6 +1,7 @@
 "use client";
 import {useCallback, useEffect, useRef, useState} from "react";
 import {http} from "@/lib/api";
+import {useT} from "@/i18n/provider";
 
 // Публикации как у заказчика: шаг «Публикация» выкладывает ролик сразу на все площадки,
 // где его ещё нет (профиль MoreLogin), и пишет ссылки в проект. Здесь только состояние;
@@ -15,6 +16,7 @@ interface PublicationFacts {
 }
 
 export function PublicationsSection({projectId}: {projectId: number | null}) {
+  const t = useT("orch-extra");
   const project = projectId ?? 0;
   const [facts, setFacts] = useState<PublicationFacts | null>(null);
   const [error, setError] = useState("");
@@ -47,22 +49,22 @@ export function PublicationsSection({projectId}: {projectId: number | null}) {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [load, project]);
 
-  if (!projectId) return <p className="mt-3 text-xs text-white/50">Выберите проект, чтобы увидеть публикации.</p>;
+  if (!projectId) return <p className="mt-3 text-xs text-white/50">{t("Выберите проект, чтобы увидеть публикации.")}</p>;
   const done = facts ? facts.platforms.filter((p) => p.published).length : 0;
   return (
     <section data-testid="publications-panel" className="mt-3 space-y-2 rounded border border-white/10 p-2 text-xs text-white/80">
-      <h4>Публикации{facts ? ` · ${done} из ${facts.platforms.length}` : ""}</h4>
+      <h4>{t("Публикации")}{facts ? <> · {t("{done} из {total}", {done, total: facts.platforms.length})}</> : ""}</h4>
       {facts && !facts.publish_enabled && (
         <p role="status" className="text-amber-200">
-          Автопубликация выключена в настройках сервера: шаг «Публикация» ничего не выложит.
+          {t("Автопубликация выключена в настройках сервера: шаг «Публикация» ничего не выложит.")}
         </p>
       )}
       {facts?.accounts_error && <p role="status" className="text-amber-200">{facts.accounts_error}</p>}
-      {facts && !facts.video && <p className="text-white/50">Финального видео пока нет.</p>}
+      {facts && !facts.video && <p className="text-white/50">{t("Финального видео пока нет.")}</p>}
       {facts?.video && (
         <p className="text-white/50">
-          <a className="underline" href={facts.video.url} target="_blank" rel="noreferrer">Готовый ролик</a>
-          {" "}· подпись: {facts.caption.slice(0, 80) || "пусто"}
+          <a className="underline" href={facts.video.url} target="_blank" rel="noreferrer">{t("Готовый ролик")}</a>
+          {" "}· {t("подпись: {caption}", {caption: facts.caption.slice(0, 80) || t("пусто")})}
         </p>
       )}
       <ul className="space-y-1">
@@ -70,7 +72,7 @@ export function PublicationsSection({projectId}: {projectId: number | null}) {
           <li key={p.platform} className="rounded border border-white/10 px-1.5 py-1">
             <span className="font-medium">{p.title}</span>
             {" · "}
-            {p.published ? <span className="text-emerald-300">опубликовано</span> : "не опубликовано"}
+            {p.published ? <span className="text-emerald-300">{t("опубликовано")}</span> : t("не опубликовано")}
             {p.account && <span className="text-white/50"> · {p.account}</span>}
             {p.post_url && (
               <div><a className="underline" href={p.post_url} target="_blank" rel="noreferrer">{p.post_url}</a></div>
@@ -80,11 +82,10 @@ export function PublicationsSection({projectId}: {projectId: number | null}) {
       </ul>
       {facts && facts.pending.length > 0 && facts.video && (
         <p className="text-white/50">
-          Опубликовать можно из чата «ИИ-агент»: попросите «опубликуй ролик», агент покажет карточку
-          со всеми площадками без публикации, и ролик уйдёт только после вашего подтверждения.
+          {t("Опубликовать можно из чата «ИИ-агент»: попросите «опубликуй ролик», агент покажет карточку со всеми площадками без публикации, и ролик уйдёт только после вашего подтверждения.")}
         </p>
       )}
-      {error && <p role="alert" className="text-amber-200">{error}</p>}
+      {error && <p role="alert" className="text-amber-200">{t(error)}</p>}
     </section>
   );
 }

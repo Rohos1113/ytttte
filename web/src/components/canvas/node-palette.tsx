@@ -33,6 +33,11 @@ import {
 } from "@/lib/node-catalog";
 import { groupHue } from "@/lib/group-color";
 import { errorMessageFromUnknown } from "@/lib/error-message";
+import {
+  groupMatchesPipelineMode,
+  groupPipelineModeBadge,
+  useProjectMode,
+} from "@/hooks/use-pipeline-mode";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -44,6 +49,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { useFormat, useT } from "@/i18n/provider";
 import { GroupPreview } from "./group-preview";
 import { LibraryBrowser, LibrarySwitch, RUBIK, type LibrarySource } from "./library-nodes-tab";
 
@@ -64,17 +70,24 @@ export function NodePalette({
   getSelectedNodeIds: () => string[];
   onPersistCanvas?: () => Promise<void> | void;
 }) {
+  const t = useT("canvas");
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<LibrarySource>("builtin");
   const [search, setSearch] = useState("");
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const projectMode = useProjectMode(projectId);
 
+  // Сервер режет список по режиму проекта (?pipeline_mode=); groups «both» подходят всем.
   const nodeGroups = useQuery({
-    queryKey: ["node-groups"],
-    queryFn: api.listNodeGroups,
+    queryKey: ["node-groups", projectMode],
+    queryFn: () => api.listNodeGroups(projectMode),
     staleTime: 60_000,
   });
+  const compatibleGroups = useMemo(
+    () => (nodeGroups.data ?? []).filter((g) => groupMatchesPipelineMode(g.pipeline_mode, projectMode)),
+    [nodeGroups.data, projectMode],
+  );
 
   const addable = useMemo(
     () =>
@@ -110,21 +123,21 @@ export function NodePalette({
 
   const insertGroup = async (groupId: string) => {
     if (!projectId) {
-      toast.error("Сначала выбери проект");
+      toast.error(t("Сначала выбери проект"));
       return;
     }
     try {
       const res = await api.insertNodeGroup(projectId, groupId);
       await qc.invalidateQueries({ queryKey: ["project", projectId] });
       await qc.invalidateQueries({ queryKey: ["project-run", projectId] });
-      toast.success(`Группа вставлена: ${res.nodes.length} нод после «${res.after}»`);
+      toast.success(t("Группа вставлена: {n} нод после «{after}»", { n: res.nodes.length, after: res.after }));
       setOpen(false);
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
     }
   };
 
-  const groups = (nodeGroups.data ?? []).filter(matchGroup);
+  const groups = compatibleGroups.filter(matchGroup);
   const effectiveGroupId =
     selectedGroupId && groups.some((g) => g.id === selectedGroupId)
       ? selectedGroupId
@@ -144,22 +157,22 @@ export function NodePalette({
         <button
           type="button"
           className="inline-flex h-8 w-[34px] items-center justify-center rounded-lg border border-transparent bg-transparent text-muted-foreground transition-all duration-150 hover:border-white/8 hover:bg-white/5 hover:text-foreground [&_svg]:size-4"
-          title="Добавить"
-          aria-label="Добавить"
+          title={t("Добавить")}
+          aria-label={t("Добавить")}
         >
           <Plus className="h-4 w-4" />
         </button>
       </DialogTrigger>
       <DialogContent className="flex h-[640px] max-h-[88vh] w-[960px] max-w-[94vw] flex-col gap-0 overflow-hidden rounded-[14px] border-white/[0.08] bg-[rgba(24,24,28,0.96)] p-0 text-white" style={{ fontFamily: RUBIK }}>
         <div className="flex shrink-0 items-center gap-4 border-b border-white/10 px-4 py-3 pr-12">
-          <DialogTitle className="text-[15px] font-medium">Библиотека</DialogTitle>
+          <DialogTitle className="text-[15px] font-medium">{t("Библиотека")}</DialogTitle>
           <LibrarySwitch value={tab} onChange={setTab} />
           <div className="relative ml-auto w-[240px]">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-white/45" />
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Поиск по названию и описанию…"
+              placeholder={t("Поиск по названию и описанию…")}
               className="h-9 rounded-none border-white/10 bg-black/30 pl-8 text-[13px]"
             />
           </div>
@@ -172,7 +185,7 @@ export function NodePalette({
             query={query}
             addable={addable}
             matchNode={matchNode}
-            myGroups={(nodeGroups.data ?? []).filter((g) => !g.builtin)}
+            myGroups={compatibleGroups.filter((g) => !g.builtin)}
             matchGroup={matchGroup}
             onOpenGroup={(id) => {
               setSelectedGroupId(id);
@@ -185,6 +198,7 @@ export function NodePalette({
             groups={groups}
             loading={nodeGroups.isLoading}
             projectId={projectId}
+            projectMode={projectMode}
             selectedGroupId={effectiveGroupId}
             onSelectGroup={setSelectedGroupId}
             getSelectedNodeIds={getSelectedNodeIds}
@@ -203,10 +217,32 @@ export function NodePalette({
 
 /* ── Группы ───────────────────────────────────────────────────────────── */
 
+/** Бейдж механики группы: v1 / v2 / v1+v2 (обе). */
+export function GroupModeBadge({ mode }: { mode?: string | null }) {
+  const t = useT("canvas");
+  const label = groupPipelineModeBadge(mode);
+  return (
+    <span
+      title={label === "v1+v2" ? t("Подходит для v1 и v2") : t("Только для {mode}", { mode: label })}
+      className={cn(
+        "shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide",
+        mode === "v1"
+          ? "border-cyan-400/35 bg-cyan-500/10 text-cyan-200"
+          : mode === "v2"
+            ? "border-violet-400/35 bg-violet-500/10 text-violet-200"
+            : "border-zinc-400/25 bg-white/[0.04] text-zinc-300",
+      )}
+    >
+      {label}
+    </span>
+  );
+}
+
 function GroupsTab({
   groups,
   loading,
   projectId,
+  projectMode,
   selectedGroupId,
   onSelectGroup,
   getSelectedNodeIds,
@@ -217,6 +253,7 @@ function GroupsTab({
   groups: NodeGroupSummary[];
   loading: boolean;
   projectId: number | null;
+  projectMode: "v1" | "v2";
   selectedGroupId: string | null;
   onSelectGroup: (id: string | null) => void;
   getSelectedNodeIds: () => string[];
@@ -224,6 +261,7 @@ function GroupsTab({
   onInsert: (groupId: string) => Promise<void>;
   onChanged: () => void;
 }) {
+  const t = useT("canvas");
   const [creating, setCreating] = useState(false);
 
   const customGroups = groups.filter((g) => !g.builtin);
@@ -246,7 +284,8 @@ function GroupsTab({
         onClick={() => onSelectGroup(g.id)}
       >
         <div className="flex items-center gap-1.5">
-          <span className="truncate text-xs font-semibold">{g.title}</span>
+          <span className="truncate text-xs font-semibold">{t(g.title)}</span>
+          <GroupModeBadge mode={g.pipeline_mode} />
           <span
             className={cn(
               "shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-medium",
@@ -255,12 +294,12 @@ function GroupsTab({
                 : "border-teal-400/30 bg-teal-500/10 text-teal-300",
             )}
           >
-            {g.builtin ? "встроенная" : "своя"}
+            {g.builtin ? t("встроенная") : t("своя")}
           </span>
         </div>
         <div className="mt-0.5 text-[10px] text-muted-foreground">
           {NODE_CATEGORY_LABELS[g.category as NodeCategory] ?? g.category} ·{" "}
-          {g.node_count} нод
+          {t("{n} нод", { n: g.node_count })}
         </div>
       </button>
     );
@@ -271,6 +310,13 @@ function GroupsTab({
       <div className="flex w-[300px] shrink-0 flex-col border-r border-white/10">
       <ScrollArea className="min-h-0 flex-1">
         <div className="flex flex-col gap-2 p-2">
+          <div className="rounded-lg border border-white/10 bg-black/25 px-2.5 py-1.5 text-[10px] leading-snug text-muted-foreground">
+            {t("Показаны группы для механики проекта:")}{" "}
+            <span className="font-semibold text-white/85">
+              {projectMode === "v2" ? t("v2 · Режиссёрский монтаж") : t("v1 · Классика")}
+            </span>
+            {" "}{t("(подходят v1+v2 и совпадающие).")}
+          </div>
           {creating ? (
             <CreateGroupForm
               projectId={projectId}
@@ -293,11 +339,10 @@ function GroupsTab({
               <PackagePlus className="h-4 w-4 shrink-0" />
               <span>
                 <span className="block font-medium">
-                  Сохранить выделение как группу
+                  {t("Сохранить выделение как группу")}
                 </span>
                 <span className="mt-0.5 block text-[10px] text-muted-foreground">
-                  Выдели ноды рамкой (правая кнопка мыши) — в группу уйдут типы,
-                  промты, конфиги, позиции и связи.
+                  {t("Выдели ноды рамкой (правая кнопка мыши) — в группу уйдут типы, промты, конфиги, позиции и связи.")}
                 </span>
               </span>
             </button>
@@ -310,14 +355,14 @@ function GroupsTab({
           )}
           {!loading && groups.length === 0 && (
             <div className="px-2 py-6 text-center text-xs text-muted-foreground">
-              Групп нет — сохрани первую из выделения.
+              {t("Групп нет — сохрани первую из выделения.")}
             </div>
           )}
 
           {customGroups.length > 0 && (
             <div className="flex flex-col gap-1.5">
               <div className="px-1 pt-1 text-[10px] font-semibold uppercase tracking-wider text-teal-300/80">
-                Мои группы · {customGroups.length}
+                {t("Мои группы · {n}", { n: customGroups.length })}
               </div>
               {customGroups.map(renderGroupCard)}
             </div>
@@ -326,7 +371,7 @@ function GroupsTab({
           {builtinGroups.length > 0 && (
             <div className="flex flex-col gap-1.5">
               <div className="px-1 pt-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Встроенные шаблоны · {builtinGroups.length}
+                {t("Встроенные шаблоны · {n}", { n: builtinGroups.length })}
               </div>
               {builtinGroups.map(renderGroupCard)}
             </div>
@@ -340,15 +385,16 @@ function GroupsTab({
           <GroupDetailPane
             key={selectedGroupId}
             groupId={selectedGroupId}
+            projectMode={projectMode}
             onInsert={onInsert}
             onChanged={onChanged}
             onDeleted={() => onSelectGroup(null)}
           />
         ) : (
           <div className="flex h-full items-center justify-center text-center text-[11px] text-muted-foreground">
-            Кликни по группе слева,
+            {t("Кликни по группе слева,")}
             <br />
-            чтобы посмотреть её дизайн
+            {t("чтобы посмотреть её дизайн")}
           </div>
         )}
       </div>
@@ -358,15 +404,19 @@ function GroupsTab({
 
 function GroupDetailPane({
   groupId,
+  projectMode,
   onInsert,
   onChanged,
   onDeleted,
 }: {
   groupId: string;
+  projectMode: "v1" | "v2";
   onInsert: (groupId: string) => Promise<void>;
   onChanged: () => void;
   onDeleted: () => void;
 }) {
+  const t = useT("canvas");
+  const fmt = useFormat();
   const detail = useQuery({
     queryKey: ["node-group", groupId],
     queryFn: () => api.getNodeGroup(groupId),
@@ -387,17 +437,18 @@ function GroupDetailPane({
   if (!g) {
     return (
       <div className="flex h-full items-center justify-center text-xs text-destructive">
-        Не удалось загрузить группу.
+        {t("Не удалось загрузить группу.")}
       </div>
     );
   }
   const hue = groupHue(g.id);
+  const modeCompatible = groupMatchesPipelineMode(g.pipeline_mode, projectMode);
 
   const doDelete = async () => {
     setBusy(true);
     try {
       await api.deleteNodeGroup(g.id);
-      toast.success(`Группа «${g.title}» удалена`);
+      toast.success(t("Группа «{name}» удалена", { name: t(g.title) }));
       onChanged();
       onDeleted();
     } catch (e) {
@@ -418,7 +469,8 @@ function GroupDetailPane({
                 className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
                 style={{ background: `hsl(${hue} 80% 62%)` }}
               />
-              <span className="truncate text-sm font-semibold">{g.title}</span>
+              <span className="truncate text-sm font-semibold">{t(g.title)}</span>
+              <GroupModeBadge mode={g.pipeline_mode} />
               <span
                 className={cn(
                   "rounded-full border px-1.5 py-0.5 text-[9px] font-medium",
@@ -427,15 +479,15 @@ function GroupDetailPane({
                     : "border-teal-400/30 bg-teal-500/10 text-teal-300",
                 )}
               >
-                {g.builtin ? "встроенная" : "своя"}
+                {g.builtin ? t("встроенная") : t("своя")}
               </span>
             </div>
             <div className="mt-1 text-[10px] text-muted-foreground">
               {NODE_CATEGORY_LABELS[g.category as NodeCategory] ?? g.category} ·{" "}
-              {g.nodes.length} нод · вставляется после «
-              {g.default_after_type || "хвоста цепочки"}»
+              {t("{n} нод", { n: g.nodes.length })} · {t("режим:")} {groupPipelineModeBadge(g.pipeline_mode)} ·
+              {t("вставляется после «{after}»", { after: g.default_after_type || t("хвоста цепочки") })}
               {g.updated_at
-                ? ` · обновлена ${new Date(g.updated_at).toLocaleString("ru-RU")}`
+                ? " · " + t("обновлена {date}", { date: fmt.dateTime(g.updated_at) })
                 : ""}
             </div>
           </div>
@@ -448,7 +500,7 @@ function GroupDetailPane({
                 onClick={() => setEditing(true)}
               >
                 <Pencil className="h-3 w-3" />
-                Изменить
+                {t("Изменить")}
               </Button>
               <Button
                 size="sm"
@@ -476,36 +528,34 @@ function GroupDetailPane({
           <>
             {g.description && (
               <p className="text-xs leading-relaxed text-muted-foreground">
-                {g.description}
+                {t(g.description)}
               </p>
             )}
 
             <div>
               <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Дизайн группы
+                {t("Дизайн группы")}
               </div>
               <GroupPreview detail={g} />
               <div className="mt-1 text-[9px] text-muted-foreground">
-                <span className="text-teal-400">вход</span> — ноды, принимающие
-                связь от канваса · <span className="text-sky-400">выход</span> —
-                нода, от которой уходит дальше ·{" "}
-                <span className="text-teal-400">Ок</span>/
-                <span className="text-red-400">Не ок</span> — ветки проверок
+                <span className="text-teal-400">{t("вход")}</span> — {t("ноды, принимающие связь от канваса")} · <span className="text-sky-400">{t("выход")}</span> — {t("нода, от которой уходит дальше")} ·{" "}
+                <span className="text-teal-400">{t("Ок")}</span>/
+                <span className="text-red-400">{t("Не ок")}</span> — {t("ветки проверок")}
               </div>
             </div>
 
             <div>
               <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Состав ({g.nodes.length})
+                {t("Состав ({n})", { n: g.nodes.length })}
               </div>
               <div className="flex flex-wrap gap-1">
                 {g.nodes.map((n) => (
                   <span
                     key={n.key}
-                    title={n.description || n.label}
+                    title={n.description ? t(n.description) : t(n.label)}
                     className="rounded-full border border-white/10 bg-black/30 px-2 py-0.5 text-[10px] text-muted-foreground"
                   >
-                    {n.label}
+                    {t(n.label)}
                     {n.prompt_variant ? (
                       <span className="ml-1 text-violet-300">
                         · {n.prompt_variant}
@@ -519,8 +569,7 @@ function GroupDetailPane({
             {confirmDelete ? (
               <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-3">
                 <div className="text-xs text-destructive">
-                  Удалить группу «{g.title}»? Ноды, уже стоящие на канвасах
-                  проектов, останутся на месте.
+                  {t("Удалить группу «{name}»? Ноды, уже стоящие на канвасах проектов, останутся на месте.", { name: t(g.title) })}
                 </div>
                 <div className="mt-2 flex gap-1.5">
                   <Button
@@ -535,7 +584,7 @@ function GroupDetailPane({
                     ) : (
                       <Trash2 className="h-3 w-3" />
                     )}
-                    Удалить группу
+                    {t("Удалить группу")}
                   </Button>
                   <Button
                     size="sm"
@@ -544,28 +593,40 @@ function GroupDetailPane({
                     disabled={busy}
                     onClick={() => setConfirmDelete(false)}
                   >
-                    Отмена
+                    {t("Отмена")}
                   </Button>
                 </div>
               </div>
             ) : (
               !editing && (
-                <Button
-                  size="sm"
-                  className="h-9 w-full gap-1.5 text-xs"
-                  disabled={busy}
-                  onClick={() => {
-                    setBusy(true);
-                    void onInsert(g.id).finally(() => setBusy(false));
-                  }}
-                >
-                  {busy ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Boxes className="h-3.5 w-3.5" />
+                <>
+                  {!modeCompatible && (
+                    <div className="rounded-lg border border-amber-400/35 bg-amber-500/10 px-2.5 py-2 text-[10px] leading-snug text-amber-200">
+                      {t("Группа только для {mode}, а проект работает в {project}. Сервер отклонит вставку (409) — выберите совместимую группу или «без группы».", { mode: groupPipelineModeBadge(g.pipeline_mode), project: projectMode })}
+                    </div>
                   )}
-                  Вставить группу на канвас
-                </Button>
+                  <Button
+                    size="sm"
+                    className="h-9 w-full gap-1.5 text-xs"
+                    disabled={busy || !modeCompatible}
+                    title={
+                      modeCompatible
+                        ? undefined
+                        : t("Группа только для {mode}; проект — {project}", { mode: groupPipelineModeBadge(g.pipeline_mode), project: projectMode })
+                    }
+                    onClick={() => {
+                      setBusy(true);
+                      void onInsert(g.id).finally(() => setBusy(false));
+                    }}
+                  >
+                    {busy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Boxes className="h-3.5 w-3.5" />
+                    )}
+                    {t("Вставить группу на канвас")}
+                  </Button>
+                </>
               )
             )}
           </>
@@ -588,13 +649,14 @@ function EditGroupForm({
   setBusy: (v: boolean) => void;
   onDone: (saved: boolean) => void;
 }) {
+  const t = useT("canvas");
   const [title, setTitle] = useState(group.title);
   const [description, setDescription] = useState(group.description);
   const [category, setCategory] = useState(group.category);
 
   const save = async () => {
     if (!title.trim()) {
-      toast.error("Название не может быть пустым");
+      toast.error(t("Название не может быть пустым"));
       return;
     }
     setBusy(true);
@@ -604,7 +666,7 @@ function EditGroupForm({
         description: description.trim(),
         category,
       });
-      toast.success("Группа обновлена");
+      toast.success(t("Группа обновлена"));
       onDone(true);
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
@@ -616,19 +678,19 @@ function EditGroupForm({
   return (
     <div className="flex flex-col gap-2 rounded-xl border border-teal-400/30 bg-teal-400/5 p-3">
       <div className="text-[10px] font-semibold uppercase tracking-wider text-teal-300">
-        Редактирование группы
+        {t("Редактирование группы")}
       </div>
       <Input
         value={title}
         onChange={(e) => setTitle(e.target.value)}
-        placeholder="Название группы"
+        placeholder={t("Название группы")}
         className="h-8 text-xs"
         autoFocus
       />
       <Textarea
         value={description}
         onChange={(e) => setDescription(e.target.value)}
-        placeholder="Описание — что делает связка"
+        placeholder={t("Описание — что делает связка")}
         className="min-h-[64px] text-xs"
       />
       <CategoryPicker value={category} onChange={setCategory} />
@@ -644,7 +706,7 @@ function EditGroupForm({
           ) : (
             <Check className="h-3 w-3" />
           )}
-          Сохранить
+          {t("Сохранить")}
         </Button>
         <Button
           size="sm"
@@ -653,7 +715,7 @@ function EditGroupForm({
           disabled={busy}
           onClick={() => onDone(false)}
         >
-          Отмена
+          {t("Отмена")}
         </Button>
       </div>
     </div>
@@ -671,6 +733,7 @@ function CreateGroupForm({
   onPersistCanvas?: () => Promise<void> | void;
   onDone: (created: boolean, createdGroup?: NodeGroupSummary) => void;
 }) {
+  const t = useT("canvas");
   const qc = useQueryClient();
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -679,16 +742,16 @@ function CreateGroupForm({
 
   const submit = async () => {
     if (!projectId) {
-      toast.error("Сначала выбери проект");
+      toast.error(t("Сначала выбери проект"));
       return;
     }
     const nodeIds = getSelectedNodeIds();
     if (nodeIds.length === 0) {
-      toast.error("Ничего не выделено — выдели ноды рамкой (правая кнопка мыши)");
+      toast.error(t("Ничего не выделено — выдели ноды рамкой (правая кнопка мыши)"));
       return;
     }
     if (!title.trim()) {
-      toast.error("Введи название группы");
+      toast.error(t("Введи название группы"));
       return;
     }
     setBusy(true);
@@ -706,7 +769,7 @@ function CreateGroupForm({
         g,
         ...(prev ?? []).filter((x) => x.id !== g.id),
       ]);
-      toast.success(`Группа «${g.title}» сохранена (${g.node_count} нод)`);
+      toast.success(t("Группа «{name}» сохранена ({n} нод)", { name: g.title, n: g.node_count }));
       onDone(true, g);
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
@@ -718,19 +781,19 @@ function CreateGroupForm({
   return (
     <div className="flex flex-col gap-1.5 rounded-xl border border-teal-400/30 bg-teal-400/5 p-2.5">
       <div className="text-[10px] font-semibold uppercase tracking-wider text-teal-300">
-        Новая группа из выделения
+        {t("Новая группа из выделения")}
       </div>
       <Input
         value={title}
         onChange={(e) => setTitle(e.target.value)}
-        placeholder="Название (например «Моя связка GPT»)"
+        placeholder={t("Название (например «Моя связка GPT»)")}
         className="h-7 text-xs"
         autoFocus
       />
       <Textarea
         value={description}
         onChange={(e) => setDescription(e.target.value)}
-        placeholder="Описание — что делает связка (необязательно)"
+        placeholder={t("Описание — что делает связка (необязательно)")}
         className="min-h-[48px] text-xs"
       />
       <CategoryPicker value={category} onChange={setCategory} />
@@ -746,7 +809,7 @@ function CreateGroupForm({
           ) : (
             <Check className="h-3 w-3" />
           )}
-          Создать группу
+          {t("Создать группу")}
         </Button>
         <Button
           size="sm"
@@ -755,7 +818,7 @@ function CreateGroupForm({
           disabled={busy}
           onClick={() => onDone(false)}
         >
-          Отмена
+          {t("Отмена")}
         </Button>
       </div>
     </div>
@@ -773,9 +836,10 @@ function CategoryPicker({
   value: string;
   onChange: (cat: string) => void;
 }) {
+  const t = useT("canvas");
   const [open, setOpen] = useState(false);
   const label =
-    NODE_CATEGORY_LABELS[value as NodeCategory] ?? value ?? "Категория";
+    NODE_CATEGORY_LABELS[value as NodeCategory] ?? value ?? t("Категория");
   return (
     <div className="rounded-md border border-white/10 bg-black/30">
       <button
@@ -783,7 +847,7 @@ function CategoryPicker({
         className="flex h-7 w-full items-center justify-between px-2 text-xs"
         onClick={() => setOpen((v) => !v)}
       >
-        <span className="text-muted-foreground">Категория:</span>
+        <span className="text-muted-foreground">{t("Категория:")}</span>
         <span className="font-medium">{label}</span>
         <span className="text-muted-foreground">{open ? "▴" : "▾"}</span>
       </button>

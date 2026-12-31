@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import Frame, Project
 from app.orchestrator.steps.generate_images import (
     _XLSX_ROWS_PERSONS,
+    _find_ref_file,
     _find_ref_file_any,
     _parse_ref_ids,
     _resolve_plan_sheet,
@@ -36,7 +37,11 @@ from app.services.montage_coverage_ops import (
     COVERAGE_VISUAL_TYPE_CHOICES,
     stitch_choices_for_ui,
 )
-from app.services.montage_frame_refs import REF_KINDS, manual_refs_for_board
+from app.services.montage_frame_refs import (
+    REF_KINDS,
+    hidden_ref_ids,
+    manual_refs_for_board,
+)
 from app.services.plan_shot2 import (
     MIN_SHOT2_VIDEO_PROMPT_LEN,
     ROW_IMAGE_PROMPT_2_V8,
@@ -156,6 +161,24 @@ def _character_refs_for_ids(
 
 _SHOT_REF_CODE_RE = re.compile(r"\b([ci]\d{2})\b", re.IGNORECASE)
 
+_USED_REF_LOCATION_RE = re.compile(r"^Image\s+(\d+)\s*[—–-]\s*локация\b")
+_USED_REF_CHARACTER_RE = re.compile(
+    r"^Image\s+(\d+)\s*[—–-]\s*внешность\s+(\S+)(?:\s+«([^»]*)»)?"
+)
+_USED_REF_ITEM_RE = re.compile(
+    r"^Image\s+(\d+)\s*[—–-]\s*предмет\s+(\S+)(?:\s+«([^»]*)»)?"
+)
+_USED_REF_PREVIOUS_RE = re.compile(
+    r"^Image\s+(\d+)\s*[—–-]\s*прошлый кадр\s+(.+?)(?:\s+\(|$)"
+)
+_USED_REF_KIND_ORDER = {
+    "location": 0,
+    "character": 1,
+    "item": 2,
+    "previous": 3,
+    "other": 4,
+}
+
 
 def _shot_still_path(data_dir: Path, shot_id: str) -> Path | None:
     """Картинка шота: images/<Sx-Ky>.png (или scenes/, shots/), пока нет — None."""
@@ -171,6 +194,223 @@ def _shot_still_path(data_dir: Path, shot_id: str) -> Path | None:
             if candidate.is_file():
                 return candidate
     return None
+
+
+def _shot_used_refs(
+    item: dict[str, Any],
+    *,
+    data_dir: Path,
+    chars_dir: Path,
+    items_dir: Path,
+    char_names: dict[str, str],
+    item_names: dict[str, str],
+    file_cache: dict[tuple[str, str, str], Path | None] | None = None,
+    lit_locations: dict[str, Path] | None = None,
+) -> list[dict[str, Any]]:
+    """Рефы, реально перечисленные в Image 1…N промтов START/END шота."""
+    image_prompt = (
+        item.get("image_prompt") if isinstance(item.get("image_prompt"), dict) else {}
+    )
+
+    def resolve(key: tuple[str, str, str], load: Any) -> Path | None:
+        if file_cache is None:
+            return load()
+        if key not in file_cache:
+            file_cache[key] = load()
+        return file_cache[key]
+
+    out: list[dict[str, Any]] = []
+    by_key: dict[str, dict[str, Any]] = {}
+    for phase in ("start", "end"):
+        state = image_prompt.get(phase)
+        if not isinstance(state, dict):
+            continue
+        descriptions = state.get("reference_descriptions")
+        if not isinstance(descriptions, list):
+            continue
+        location = state.get("location") if isinstance(state.get("location"), dict) else {}
+        shot_data = state.get("shot_data") if isinstance(state.get("shot_data"), dict) else {}
+        chain = (
+            shot_data.get("reference_chain")
+            if isinstance(shot_data.get("reference_chain"), dict)
+            else {}
+        )
+        previous = (
+            chain.get("previous") if isinstance(chain.get("previous"), dict) else {}
+        )
+        for raw_line in descriptions:
+            if not isinstance(raw_line, str):
+                continue
+            line = raw_line.strip()
+            if not line:
+                continue
+            entry: dict[str, Any] | None = None
+            location_match = _USED_REF_LOCATION_RE.match(line)
+            character_match = _USED_REF_CHARACTER_RE.match(line)
+            item_match = _USED_REF_ITEM_RE.match(line)
+            previous_match = _USED_REF_PREVIOUS_RE.match(line)
+            if location_match:
+                loc_code = str(
+                    location.get("location_id") or location.get("code") or ""
+                ).strip()
+                raw_path = str(location.get("path") or "").strip()
+                image_path: Path | None = None
+                if raw_path:
+                    image_path = Path(raw_path)
+                    if not image_path.is_absolute():
+                        image_path = data_dir / image_path
+                # Images substitutes the current lit file for the saved base sheet.
+                location_id = str(location.get("location_id") or "")
+                image_path = (lit_locations or {}).get(location_id, image_path)
+                name = str(item.get("место") or loc_code or "локация").strip()
+                entry = {
+                    "key": f"location:{loc_code.lower() or raw_path or name.lower()}",
+                    "kind": "location",
+                    "code": loc_code,
+                    "name": name,
+                    "image_url": _preview_url(image_path),
+                    "description": line,
+                    "image_index": int(location_match.group(1)),
+                }
+            elif character_match:
+                code = character_match.group(2).strip().lower()
+                image_path = resolve(
+                    ("character", code, ""),
+                    lambda c=code: _find_ref_file_any(chars_dir, c)
+                    or _find_ref_file(chars_dir, c),
+                )
+                name = (
+                    char_names.get(code)
+                    or character_match.group(3)
+                    or code
+                ).strip()
+                entry = {
+                    "key": f"character:{code}",
+                    "kind": "character",
+                    "code": code,
+                    "name": name,
+                    "image_url": _preview_url(image_path),
+                    "description": line,
+                    "image_index": int(character_match.group(1)),
+                }
+            elif item_match:
+                code = item_match.group(2).strip().lower()
+                image_path = resolve(
+                    ("item", code, ""),
+                    lambda c=code: _find_ref_file_any(items_dir, c)
+                    or _find_ref_file(items_dir, c),
+                )
+                name = (item_names.get(code) or item_match.group(3) or code).strip()
+                entry = {
+                    "key": f"item:{code}",
+                    "kind": "item",
+                    "code": code,
+                    "name": name,
+                    "image_url": _preview_url(image_path),
+                    "description": line,
+                    "image_index": int(item_match.group(1)),
+                }
+            elif previous_match:
+                previous_name = previous_match.group(2).strip()
+                previous_shot = str(previous.get("shot_id") or "").strip()
+                previous_phase = str(previous.get("phase") or "start").strip().lower()
+                if previous_phase not in ("start", "end"):
+                    previous_phase = "start"
+                if not previous_shot:
+                    parts = previous_name.split()
+                    previous_shot = parts[0] if parts else ""
+                    if "END" in previous_name.upper():
+                        previous_phase = "end"
+                still_id = (
+                    f"{previous_shot}-END" if previous_phase == "end" else previous_shot
+                )
+                image_path = (
+                    resolve(
+                        ("previous", still_id.lower(), previous_phase),
+                        lambda s=still_id: _shot_still_path(data_dir, s),
+                    )
+                    if still_id
+                    else None
+                )
+                entry = {
+                    "key": (
+                        f"previous:{previous_shot.lower()}:{previous_phase}"
+                        if previous_shot
+                        else f"previous:{previous_name.lower()}"
+                    ),
+                    "kind": "previous",
+                    "code": previous_shot,
+                    "name": previous_name,
+                    "image_url": _preview_url(image_path),
+                    "description": line,
+                    "image_index": int(previous_match.group(1)),
+                }
+            else:
+                index_match = re.match(r"^Image\s+(\d+)\b", line, re.IGNORECASE)
+                entry = {
+                    "key": f"other:{line.lower()}",
+                    "kind": "other",
+                    "code": "",
+                    "name": line[:120],
+                    "image_url": None,
+                    "description": line,
+                    "image_index": int(index_match.group(1)) if index_match else None,
+                }
+            key = entry["key"]
+            index = entry["image_index"]
+            if key in by_key:
+                saved = by_key[key]
+                if phase not in saved["phases"]:
+                    saved["phases"].append(phase)
+                saved[f"{phase}_index"] = index
+                continue
+            entry["phases"] = [phase]
+            entry["start_index"] = index if phase == "start" else None
+            entry["end_index"] = index if phase == "end" else None
+            by_key[key] = entry
+            out.append(entry)
+    return out
+
+
+def _merge_used_refs(shots: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Склеивает рефы шотов кадра: уникальные картинки + где они используются."""
+    merged: list[dict[str, Any]] = []
+    by_key: dict[str, dict[str, Any]] = {}
+    for shot in shots:
+        shot_id = str(shot.get("id") or "")
+        for ref in shot.get("used_refs") or []:
+            if not isinstance(ref, dict):
+                continue
+            key = str(ref.get("key") or "")
+            if not key:
+                continue
+            entry = by_key.get(key)
+            if entry is None:
+                entry = {
+                    "key": key,
+                    "kind": str(ref.get("kind") or ""),
+                    "code": str(ref.get("code") or ""),
+                    "name": str(ref.get("name") or ""),
+                    "image_url": ref.get("image_url"),
+                    "description": str(ref.get("description") or ""),
+                    "image_index": ref.get("image_index"),
+                    "phases": list(ref.get("phases") or []),
+                    "usages": [],
+                }
+                by_key[key] = entry
+                merged.append(entry)
+            entry["usages"].append(
+                {
+                    "shot_id": shot_id,
+                    "start_index": ref.get("start_index"),
+                    "end_index": ref.get("end_index"),
+                }
+            )
+            for phase in ref.get("phases") or []:
+                if phase not in entry["phases"]:
+                    entry["phases"].append(phase)
+    merged.sort(key=lambda ref: _USED_REF_KIND_ORDER.get(str(ref.get("kind")), 99))
+    return merged
 
 
 def _plan_shot_stills(
@@ -209,11 +449,13 @@ def _planned_shots_payload(
     backgrounds_dir: Path,
     char_names: dict[str, str],
     item_names: dict[str, str],
+    lit_locations: dict[str, Path] | None = None,
 ) -> list[dict[str, Any]]:
     """Запланированные шоты кадра для доски: колонка на каждый, рефы шота."""
     from app.services.vo_shot_expand import planned_shots_from_attrs
 
     out: list[dict[str, Any]] = []
+    file_cache: dict[tuple[str, str, str], Path | None] = {}
     for item in planned_shots_from_attrs(frame):
         shot_id = str(item.get("id") or "").strip()
         kto = str(item.get("кто") or "").strip()
@@ -234,6 +476,9 @@ def _planned_shots_payload(
                 "image_url": _preview_url(backgrounds_dir / f"{bg_code}.png"),
             }
         parent_id = item.get("parent_id")
+        contract = item.get("image_prompt") if isinstance(item.get("image_prompt"), dict) else {}
+        start_state = contract.get("start") if isinstance(contract.get("start"), dict) else {}
+        end_state = contract.get("end") if isinstance(contract.get("end"), dict) else {}
         out.append(
             {
                 "id": shot_id,
@@ -255,8 +500,18 @@ def _planned_shots_payload(
                 "закадр": str(item.get("закадр") or ""),
                 # Промт картинки шота: доска показывает его под кадром и даёт
                 # прочитать/скопировать без похода в ноду «Правки кадров».
-                "промт_картинки": str(item.get("промт_картинки") or ""),
+                "промт_картинки": str(
+                    start_state.get("prompt")
+                    or item.get("промт_картинки") or ""
+                ),
+                "промт_картинки_конец": str(
+                    end_state.get("prompt")
+                    or item.get("промт_картинки_конец") or ""
+                ),
                 "image_url": _preview_url(_shot_still_path(data_dir, shot_id)),
+                "end_image_url": _preview_url(
+                    _shot_still_path(data_dir, f"{shot_id}-END")
+                ),
                 "character_refs": _character_refs_for_ids(
                     char_ids, chars_dir=chars_dir, names=char_names
                 ),
@@ -264,6 +519,16 @@ def _planned_shots_payload(
                     prop_ids, chars_dir=items_dir, names=item_names
                 ),
                 "background_ref": background_ref,
+                "used_refs": _shot_used_refs(
+                    item,
+                    data_dir=data_dir,
+                    chars_dir=chars_dir,
+                    items_dir=items_dir,
+                    char_names=char_names,
+                    item_names=item_names,
+                    file_cache=file_cache,
+                    lit_locations=lit_locations,
+                ),
             }
         )
     return out
@@ -1135,6 +1400,14 @@ async def build_montage_board(
         durations = [None] * len(all_vid_paths)
     dur_iter = iter(durations)
 
+    lit_locations: dict[str, Path] = {}
+    try:
+        from app.services.plan_cinema.light_images import current_lit_locations
+
+        lit_locations, _profiled = current_lit_locations(project)
+    except Exception as e:  # noqa: BLE001 — keep base previews if light data is unavailable
+        logger.warning("montage_board: lit locations project {}: {}", project_id, e)
+
     rows: list[dict[str, Any]] = []
     backgrounds_dir = data_dir / "backgrounds"
     for fr, vid1, vid2, ex, has_shot2, has_shot2_video in frame_videos:
@@ -1244,6 +1517,7 @@ async def build_montage_board(
                     }
                 ),
                 "manual_refs": manual_refs_for_board(data_dir, fr),
+                "hidden_refs": hidden_ref_ids(fr),
                 "planned_shots": _planned_shots_payload(
                     fr,
                     data_dir=data_dir,
@@ -1252,9 +1526,13 @@ async def build_montage_board(
                     backgrounds_dir=backgrounds_dir,
                     char_names={**excel_char_names, **entity_char_names},
                     item_names=entity_item_names,
+                    lit_locations=lit_locations,
                 ),
             }
         )
+
+    for row in rows:
+        row["used_refs"] = _merge_used_refs(row.get("planned_shots") or [])
 
     from app.services.shot_templates import template_choices_for_ui
 

@@ -95,7 +95,7 @@ class Settings(BaseSettings):
     # llm_calls ≥ бюджета → paused с причиной budget_exhausted. 0 = выключен.
     # Per-project override — project.meta["llm_budget_usd"] (0 = выключен
     # для проекта; ключа нет = этот default). Калибровка — решение заказчика.
-    llm_budget_usd: float = Field(10.0, alias="LLM_BUDGET_USD")
+    llm_budget_usd: float = Field(0.0, alias="LLM_BUDGET_USD")
     # П.16-17: circuit breaker + лимитер темпа per-провайдер
     # (`app/services/provider_breaker.py`). False — полностью прежнее
     # поведение (слепые ретраи), на случай если брейкер мешает прогону.
@@ -168,20 +168,20 @@ class Settings(BaseSettings):
     pay52_gemini_key: str = Field(
         "", validation_alias=AliasChoices("PAY52_GEMINI_KEY", "PAY52_GEMINI_API_KEY")
     )
-    # Qwen (группа «千问»): отдельный ключ, к другим группам модели не пускают —
-    # на чужом ключе релей отвечает «эта ключ не может модель qwen…».
     pay52_qwen_key: str = Field(
         "", validation_alias=AliasChoices("PAY52_QWEN_KEY", "PAY52_QWEN_API_KEY")
     )
+    image_check_provider: str = Field("52pay", alias="IMAGE_CHECK_PROVIDER")
+    image_check_model: str = Field("qwen3.8-flash", alias="IMAGE_CHECK_MODEL")
     pay52_seedream_key: str = Field("", alias="PAY52_SEEDREAM_KEY")
     pay52_banana_key: str = Field("", alias="PAY52_BANANA_KEY")
     pay52_gpt_image_key: str = Field("", alias="PAY52_GPT_IMAGE_KEY")
-
-    # Чем проверять картинки монтажа. Провайдер + vision-модель; пустая модель →
-    # общий текстовый маршрут (прежнее поведение). На 52pay «omni» у Qwen нет:
-    # в каталоге qwen3.8-flash / qwen3.8-max / qwen4-max (группа «千问»).
-    image_check_provider: str = Field("52pay", alias="IMAGE_CHECK_PROVIDER")
-    image_check_model: str = Field("qwen3.8-flash", alias="IMAGE_CHECK_MODEL")
+    pay52_gpt_image_model: str = Field("gpt-image-2", alias="PAY52_GPT_IMAGE_MODEL")
+    # Referencing through a public URL avoids slow multipart upload to the gateway:
+    # upload refs to the host, send JSON {"images": [urls]} to /images/edits.
+    # Multipart remains a fallback if hosting or the URL request fails.
+    pay52_refs_via_hosting: bool = Field(True, alias="PAY52_REFS_VIA_HOSTING")
+    pay52_ref_host: str = Field("catbox", alias="PAY52_REF_HOST")
 
     # Seedance 52pay видео-ключи
     seedance_mini_key: str = Field("", alias="SEEDANCE_MINI_KEY")
@@ -401,6 +401,10 @@ class Settings(BaseSettings):
     # (POST /v1/text-to-speech/{voice_id}). Без ключа SFX уходит в локальный
     # синтез, а озвучка — в legacy-путь через Chrome CDP.
     elevenlabs_api_key: str = Field("", alias="ELEVENLABS_API_KEY")
+    # Прокси для HTTP API 11Labs. У части стран прямой вызов geo-restricted
+    # (302 на geo-restriction.elevenlabs.io) — тогда API ходит через него,
+    # как и браузерный путь. Пусто — напрямую.
+    elevenlabs_api_proxy_url: str = Field("", alias="ELEVENLABS_PROXY_URL")
     # Озвучка через браузер (Playwright + залогиненный Chrome на :29229).
     # True — legacy-путь. По умолчанию озвучка идёт по API: он не требует
     # окна браузера, значит конвейер работает headless и из cron.
@@ -540,12 +544,35 @@ class Settings(BaseSettings):
     # За обратным прокси с TLS — включить.
     session_cookie_secure: bool = Field(False, alias="SESSION_COOKIE_SECURE")
 
-    # ── Кредиты (docs/SAAS-PIVOT.md §5.1) ────────────────────────────────
+    # ── Кредиты (docs/SAAS-PIVOT.md §5.1, docs/CRYPTO-TOPUP-PLAN.md §12) ──
     # Курс: сколько долларов СЕБЕСТОИМОСТИ в одном кредите. Маржа — наценка
-    # поверх. Решение владельца: 1 кредит = $1, маржа ×3. Вынесено в
-    # настройки, потому что менять придётся без правки кода.
-    credit_usd_rate: float = Field(1.0, alias="CREDIT_USD_RATE")
+    # поверх. Решение владельца 2026-11-17: 1 кредит = $0.01, то есть $1 = 100
+    # кредитов — так же, как витрина (`web/src/lib/pricing.ts`) продаёт пакеты
+    # (2000 кредитов за 1990 ₽). Прежние $1/$1 давали продукт за 1% цены.
+    credit_usd_rate: float = Field(0.01, alias="CREDIT_USD_RATE")
     credit_margin: float = Field(3.0, alias="CREDIT_MARGIN")
+
+    # ── Крипто-пополнение через Bitcart (docs/CRYPTO-TOPUP-BITCART.md) ──
+    # Выключено по умолчанию: пока шлюз не поднят и не настроен, ручки обязаны
+    # отвечать понятным 503, а не 500 на первом же запросе.
+    crypto_topup_enabled: bool = Field(False, alias="CRYPTO_TOPUP_ENABLED")
+    bitcart_url: str = Field("", alias="BITCART_URL")
+    bitcart_store_id: str = Field("", alias="BITCART_STORE_ID")
+    bitcart_token: str = Field("", alias="BITCART_TOKEN")
+    crypto_webhook_secret: str = Field("", alias="CRYPTO_WEBHOOK_SECRET")
+    crypto_topup_min_usd: float = Field(5.0, alias="CRYPTO_TOPUP_MIN_USD")
+    crypto_topup_max_usd: float = Field(500.0, alias="CRYPTO_TOPUP_MAX_USD")
+    crypto_topup_expiration_min: int = Field(30, alias="CRYPTO_TOPUP_EXPIRATION_MIN")
+    crypto_topup_max_open: int = Field(10, alias="CRYPTO_TOPUP_MAX_OPEN")
+    crypto_bitcart_timeout_s: float = Field(15.0, alias="CRYPTO_BITCART_TIMEOUT_S")
+    # Внешний адрес студии: из него строятся notification_url и redirect_url
+    # для Bitcart. Локальный WEB_HOST для этого не годится — шлюз стучится снаружи.
+    studio_public_url: str = Field("", alias="STUDIO_PUBLIC_URL")
+
+    @property
+    def studio_public_base(self) -> str:
+        """Внешний адрес студии без хвостового слэша."""
+        return (self.studio_public_url or "").strip().rstrip("/")
 
     # ── База данных ───────────────────────────────────────────────────────
     # Пусто — SQLite по `sqlite_path` (одна машина, режим владельца). Задано —

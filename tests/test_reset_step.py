@@ -864,3 +864,44 @@ async def test_soft_resume_anim_pr_does_not_deactivate_prompt_versions(session):
     await session.refresh(pv)
     assert fr.animation_prompt == "keep anim"
     assert pv.is_active is True
+
+
+@pytest.mark.asyncio
+async def test_soft_resume_items_preserves_item_reference_artifacts(session):
+    """Soft ▶ items (force_wipe=False) must keep already generated item cards."""
+    import uuid as _uuid
+
+    p = await _mkproject(session)
+    a1 = Artifact(
+        project_id=p.id,
+        kind=ArtifactKind.item_reference,
+        uuid=_uuid.uuid4().hex,
+        path="/no/such/predmet1.png",
+        meta={"item_index": 1},
+    )
+    a2 = Artifact(
+        project_id=p.id,
+        kind=ArtifactKind.item_reference,
+        uuid=_uuid.uuid4().hex,
+        path="/no/such/predmet2.png",
+        meta={"item_index": 2},
+    )
+    session.add_all([a1, a2])
+    await session.flush()
+
+    summary = await clear_step_outputs_for_rerun(session, p, "items", force_wipe=False)
+
+    assert summary["items"]["mode"] == "soft_resume"
+    artifacts = (
+        (
+            await session.execute(
+                select(Artifact).where(
+                    Artifact.project_id == p.id,
+                    Artifact.kind == ArtifactKind.item_reference,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert {a.id for a in artifacts} == {a1.id, a2.id}

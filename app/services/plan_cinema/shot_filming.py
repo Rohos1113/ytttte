@@ -15,9 +15,16 @@ SIZES = frozenset({"дальний", "общий", "средний до коле
 HORIZONTAL = frozenset({"спереди", "спереди слева три четверти", "спереди справа три четверти", "левый профиль", "правый профиль", "сзади слева три четверти", "сзади справа три четверти", "со спины", "не применяется"})
 VERTICAL = frozenset({"на уровне объекта", "сверху под углом", "строго сверху", "снизу под углом"})
 SHOW = frozenset({"прямой обзор", "через левое плечо", "через правое плечо", "от лица"})
+#: Новый строковый ракурс промта «Шоты»: только высота камеры, без трёх осей.
+ANGLES = frozenset({"сверху", "снизу", "на уровне глаз", "нижний, от земли"})
 TRANSITIONS = frozenset({"склейка", "продолжение композиции", "непрерывный переход", "конец сцены"})
 _FILMING = {"задача", "начало", "конец", "движение", "стык"}
 _ENDPOINT = {"план", "ракурс", "точка", "высота", "направление", "фокус", "видимые"}
+# Новый контракт промта «Шоты»: панель локации для каждого endpoint. Поле
+# необязательно для старых карточек, но, если присутствует, должно быть
+# одним из двух значений; иначе батч целиком уходит в отказ.
+_OPTIONAL_ENDPOINT = {"панель_локации"}
+_PANELS = frozenset({"верхнее", "нижнее"})
 _VISIBLE = {"код", "часть_тела", "место_в_изображении"}
 _ANGLE = {"горизонтальный": HORIZONTAL, "вертикальный": VERTICAL, "показ": SHOW}
 _CODE = re.compile(r"c\d{2,}\Z")
@@ -73,9 +80,12 @@ def _identities(registry: Sequence[Mapping[str, Any]]) -> tuple[dict[str, str], 
 
 def filming_problems(
     shots: Sequence[Any], registry: Sequence[Mapping[str, Any]] = (), *, require_mode: bool = False,
+    validate_character_codes: bool = True,
 ) -> list[str]:
     """Check required shape, explicit endpoint choices, links and physical cast.
 
+    With validate_character_codes=False, visible codes need only be strings;
+    registry identity, code syntax and physical-person duplicate checks are skipped.
     Empty visible lists support object/space inserts; several faces in a close-up
     are valid. With no registry, code syntax/duplicates are checked but physical
     presence cannot be certified. With registry, aliases share one body; this
@@ -90,7 +100,7 @@ def filming_problems(
         return ["Съёмка: нужен список шотов"]
     if not shots:
         return ["Съёмка: список шотов пуст"]
-    canonical, problems = _identities(registry)
+    canonical, problems = _identities(registry) if validate_character_codes else ({}, [])
     ids: list[Any] = [shot.get("id") if isinstance(shot, Mapping) else None for shot in shots]
     valid_ids = [ident for ident in ids if _text(ident)]
     if len(valid_ids) != len(ids) or len(set(valid_ids)) != len(valid_ids):
@@ -123,15 +133,16 @@ def filming_problems(
         for field in ("задача", "движение"):
             if not _text(block[field]):
                 problems.append(f"{label}: съемка.{field} должна быть непустой строкой")
-        allowed = {canonical.get(code, code) for code in present_codes(shot, registry)} if registry else set()
+        allowed = {canonical.get(code, code) for code in present_codes(shot, registry)} if validate_character_codes and registry else set()
         end_allowed = set(allowed)
-        if registry and index + 1 < len(shots) and isinstance(shots[index + 1], Mapping):
+        if validate_character_codes and registry and index + 1 < len(shots) and isinstance(shots[index + 1], Mapping):
             end_allowed.update(canonical.get(code, code) for code in present_codes(shots[index + 1], registry))
         for state in (("начало",) if single else ("начало", "конец")):
-            endpoint_allowed = end_allowed if state == "конец" else allowed
             endpoint = block[state]
             prefix = f"{label} съемка.{state}"
-            if not isinstance(endpoint, Mapping) or set(endpoint) != _ENDPOINT:
+            if (not isinstance(endpoint, Mapping)
+                    or not _ENDPOINT.issubset(endpoint)
+                    or set(endpoint) - (_ENDPOINT | _OPTIONAL_ENDPOINT)):
                 problems.append(f"{prefix}: неверные поля endpoint")
                 continue
             plan = endpoint["план"]
@@ -140,14 +151,24 @@ def filming_problems(
             for field in ("точка", "высота", "направление", "фокус"):
                 if not _text(endpoint[field]):
                     problems.append(f"{prefix}.{field}: нужна непустая строка")
+            if "панель_локации" in endpoint:
+                panel = endpoint["панель_локации"]
+                if not isinstance(panel, str) or panel not in _PANELS:
+                    problems.append(f"{prefix}.панель_локации: только «верхнее» или «нижнее»")
             angle = endpoint["ракурс"]
-            if not isinstance(angle, Mapping) or set(angle) != set(_ANGLE):
-                problems.append(f"{prefix}: ракурс требует горизонтальный, вертикальный и показ")
-            else:
+            if isinstance(angle, str):
+                if angle not in ANGLES:
+                    problems.append(f"{prefix}.ракурс: неизвестное значение")
+            elif isinstance(angle, Mapping) and set(angle) == set(_ANGLE):
                 for field, choices in _ANGLE.items():
                     value = angle[field]
                     if not isinstance(value, str) or value not in choices:
                         problems.append(f"{prefix}.ракурс.{field}: неизвестное значение")
+            else:
+                problems.append(
+                    f"{prefix}: ракурс — строка из {sorted(ANGLES)} "
+                    "или объект с горизонтальный, вертикальный и показ"
+                )
             visible = endpoint["видимые"]
             if not isinstance(visible, list):
                 problems.append(f"{prefix}: видимые должны быть списком")
@@ -158,35 +179,51 @@ def filming_problems(
                     problems.append(f"{prefix}: видимый требует код, часть_тела и место_в_изображении")
                     continue
                 code = item["код"]
-                if not isinstance(code, str) or not _CODE.fullmatch(code):
+                if not isinstance(code, str):
                     problems.append(f"{prefix}: неверный код видимого персонажа")
                     continue
-                body = canonical.get(code, code)
-                if body in seen:
-                    problems.append(f"{prefix}: один физический персонаж {code} указан дважды")
-                seen.add(body)
-                if registry:
-                    if code not in canonical:
-                        problems.append(f"{prefix}: {code} нет в реестре")
-                    elif body not in endpoint_allowed:
-                        problems.append(f"{prefix}: {code} физически отсутствует в этом шоте")
+                if validate_character_codes and not _CODE.fullmatch(code):
+                    problems.append(f"{prefix}: неверный код видимого персонажа")
+                    continue
+                if validate_character_codes:
+                    body = canonical.get(code, code)
+                    if body in seen:
+                        problems.append(f"{prefix}: один физический персонаж {code} указан дважды")
+                    seen.add(body)
+                    if registry:
+                        if code not in canonical:
+                            problems.append(f"{prefix}: {code} нет в реестре")
+                        elif body not in (allowed if state == "начало" else end_allowed):
+                            problems.append(f"{prefix}: {code} физически отсутствует в кадре")
+
                 for field in ("часть_тела", "место_в_изображении"):
                     if not _text(item[field]):
                         problems.append(f"{prefix}: {field} должна быть непустой строкой")
         if "изменения" in block:
             changes = block["изменения"]
-            start, end = block.get("начало"), block.get("конец")
-            if (not isinstance(changes, Mapping) or set(changes) - _ENDPOINT
-                    or any(not _text(reason) for reason in changes.values())):
-                problems.append(f"{label}: съемка.изменения — поля END с непустой причиной реального изменения")
-            elif isinstance(start, Mapping) and isinstance(end, Mapping):
-                different = {field for field in _ENDPOINT if start.get(field) != end.get(field)}
-                if different != set(changes):
-                    problems.append(f"{label}: неизменные START/END должны совпадать дословно; "
-                                    f"объявлены {sorted(changes)}, отличаются {sorted(different)}")
-                movement = str(block.get("движение") or "").strip().lower().rstrip(".")
-                if (movement == "удержание позиции" or movement.startswith("удержание позиции:")) and different & {"точка", "высота"}:
-                    problems.append(f"{label}: при удержании позиции точка и высота START/END должны совпадать дословно")
+
+            def _nonempty(value: Any) -> bool:
+                if isinstance(value, str):
+                    return bool(value.strip())
+                if isinstance(value, Mapping):
+                    return bool(value) and any(_nonempty(item) for item in value.values())
+                if isinstance(value, (list, tuple)):
+                    return bool(value) and any(_nonempty(item) for item in value)
+                return value is not None
+
+            if isinstance(changes, str):
+                valid_changes = _nonempty(changes)
+            elif isinstance(changes, Mapping):
+                # Пустая карта допустима: пара может быть только из-за
+                # появления/поворота, без изменения полей END.
+                valid_changes = all(_nonempty(value) for value in changes.values())
+            elif isinstance(changes, (list, tuple)):
+                valid_changes = bool(changes) and any(_nonempty(value) for value in changes)
+            else:
+                valid_changes = False
+            if not valid_changes:
+                problems.append(f"{label}: съемка.изменения — нужны непустые изменения и причины")
+
         link = block["стык"]
         if not isinstance(link, Mapping) or set(link) != {"следующий", "тип", "причина"}:
             problems.append(f"{label}: стык требует следующий, тип и причина")

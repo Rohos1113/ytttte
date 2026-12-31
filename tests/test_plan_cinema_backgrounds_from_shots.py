@@ -66,8 +66,9 @@ def test_input_keeps_frames_of_every_scene_and_its_location_key() -> None:
     # одна локация — один ключ, другое место — другой
     assert built["keys"][1] == built["keys"][2]
     assert built["keys"][1] != built["keys"][3]
-    # в кадре модели — только кадры, без служебных полей
+    # Полные исходные кадры включают id, порядок и ориентацию камеры.
     assert set(built["сцены"][0]["кадры"][0]) == {
+        "id", "порядок", "ракурс", "высота",
         "план",
         "где",
         "кто_где",
@@ -329,7 +330,11 @@ def _run_node(
 
     from app.services.plan_cinema import backgrounds_render
 
+    async def _prune(_session, _project, _keep_codes):
+        return {"archived": 0, "artifacts_removed": 0, "files_removed": 0}
+
     monkeypatch.setattr(backgrounds_render, "render_missing", _render_missing)
+    monkeypatch.setattr(backgrounds_render, "prune_backgrounds", _prune)
     return fake_apply
 
 

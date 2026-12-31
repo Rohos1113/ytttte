@@ -151,4 +151,17 @@ def resolve_group_prompt(
             text = _decorate(project, path.read_text(encoding="utf-8"), path, fallback_name)
     if not text.strip():
         raise ValueError(f"Пустой промт plan_cinema для ноды {node_key}")
+    if slot_id == "main":
+        from app.services.plan_cinema.nodes import plan_cinema_node_spec
+        from app.services.video_style_prompts import append_video_style_prompts
+
+        spec = plan_cinema_node_spec(node_key)
+        category = {
+            "cast": "characters",
+            "cast_lf": "characters",
+            "locations": "locations",
+            "locations_lf": "locations",
+        }.get(spec.kind if spec is not None else "")
+        if category:
+            text = append_video_style_prompts(project, text, category)
     return text

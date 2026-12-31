@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Archive, Download, FileText } from "lucide-react";
 import { api } from "@/lib/api";
+import { useT } from "@/i18n/provider";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -21,6 +22,7 @@ export function ShotsReportPanel({
 }) {
   const [openList, setOpenList] = useState(true);
   const [viewerOpen, setViewerOpen] = useState(false);
+  const t = useT("canvas-results");
   const url = api.projectShotsReportUrl(projectId);
 
   return (
@@ -39,12 +41,12 @@ export function ShotsReportPanel({
         </span>
         <span className="min-w-0 flex-1">
           <span className="block text-[12px] font-semibold tracking-tight text-foreground">
-            Отчёт
+            {t("Отчёт")}
           </span>
           <span className="mt-0.5 block text-[9px] text-muted-foreground">
-            1 файл · клик по имени — открыть внутри
+            {t("1 файл · клик по имени — открыть внутри")}
             {" · "}
-            {openList ? "свернуть" : "показать"}
+            {openList ? t("свернуть") : t("показать")}
           </span>
         </span>
       </button>
@@ -60,12 +62,12 @@ export function ShotsReportPanel({
               onClick={() => setViewerOpen(true)}
             >
               <FileText className="h-3 w-3" />
-              Открыть
+              {t("Открыть")}
             </Button>
             <Button type="button" size="sm" variant="secondary" className="h-7 text-[10px]" asChild>
-              <a href={url} download="shots-report.html" title="Скачать HTML">
+              <a href={url} download="shots-report.html" title={t("Скачать HTML")}>
                 <Download className="h-3 w-3" />
-                Скачать
+                {t("Скачать")}
               </a>
             </Button>
           </div>
@@ -73,7 +75,7 @@ export function ShotsReportPanel({
           <div className="rounded-xl border border-sky-400/20 bg-black/40">
             <div className="flex items-center justify-between border-b border-white/8 px-2.5 py-1.5">
               <span className="text-[9px] font-semibold uppercase tracking-wider text-sky-200/90">
-                Содержимое
+                {t("Содержимое")}
               </span>
               <span className="font-mono text-[9px] text-muted-foreground">1</span>
             </div>
@@ -82,7 +84,7 @@ export function ShotsReportPanel({
                 <button
                   type="button"
                   className="flex w-full cursor-pointer items-start gap-2 rounded-lg border border-white/6 bg-white/[0.03] px-2 py-1.5 text-left transition hover:border-sky-400/35 hover:bg-sky-500/10"
-                  title="Открыть отчёт внутри Студии"
+                  title={t("Открыть отчёт внутри Студии")}
                   onClick={() => setViewerOpen(true)}
                 >
                   <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded bg-white/5 font-mono text-[8px] uppercase text-muted-foreground">
@@ -93,7 +95,7 @@ export function ShotsReportPanel({
                       shots-report.html
                     </span>
                     <span className="mt-0.5 block text-[9px] text-muted-foreground">
-                      HTML · кадры + промты + QC
+                      {t("HTML · кадры + промты + QC")}
                     </span>
                   </span>
                 </button>
@@ -107,11 +109,11 @@ export function ShotsReportPanel({
         <DialogContent className="flex h-[92vh] max-h-[92vh] w-[96vw] max-w-[96vw] flex-col gap-0 overflow-hidden bg-black p-0">
           <DialogHeader className="shrink-0 px-4 pb-2 pt-4">
             <DialogTitle>shots-report.html</DialogTitle>
-            <DialogDescription>Отчёт кадров · тот же HTML, чёрный фон</DialogDescription>
+            <DialogDescription>{t("Отчёт кадров · тот же HTML, чёрный фон")}</DialogDescription>
           </DialogHeader>
           <div className="min-h-0 flex-1 overflow-auto bg-black">
             <iframe
-              title="Отчёт кадров"
+              title={t("Отчёт кадров")}
               src={url}
               sandbox="allow-scripts"
               className="block h-[calc(92vh-72px)] min-h-[70vh] w-full border-0 bg-black"

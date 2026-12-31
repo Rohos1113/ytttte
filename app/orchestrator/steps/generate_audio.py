@@ -60,6 +60,15 @@ async def _latest_artifact(
     ).scalar_one_or_none()
 
 
+def _bounded(value: Any, minimum: float, maximum: float, default: float) -> float:
+    """Паузы диалоговой озвучки: значение из UI в разумных пределах."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return min(maximum, max(minimum, number))
+
+
 async def _persist_audio_results(
     session: AsyncSession,
     project: Project,
@@ -71,6 +80,7 @@ async def _persist_audio_results(
     *,
     source: str,
     cells: list[tuple[int, str]] | None = None,
+    extra_meta: dict[str, Any] | None = None,
 ) -> None:
     for fr in frames:
         clip = next(c for c in clips if c.frame_number == fr.number)
@@ -109,6 +119,7 @@ async def _persist_audio_results(
                 "source": source,
                 "clip_count": len(clips),
                 "clips": clip_meta,
+                **(extra_meta or {}),
             },
         )
     )
@@ -222,6 +233,82 @@ async def run(
     )
     if not frames:
         raise RuntimeError("нет кадров")
+
+    # Диалоговая озвучка: у каждой реплики свой персонаж, голос и эмоция.
+    # Включается сама, когда в сценах есть речь. Без утверждённых голосов
+    # шаг не стартует: иначе платный синтез уйдёт «голосом по умолчанию»
+    # и персонажи заговорят одним голосом.
+    from app.services.dialogue_audio import synthesize_dialogue_audio
+    from app.services.voice_cast import (
+        cast_status,
+        collect_dialogue_lines,
+        load_characters,
+        speaker_cards,
+    )
+
+    dialogue_lines = collect_dialogue_lines(frames)
+    if dialogue_lines:
+        characters = await load_characters(session, project)
+        status = cast_status(speaker_cards(dialogue_lines, characters), characters=characters)
+        if not status.ready:
+            raise RuntimeError(
+                "в сценах есть реплики, но голоса не утверждены: "
+                f"не выбран голос у {status.missing or '—'}, "
+                f"не утверждён у {status.unapproved or '—'} — "
+                "открой ноду «Озвучка» и утверди голос каждого персонажа"
+            )
+        if settings.elevenlabs_use_cdp or not elevenlabs_api_configured():
+            raise RuntimeError(
+                "диалоговая озвучка идёт только через API 11Labs/ WaveSpeed "
+                "(ELEVENLABS_API_KEY): CDP-путь не умеет менять голос на каждой реплике"
+            )
+        params = (project.meta or {}).get("node_step_params") if isinstance(project.meta, dict) else None
+        audio_params = (params or {}).get("audio") if isinstance(params, dict) else None
+        audio_params = audio_params if isinstance(audio_params, dict) else {}
+        audio_dir = project.data_dir / "audio"
+        result = await synthesize_dialogue_audio(
+            ElevenLabsApi(),
+            project=project,
+            frames=frames,
+            lines=dialogue_lines,
+            characters=characters,
+            audio_dir=audio_dir,
+            line_gap_s=_bounded(audio_params.get("dialogue_line_gap_s"), 0.05, 1.2, 0.25),
+            frame_gap_s=_bounded(audio_params.get("dialogue_frame_gap_s"), 0.1, 3.0, 0.55),
+            silent_frame_s=_bounded(audio_params.get("dialogue_silent_frame_s"), 0.2, 10.0, 1.0),
+        )
+        line_meta = [
+            {
+                "frame_number": item.frame_number,
+                "order": item.order,
+                "speaker": item.speaker,
+                "speaker_name": item.speaker_name,
+                "text": item.text,
+                "emotion": item.emotion,
+                "voice_id": item.voice_id,
+                "file": str(item.path),
+                "start_ts": item.start_ts,
+                "end_ts": item.end_ts,
+            }
+            for item in result.lines
+        ]
+        await _persist_audio_results(
+            session,
+            project,
+            frames,
+            result.clips,
+            result.full_path,
+            result.words,
+            audio_dir,
+            source="dialogue",
+            extra_meta={
+                "mode": "dialogue_lines",
+                "line_count": len(line_meta),
+                "lines": line_meta,
+            },
+        )
+        await _finalize_audio_ready(session, project)
+        return
 
     # Живость выбранного голоса — до списаний: протухший id даёт понятную
     # ошибку сразу, а не молчание/откат после платного прогона.

@@ -21,10 +21,8 @@ from pathlib import Path
 
 from app.services.plan_scenes import (
     INSERT_SCENE_KEYS,
-    MAX_INSERT_SHOTS,
     SCENE_INSERT,
     SCENE_KEEP_BACKGROUND,
-    SCENE_MAX_SHOTS,
     SCENE_RETURN_TO,
     check_plan_coverage,
     insert_scene_problems,
@@ -81,7 +79,7 @@ def _insert(number: int, refs: list[str], place: str) -> dict:
         refs,
         place,
         "Хозяин приказывает закрыть ворота",
-        **{SCENE_INSERT: True, SCENE_MAX_SHOTS: 2},
+        **{SCENE_INSERT: True},
     )
 
 
@@ -107,7 +105,6 @@ def _good_pair() -> list[dict]:
                     SCENE_INSERT: False,
                     SCENE_RETURN_TO: 0,
                     SCENE_KEEP_BACKGROUND: False,
-                    SCENE_MAX_SHOTS: 0,
                 },
             ),
             _insert(2, ["P1"], "кабинет хозяина склада, вечер"),
@@ -153,37 +150,13 @@ def test_legacy_prompt_rules_are_kept() -> None:
 # --- П3: сцена-врезка и возврат --------------------------------------------
 
 
-def test_scenes_prompt_describes_insert_scene() -> None:
-    text = _read(SCENES_PROMPT)
-    # Контракт держится за само правило врезки, а не за его номер.
-    assert "true только у врезки в другое место" in text
-    assert "у врезки 1 или 2" in text
-    for field in (
-        "сцена_вставка",
-        "возврат_к_сцене",
-        "продолжение_фона",
-        "кадров_макс",
-    ):
-        assert field in text, f"в промте нет поля врезки {field}"
-    assert "Место и время возвращения совпадают с прерванной сценой" in text
-
-
 def test_parse_keeps_insert_fields() -> None:
     scenes = _good_pair()
     assert scenes[0][SCENE_INSERT] is False
     assert scenes[0][SCENE_RETURN_TO] == 0
     assert scenes[1][SCENE_INSERT] is True
-    assert scenes[1][SCENE_MAX_SHOTS] == 2
     assert scenes[2][SCENE_RETURN_TO] == 1
     assert scenes[2][SCENE_KEEP_BACKGROUND] is True
-
-
-def test_insert_without_shot_limit_gets_two() -> None:
-    scenes = parse_scenes_reply(
-        _reply(_scene(2, ["P1"], "кабинет хозяина, вечер", **{SCENE_INSERT: True}))
-    )
-    assert MAX_INSERT_SHOTS == 2
-    assert scenes[0][SCENE_MAX_SHOTS] == MAX_INSERT_SHOTS
 
 
 def test_good_insert_pair_has_no_problems() -> None:
@@ -230,23 +203,6 @@ def test_return_must_keep_place_and_time_of_day() -> None:
         )
     )
     assert any("время суток" in item for item in insert_scene_problems(other_time))
-
-
-def test_insert_must_be_short() -> None:
-    scenes = parse_scenes_reply(
-        _reply(
-            _scene(1, ["P1"], "двор у склада, вечер", "Иван выносит коробки"),
-            _scene(
-                2,
-                ["P1"],
-                "кабинет хозяина склада, вечер",
-                "Хозяин приказывает закрыть ворота",
-                **{SCENE_INSERT: True, SCENE_MAX_SHOTS: 4},
-            ),
-            _return(3, ["P1", "P2"], "двор у склада, вечер"),
-        )
-    )
-    assert any("нужно 1–2" in item for item in insert_scene_problems(scenes))
 
 
 def test_ordinary_scene_keeps_old_key_set() -> None:
@@ -310,7 +266,6 @@ def test_scenes_prompt_json_example_has_insert_fields() -> None:
         assert isinstance(scene[SCENE_INSERT], bool)
         assert isinstance(scene[SCENE_RETURN_TO], int)
         assert isinstance(scene[SCENE_KEEP_BACKGROUND], bool)
-        assert isinstance(scene[SCENE_MAX_SHOTS], int)
 
 
 def test_backgrounds_json_example_has_statics_and_moves() -> None:

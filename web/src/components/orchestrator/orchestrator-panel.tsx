@@ -51,6 +51,8 @@ import { OPEN_ORCHESTRATOR_CHAT } from "./open-chat-event";
 import { RegistrarSections } from "./registrar-sections";
 import { ChatNoticeCard } from "./chat-notice-card";
 import { useChatNotices } from "./use-chat-notices";
+import { useT } from "@/i18n/provider";
+import type { TFunction } from "@/i18n";
 
 interface Props {
   projectId: number | null;
@@ -83,24 +85,31 @@ interface PendingConfirm {
 /** История для модели: текст и что реально сделано (плашки), чтобы она не путала «предложил» и «сделал». */
 function historyItem(m: ChatMsg): { role: string; content: string } {
   const notes = (m as { notes?: string[] }).notes;
-  const tail = m.role === "assistant" && notes?.length ? `\n[Сделано: ${notes.slice(0, 6).join("; ")}]` : "";
+  const tail =
+    m.role === "assistant" && notes?.length
+      ? "\n[" + "Сделано" + ": " + notes.slice(0, 6).join("; ") + "]"
+      : "";
   return { role: m.role, content: `${m.content}${tail}` };
 }
 
 /** Ошибку провайдера/сервера — словами, без кодов и английского. */
-function friendlyChatError(err: unknown): string {
+function friendlyChatError(err: unknown, t: TFunction): string {
   const s = String(err ?? "").trim();
   if (/[А-Яа-яЁё]/.test(s) && !/Traceback|Exception|Error:|\{|\[/.test(s)) return s;
   if (/getaddrinfo|connecterror|сетев/i.test(s)) {
-    return "Сетевая ошибка: не удалось подключиться к шлюзу модели (сбой DNS или интернет-соединения). Проверьте связь или повторите запрос.";
+    return t(
+      "Сетевая ошибка: не удалось подключиться к шлюзу модели (сбой DNS или интернет-соединения). Проверьте связь или повторите запрос.",
+    );
   }
-  if (/timeout|timed out|504|408/i.test(s)) return "Модель долго не отвечает (таймаут). Повторите чуть позже.";
-  if (/401|403|unauthor/i.test(s)) return "Вход в студию закончился или неверный API-ключ. Обновите страницу.";
-  if (/429|rate|quota|balance|insufficient/i.test(s)) return "Модель сейчас перегружена или кончился лимит. Повторите позже.";
+  if (/timeout|timed out|504|408/i.test(s)) return t("Модель долго не отвечает (таймаут). Повторите чуть позже.");
+  if (/401|403|unauthor/i.test(s)) return t("Вход в студию закончился или неверный API-ключ. Обновите страницу.");
+  if (/429|rate|quota|balance|insufficient/i.test(s)) return t("Модель сейчас перегружена или кончился лимит. Повторите позже.");
   if (/下架|not found|not register|invalid_request_error|unknown model/i.test(s)) {
-    return "Выбранная модель отключена или недоступна у провайдера. Пожалуйста, выберите другую модель в селекторе.";
+    return t("Выбранная модель отключена или недоступна у провайдера. Пожалуйста, выберите другую модель в селекторе.");
   }
-  return s.length > 0 && s.length < 250 && !/\{|\[|Traceback/.test(s) ? s : "Модель ответила ошибкой. Повторите просьбу.";
+  return s.length > 0 && s.length < 250 && !/\{|\[|Traceback/.test(s)
+    ? s
+    : t("Модель ответила ошибкой. Повторите просьбу.");
 }
 
 interface ChatMsg {
@@ -140,9 +149,9 @@ const HITL_DECISION_RU: Record<string, string> = {
 };
 
 /** «approved → image_prompts» → «одобрено»: служебные коды человеку не показываем. */
-function hitlDecisionRu(value: string): string {
+function hitlDecisionRu(value: string, t: TFunction): string {
   const head = String(value).split("→")[0].trim();
-  return HITL_DECISION_RU[head] ?? head;
+  return t(HITL_DECISION_RU[head] ?? head);
 }
 
 function cleanOrchestratorText(text: string | null | undefined): string {
@@ -236,6 +245,7 @@ function formatTime(timestamp?: number): string {
 }
 
 function CopyButton({ text }: { text: string }) {
+  const t = useT("orchestrator");
   const [copied, setCopied] = useState(false);
   const onCopy = async (e: ReactMouseEvent) => {
     e.stopPropagation();
@@ -252,7 +262,7 @@ function CopyButton({ text }: { text: string }) {
       variant="ghost"
       className="h-6 w-6 p-0 text-white/35 hover:text-white hover:bg-white/[0.08]"
       onClick={onCopy}
-      title="Скопировать ответ"
+      title={t("Скопировать ответ")}
     >
       {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
     </Button>
@@ -268,6 +278,7 @@ function OrchestratorAvatar({
   pulse?: boolean;
   className?: string;
 }) {
+  const t = useT("orchestrator");
   const [imgError, setImgError] = useState(false);
   const sizeClasses = {
     sm: "h-6 w-6",
@@ -288,7 +299,7 @@ function OrchestratorAvatar({
         // eslint-disable-next-line @next/next/no-img-element
         <img
           src="/orchestrator-avatar.jpg"
-          alt="ИИ-агент"
+          alt={t("ИИ-агент")}
           className="h-full w-full object-cover rounded-full"
           onError={() => setImgError(true)}
         />
@@ -325,6 +336,7 @@ const NOTICE_FRESH_MS = 24 * 60 * 60 * 1000;
 const NOTICE_SHOWN = 3;
 
 export function OrchestratorPanel({ projectId }: Props) {
+  const t = useT("orchestrator");
   const { data: project } = useQuery({
     queryKey: ["project", projectId],
     queryFn: () => api.getProject(projectId!),
@@ -339,7 +351,7 @@ export function OrchestratorPanel({ projectId }: Props) {
   const sessionsKey = "vp-ai-agent-sessions-unified";
   const activeSessionKey = "vp-ai-agent-active-session-unified";
   const [sessions, setSessions] = usePersistedState<ChatSession[]>(sessionsKey, [
-    { id: "default", title: "Основной чат", createdAt: Date.now(), updatedAt: Date.now() },
+    { id: "default", title: t("Основной чат"), createdAt: Date.now(), updatedAt: Date.now() },
   ]);
   const [activeSessionId, setActiveSessionId] = usePersistedState<string>(activeSessionKey, "default");
   const [isChatsOpen, setIsChatsOpen] = usePersistedState("vp-ai-agent-chats-panel-open", false);
@@ -506,7 +518,7 @@ export function OrchestratorPanel({ projectId }: Props) {
     const newId = `session-${Date.now()}`;
     const newSession: ChatSession = {
       id: newId,
-      title: `Чат ${(sessions?.length || 0) + 1}`,
+      title: t("Чат {n}", { n: (sessions?.length || 0) + 1 }),
       createdAt: Date.now(),
       updatedAt: Date.now(),
       projectId: projectId ?? null,
@@ -514,7 +526,7 @@ export function OrchestratorPanel({ projectId }: Props) {
     setSessions((prev) => [newSession, ...(prev || [])]);
     setChatLogsMap((prev) => ({ ...prev, [newId]: [] }));
     setActiveSessionId(newId);
-  }, [projectId, sessions, setSessions, setChatLogsMap, setActiveSessionId]);
+  }, [projectId, sessions, setSessions, setChatLogsMap, setActiveSessionId, t]);
 
   const handleSwitchChat = useCallback(
     (id: string) => {
@@ -563,7 +575,7 @@ export function OrchestratorPanel({ projectId }: Props) {
       if (remaining.length === 0) {
         const def: ChatSession = {
           id: "default",
-          title: "Основной чат",
+          title: t("Основной чат"),
           createdAt: Date.now(),
           updatedAt: Date.now(),
         };
@@ -576,7 +588,7 @@ export function OrchestratorPanel({ projectId }: Props) {
         }
       }
     },
-    [sessions, setSessions, activeSessionId, projectId, setActiveSessionId, setChatLogsMap],
+    [sessions, setSessions, activeSessionId, projectId, setActiveSessionId, setChatLogsMap, t],
   );
 
   const handleFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
@@ -783,7 +795,7 @@ export function OrchestratorPanel({ projectId }: Props) {
         const existing = prev[targetId] || [];
         const cancelMsg: ChatMsg = {
           role: "assistant",
-          content: "Генерация отменена пользователем.",
+          content: t("Генерация отменена пользователем."),
           created_at: Date.now(),
         };
         const updated = [...existing, cancelMsg];
@@ -797,7 +809,7 @@ export function OrchestratorPanel({ projectId }: Props) {
         return { ...prev, [targetId]: updated };
       });
     }
-  }, [projectId, setChatLogsMap]);
+  }, [projectId, setChatLogsMap, t]);
 
   const handleChatResult = useCallback(
     (
@@ -809,42 +821,50 @@ export function OrchestratorPanel({ projectId }: Props) {
       const notes: string[] = [];
       if (r.applied) {
         notes.push(
-          `записано операций: ${r.applied.updated}${
-            r.applied.exported ? `, в проекте ячеек: ${r.applied.exported.cells}` : ""
-          }`,
+          r.applied.exported
+            ? t("записано операций: {n}, ячеек в проекте: {cells}", {
+                n: r.applied.updated,
+                cells: r.applied.exported.cells,
+              })
+            : t("записано операций: {n}", { n: r.applied.updated }),
         );
       }
       for (const a of r.actions_run ?? []) {
         const firstNote = notes.length;
-        if (a.error) notes.push(`не получилось: ${a.error}`);
+        if (a.error) notes.push(t("не получилось: {msg}", { msg: String(a.error) }));
         else if (a.note) notes.push(a.note);
-        else if (a.inspect_project || a.project_graph) notes.push("посмотрел схему проекта");
-        else if (a.run_step || a.run_node) notes.push(`запущен шаг «${a.step_label ?? a.run_step ?? a.run_node}»`);
-        else if (a.stop_step) notes.push("генерация остановлена");
-        else if (a.set_option) notes.push(`настройка: ${a.set_option}`);
-        else if (a.set_prompt) notes.push(`промт: ${a.set_prompt}`);
+        else if (a.inspect_project || a.project_graph) notes.push(t("посмотрел схему проекта"));
+        else if (a.run_step || a.run_node)
+          notes.push(t("запущен шаг «{label}»", { label: String(a.step_label ?? a.run_step ?? a.run_node) }));
+        else if (a.stop_step) notes.push(t("генерация остановлена"));
+        else if (a.set_option) notes.push(t("настройка: {v}", { v: String(a.set_option) }));
+        else if (a.set_prompt) notes.push(t("промт: {v}", { v: String(a.set_prompt) }));
         else if (a.set_text_llm) notes.push(`LLM: ${a.set_text_llm}`);
-        else if (a.run_harness) notes.push(`проверки: ${a.run_harness}`);
+        else if (a.run_harness) notes.push(t("проверки: {v}", { v: String(a.run_harness) }));
         else if (a.read_file) {
           const rf = String(a.read_file);
           const first = rf.split("\n")[0] ?? rf;
-          notes.push(`файл: ${first.slice(0, 160)}`);
-        } else if (a.edit_files) notes.push(`код: ${a.edit_files}`);
+          notes.push(t("файл: {v}", { v: first.slice(0, 160) }));
+        } else if (a.edit_files) notes.push(t("код: {v}", { v: String(a.edit_files) }));
         else if (a.run_tests) notes.push(`pytest: ${a.run_tests}`);
         else if (a.git_commit_push) notes.push(`git: ${a.git_commit_push}`);
-        else if (a.delete_projects) notes.push(`проекты: ${a.delete_projects}`);
-        else if (a.create_project) notes.push(`создан проект: ${a.create_project}`);
-        else if (a.create_child) notes.push(`дочерний: ${a.create_child}`);
-        else if (a.add_node) notes.push(`нода: ${typeof a.add_node === "string" ? a.add_node : "добавлена"}`);
-        else if (a.connect_edges) notes.push(`связи: ${a.connect_edges}`);
-        else if (a.rename_node) notes.push(`переименовано: ${a.rename_node}`);
-        else if (a.repair_graph) notes.push(`граф: ${a.repair_graph}`);
-        else if (a.hitl_decision) notes.push(`проверка человеком: ${hitlDecisionRu(a.hitl_decision)}`);
-        else if (a.set_topic) notes.push(`тема: ${a.set_topic}`);
-        else if (a.create_group) notes.push(`группа: ${a.create_group}`);
+        else if (a.delete_projects) notes.push(t("проекты: {v}", { v: String(a.delete_projects) }));
+        else if (a.create_project) notes.push(t("создан проект: {v}", { v: String(a.create_project) }));
+        else if (a.create_child) notes.push(t("дочерний: {v}", { v: String(a.create_child) }));
+        else if (a.add_node)
+          notes.push(
+            t("нода: {v}", { v: typeof a.add_node === "string" ? a.add_node : t("добавлена") }),
+          );
+        else if (a.connect_edges) notes.push(t("связи: {v}", { v: String(a.connect_edges) }));
+        else if (a.rename_node) notes.push(t("переименовано: {v}", { v: String(a.rename_node) }));
+        else if (a.repair_graph) notes.push(t("граф: {v}", { v: String(a.repair_graph) }));
+        else if (a.hitl_decision)
+          notes.push(t("проверка человеком: {v}", { v: hitlDecisionRu(a.hitl_decision, t) }));
+        else if (a.set_topic) notes.push(t("тема: {v}", { v: String(a.set_topic) }));
+        else if (a.create_group) notes.push(t("группа: {v}", { v: String(a.create_group) }));
         if (a.project_id != null) {
           for (let index = firstNote; index < notes.length; index++) {
-            notes[index] = `проект #${a.project_id}: ${notes[index]}`;
+            notes[index] = t("проект #{id}: {note}", { id: a.project_id, note: notes[index] });
           }
         }
       }
@@ -854,52 +874,52 @@ export function OrchestratorPanel({ projectId }: Props) {
           window.dispatchEvent(
             new CustomEvent("studio-open-node-prompts", { detail: { nodeKey } }),
           );
-          notes.push(`открыл окно промтов шага «${u.label ?? u.step}»`);
+          notes.push(t("открыл окно промтов шага «{label}»", { label: String(u.label ?? u.step) }));
         } else if (u.kind === "node_studio" && nodeKey) {
           window.dispatchEvent(
             new CustomEvent("studio-open-node-prompts", { detail: { nodeKey } }),
           );
-          notes.push(`открыл студию ноды «${u.label ?? u.node_type}»`);
+          notes.push(t("открыл студию ноды «{label}»", { label: String(u.label ?? u.node_type) }));
         } else if (u.kind === "prompt_builder" && nodeKey) {
           window.dispatchEvent(
             new CustomEvent("studio-open-node-prompts", { detail: { nodeKey } }),
           );
-          notes.push(`открыл промпты ноды «${u.label ?? u.node_type}»`);
+          notes.push(t("открыл промпты ноды «{label}»", { label: String(u.label ?? u.node_type) }));
         } else if (u.kind === "hitl" && u.hitl_id != null) {
           window.dispatchEvent(
             new CustomEvent("canvas-open-hitl-modal", { detail: { hitlId: u.hitl_id } }),
           );
-          notes.push("открыл окно аппрува");
+          notes.push(t("открыл окно аппрува"));
         } else if (u.kind === "topic") {
           window.dispatchEvent(
             new CustomEvent("canvas-select-node", { detail: { nodeKey: "n_topic" } }),
           );
-          notes.push("тема проекта — в инспекторе справа");
+          notes.push(t("тема проекта — в инспекторе справа"));
         } else if (u.kind === "settings") {
           window.dispatchEvent(
             new CustomEvent("canvas-select-node", { detail: { nodeKey: null } }),
           );
-          notes.push("настройки проекта — в инспекторе справа");
+          notes.push(t("настройки проекта — в инспекторе справа"));
         } else if (u.kind === "shot_menu") {
           window.dispatchEvent(new CustomEvent("studio-open-shot-menu"));
-          notes.push("открыл меню съёмки");
+          notes.push(t("открыл меню съёмки"));
         } else if (u.kind === "gpt_chat") {
           window.dispatchEvent(new CustomEvent("studio-open-gpt"));
-          notes.push("открыл общий чат");
+          notes.push(t("открыл общий чат"));
         } else if (u.kind === "open_project" && u.project_id != null) {
           const createdHere = (r.actions_run ?? []).some(
             (action) => action.create_project || action.create_child,
           );
           window.dispatchEvent(new CustomEvent("studio-projects-changed"));
           if (createdHere) {
-            notes.push(`проект #${u.project_id} добавлен в список проектов`);
+            notes.push(t("проект #{id} добавлен в список проектов", { id: u.project_id }));
           } else {
             window.dispatchEvent(
               new CustomEvent("studio-select-project", {
                 detail: { projectId: u.project_id },
               }),
             );
-            notes.push(`открыл проект #${u.project_id}`);
+            notes.push(t("открыл проект #{id}", { id: u.project_id }));
           }
         } else if (u.kind === "canvas_group") {
           window.dispatchEvent(
@@ -907,7 +927,7 @@ export function OrchestratorPanel({ projectId }: Props) {
               detail: { nodeKey: u.node_keys?.[0] ?? null },
             }),
           );
-          notes.push(`группа «${u.title}» на канвасе`);
+          notes.push(t("группа «{title}» на канвасе", { title: String(u.title) }));
         } else if (u.kind === "create") {
           window.dispatchEvent(
             new CustomEvent("studio-open-outsee", {
@@ -917,17 +937,17 @@ export function OrchestratorPanel({ projectId }: Props) {
           notes.push("открыл Create / Outsee");
         }
       }
-      if (r.error) notes.push(`не получилось: ${r.error}`);
+      if (r.error) notes.push(t("не получилось: {msg}", { msg: String(r.error) }));
       const pendAll = (r.pending_confirm ?? []).map((p) => ({ ...p, resolved: false }));
       for (const p of pendAll) {
         if (p.kind === "delete_projects") {
-          notes.push(`к удалению проектов: ${p.count} — кнопки ниже`);
+          notes.push(t("к удалению проектов: {count} — кнопки ниже", { count: p.count }));
         } else if (p.kind === "remove_node") {
-          notes.push(`к удалению нод: ${p.count} — кнопки ниже`);
+          notes.push(t("к удалению нод: {count} — кнопки ниже", { count: p.count }));
         } else if (p.kind === "git_commit_push") {
-          notes.push("отправка изменений кода ждёт кнопку ниже");
+          notes.push(t("отправка изменений кода ждёт кнопку ниже"));
         } else if (p.kind === "action_plan") {
-          notes.push(`план #${p.plan_id}: подтверди кнопку ниже`);
+          notes.push(t("план #{id}: подтверди кнопку ниже", { id: String(p.plan_id) }));
         }
       }
 
@@ -941,12 +961,12 @@ export function OrchestratorPanel({ projectId }: Props) {
         content:
           cleanReply ||
           (r.error
-            ? "Не получилось — подробности ниже."
+            ? t("Не получилось — подробности ниже.")
             : pendAll.length
-              ? "Нужно ваше подтверждение — кнопка ниже."
+              ? t("Нужно ваше подтверждение — кнопка ниже.")
               : notes.length
-                ? "Готово."
-                : "Ответ пустой — повторите просьбу другими словами."),
+                ? t("Готово.")
+                : t("Ответ пустой — повторите просьбу другими словами.")),
         notes: notes.length ? notes : undefined,
         confirms: pendAll.length ? pendAll : undefined,
         choices: msgChoices.length > 0 ? msgChoices : undefined,
@@ -979,7 +999,7 @@ export function OrchestratorPanel({ projectId }: Props) {
         }, 300);
       }
     },
-    [projectId, setChatLogsMap, actionMode],
+    [projectId, setChatLogsMap, actionMode, t],
   );
 
   const sendMessage = useCallback(
@@ -1001,18 +1021,40 @@ export function OrchestratorPanel({ projectId }: Props) {
         const fileDescs = currentFiles
           .map(
             (f) =>
-              `- ${f.name} (${Math.round(f.size / 1024)} КБ, ${f.type || "файл"})${
-                f.content ? `:\n\`\`\`\n${f.content.slice(0, 4000)}\n\`\`\`` : ""
-              }`,
+              "- " +
+              f.name +
+              " (" +
+              Math.round(f.size / 1024) +
+              " " +
+              "КБ" +
+              ", " +
+              (f.type || "файл") +
+              ")" +
+              (f.content ? `:\n\`\`\`\n${f.content.slice(0, 4000)}\n\`\`\`` : ""),
           )
           .join("\n");
-        messageForAgent = `${cleanInput ? cleanInput + "\n\n" : ""}[Вложенные файлы:\n${fileDescs}]`;
-        displayContent = `${cleanInput ? cleanInput + "\n\n" : ""}[📎 Вложено файлов: ${currentFiles.length} (${currentFiles.map((f) => f.name).join(", ")})]`;
+        messageForAgent =
+          (cleanInput ? cleanInput + "\n\n" : "") +
+          "[" +
+          "Вложенные файлы" +
+          ":\n" +
+          fileDescs +
+          "]";
+        displayContent =
+          (cleanInput ? cleanInput + "\n\n" : "") +
+          t("[📎 Вложено файлов: {n} ({names})]", {
+            n: currentFiles.length,
+            names: currentFiles.map((f) => f.name).join(", "),
+          });
         setAttachments([]);
       }
 
       if (actionMode === "auto") {
-        messageForAgent = `[РЕЖИМ: АВТОНОМНЫЙ. Выполняй действия и сохраняй изменения сразу, без ожидания подтверждения]\n\n${messageForAgent}`;
+        messageForAgent =
+          "[" +
+          "РЕЖИМ: АВТОНОМНЫЙ. Выполняй действия и сохраняй изменения сразу, без ожидания подтверждения" +
+          "]\n\n" +
+          messageForAgent;
       }
 
       const targetSessionId = activeSessionId;
@@ -1045,7 +1087,11 @@ export function OrchestratorPanel({ projectId }: Props) {
       if (cleanInput) {
         setSessions((prev) =>
           (prev || []).map((s) =>
-            s.id === targetSessionId && (s.title.startsWith("Чат") || s.title === "Основной чат")
+            s.id === targetSessionId &&
+            (s.title.startsWith("Чат") ||
+              s.title.startsWith(t("Чат")) ||
+              s.title === "Основной чат" ||
+              s.title === t("Основной чат"))
               ? { ...s, title: cleanInput.slice(0, 26).trim() || s.title, updatedAt: Date.now() }
               : s,
           ),
@@ -1054,7 +1100,7 @@ export function OrchestratorPanel({ projectId }: Props) {
 
       setIsStreaming(true);
       setStreamingText("");
-      setStreamingPhase("Анализирую граф проекта…");
+      setStreamingPhase(t("Анализирую граф проекта…"));
 
       let streamFinished = false;
 
@@ -1069,7 +1115,7 @@ export function OrchestratorPanel({ projectId }: Props) {
               setStreamingText((prev) => (prev ?? "") + delta);
             },
             onPhase: (_phase, detail) => {
-              setStreamingPhase(detail || "Я думаю, пожалуйста, подождите…");
+              setStreamingPhase(detail || t("Я думаю, пожалуйста, подождите…"));
             },
             onDone: (result) => {
               streamFinished = true;
@@ -1086,7 +1132,11 @@ export function OrchestratorPanel({ projectId }: Props) {
               setStreamingSessionId(null);
               streamingSessionIdRef.current = null;
               setBusy(false);
-              const errMsg: ChatMsg = { role: "assistant", content: friendlyChatError(err), created_at: Date.now() };
+              const errMsg: ChatMsg = {
+                role: "assistant",
+                content: friendlyChatError(err, t),
+                created_at: Date.now(),
+              };
               setChatLogsMap((prev) => {
                 const existing = prev[targetSessionId] || next;
                 const updated = [...existing, errMsg];
@@ -1116,7 +1166,7 @@ export function OrchestratorPanel({ projectId }: Props) {
             userCancelRef.current = false;
             const cancelMsg: ChatMsg = {
               role: "assistant",
-              content: "Генерация отменена пользователем.",
+              content: t("Генерация отменена пользователем."),
               created_at: Date.now(),
             };
             setChatLogsMap((prev) => {
@@ -1147,8 +1197,8 @@ export function OrchestratorPanel({ projectId }: Props) {
           const errMsg: ChatMsg = {
             role: "assistant",
             content: unauthorized
-              ? "Сессия истекла или требуется авторизация в студии."
-              : "Не получилось получить ответ. Проверьте связь и повторите.",
+              ? t("Сессия истекла или требуется авторизация в студии.")
+              : t("Не получилось получить ответ. Проверьте связь и повторите."),
             created_at: Date.now(),
           };
           setChatLogsMap((prev) => {
@@ -1166,7 +1216,7 @@ export function OrchestratorPanel({ projectId }: Props) {
         setStreamingPhase(null);
       }
     },
-    [projectId, currentSession, busy, isStreaming, chatLogsMap, activeSessionId, actionMode, setOpen, setChatLogsMap, setSessions, handleChatResult],
+    [projectId, currentSession, busy, isStreaming, chatLogsMap, activeSessionId, actionMode, setOpen, setChatLogsMap, setSessions, handleChatResult, t],
   );
 
   const sendChat = useCallback(async () => {
@@ -1415,7 +1465,7 @@ export function OrchestratorPanel({ projectId }: Props) {
           setChatLog((prev) =>
             withConfirmResolved(prev, msgIndex, confirmIndex, {
               role: "assistant",
-              content: `Подтверждено: ${r.remove_node}.`,
+              content: t("Подтверждено: {n}.", { n: String(r.remove_node) }),
               created_at: Date.now(),
             }),
           );
@@ -1423,7 +1473,7 @@ export function OrchestratorPanel({ projectId }: Props) {
           setChatLog((prev) =>
             withConfirmResolved(prev, msgIndex, confirmIndex, {
               role: "assistant",
-              content: "Удаление отменено — ноды на месте.",
+              content: t("Удаление отменено — ноды на месте."),
               created_at: Date.now(),
             }),
           );
@@ -1433,7 +1483,7 @@ export function OrchestratorPanel({ projectId }: Props) {
           ...prev,
           {
             role: "assistant",
-            content: `Ошибка удаления: ${e instanceof Error ? e.message : e}`,
+            content: t("Ошибка удаления: {msg}", { msg: e instanceof Error ? e.message : String(e) }),
             created_at: Date.now(),
           },
         ]);
@@ -1441,7 +1491,7 @@ export function OrchestratorPanel({ projectId }: Props) {
         setBusy(false);
       }
     },
-    [projectId, busy, setChatLog, withConfirmResolved],
+    [projectId, busy, setChatLog, withConfirmResolved, t],
   );
 
   const resolveDeleteProjects = useCallback(
@@ -1476,7 +1526,7 @@ export function OrchestratorPanel({ projectId }: Props) {
           setChatLog((prev) =>
             withConfirmResolved(prev, msgIndex, confirmIndex, {
               role: "assistant",
-              content: "Удаление проектов отменено — ничего не стёрто.",
+              content: t("Удаление проектов отменено — ничего не стёрто."),
               created_at: Date.now(),
             }),
           );
@@ -1486,7 +1536,7 @@ export function OrchestratorPanel({ projectId }: Props) {
           ...prev,
           {
             role: "assistant",
-            content: `Ошибка удаления проектов: ${e instanceof Error ? e.message : e}`,
+            content: t("Ошибка удаления проектов: {msg}", { msg: e instanceof Error ? e.message : String(e) }),
             created_at: Date.now(),
           },
         ]);
@@ -1494,7 +1544,7 @@ export function OrchestratorPanel({ projectId }: Props) {
         setBusy(false);
       }
     },
-    [projectId, busy, setChatLog, withConfirmResolved],
+    [projectId, busy, setChatLog, withConfirmResolved, t],
   );
 
   const resolveAction = useCallback(
@@ -1520,8 +1570,8 @@ export function OrchestratorPanel({ projectId }: Props) {
           {
             role: "assistant",
             content: unauthorized
-              ? "Вход в студию закончился. Обновите страницу и войдите снова."
-              : "Не получилось выполнить — повторите просьбу в чате.",
+              ? t("Вход в студию закончился. Обновите страницу и войдите снова.")
+              : t("Не получилось выполнить — повторите просьбу в чате."),
             created_at: Date.now(),
           },
         ]);
@@ -1529,7 +1579,7 @@ export function OrchestratorPanel({ projectId }: Props) {
         setBusy(false);
       }
     },
-    [projectId, busy, setChatLog, withConfirmResolved],
+    [projectId, busy, setChatLog, withConfirmResolved, t],
   );
 
   const resolveGitPush = useCallback(
@@ -1558,7 +1608,7 @@ export function OrchestratorPanel({ projectId }: Props) {
           setChatLog((prev) =>
             withConfirmResolved(prev, msgIndex, confirmIndex, {
               role: "assistant",
-              content: "Отправка отменена — правки на этом компьютере остались, никуда не ушли.",
+              content: t("Отправка отменена — правки на этом компьютере остались, никуда не ушли."),
               created_at: Date.now(),
             }),
           );
@@ -1568,7 +1618,7 @@ export function OrchestratorPanel({ projectId }: Props) {
           ...prev,
           {
             role: "assistant",
-            content: "Не получилось отправить изменения — подробности в журнале.",
+            content: t("Не получилось отправить изменения — подробности в журнале."),
             created_at: Date.now(),
           },
         ]);
@@ -1576,7 +1626,7 @@ export function OrchestratorPanel({ projectId }: Props) {
         setBusy(false);
       }
     },
-    [projectId, busy, setChatLog, withConfirmResolved],
+    [projectId, busy, setChatLog, withConfirmResolved, t],
   );
 
   const resolvePlan = useCallback(
@@ -1592,7 +1642,11 @@ export function OrchestratorPanel({ projectId }: Props) {
       if (!planId) {
         setChatLog((prev) => [
           ...prev,
-          { role: "assistant", content: "Ошибка плана: сервер не прислал plan_id.", created_at: Date.now() },
+          {
+            role: "assistant",
+            content: t("Ошибка плана: сервер не прислал plan_id."),
+            created_at: Date.now(),
+          },
         ]);
         return;
       }
@@ -1606,8 +1660,11 @@ export function OrchestratorPanel({ projectId }: Props) {
           withConfirmResolved(prev, msgIndex, confirmIndex, {
             role: "assistant",
             content: approve
-              ? `План #${planId} запущен${r.status ? ` (${r.status})` : ""}.`
-              : `План #${planId} не подтверждён — ничего не запущено.`,
+              ? t("План #{id} запущен{status}.", {
+                  id: planId,
+                  status: r.status ? ` (${r.status})` : "",
+                })
+              : t("План #{id} не подтверждён — ничего не запущено.", { id: planId }),
             created_at: Date.now(),
           }),
         );
@@ -1617,7 +1674,7 @@ export function OrchestratorPanel({ projectId }: Props) {
           setChatLog((prev) =>
             withConfirmResolved(prev, msgIndex, confirmIndex, {
               role: "assistant",
-              content: `План #${planId} уже подтверждён ранее — повторный запуск не нужен.`,
+              content: t("План #{id} уже подтверждён ранее — повторный запуск не нужен.", { id: planId }),
               created_at: Date.now(),
             }),
           );
@@ -1629,10 +1686,14 @@ export function OrchestratorPanel({ projectId }: Props) {
             role: "assistant",
             content:
               status === 404
-                ? `План #${planId} не найден на сервере (устарел) — попроси ИИ-агента построить план заново.`
+                ? t("План #{id} не найден на сервере (устарел) — попроси ИИ-агента построить план заново.", {
+                    id: planId,
+                  })
                 : status === 401
-                  ? "Сессия истекла или требуется авторизация в студии."
-                  : `Ошибка запуска плана: ${e instanceof Error ? e.message : e}`,
+                  ? t("Сессия истекла или требуется авторизация в студии.")
+                  : t("Ошибка запуска плана: {msg}", {
+                      msg: e instanceof Error ? e.message : String(e),
+                    }),
             created_at: Date.now(),
           },
         ]);
@@ -1640,7 +1701,7 @@ export function OrchestratorPanel({ projectId }: Props) {
         setBusy(false);
       }
     },
-    [projectId, busy, setChatLog, withConfirmResolved],
+    [projectId, busy, setChatLog, withConfirmResolved, t],
   );
 
   useEffect(() => {
@@ -1674,7 +1735,7 @@ export function OrchestratorPanel({ projectId }: Props) {
       >
         <div className="flex items-center gap-2 text-white/90">
           <MessageSquare className="h-4 w-4 text-emerald-400" />
-          <span className="text-xs font-semibold tracking-wide">Диалоги</span>
+          <span className="text-xs font-semibold tracking-wide">{t("Диалоги")}</span>
           <span className="rounded-full bg-white/[0.06] border border-white/10 px-1.5 py-0.2 text-[10px] font-mono text-white/60">
             {(sessions || []).length}
           </span>
@@ -1684,10 +1745,10 @@ export function OrchestratorPanel({ projectId }: Props) {
             type="button"
             onClick={handleCreateNewChat}
             className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300 hover:text-white bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 rounded-md px-2 py-0.5 transition-colors cursor-pointer"
-            title="Создать новый чат"
+            title={t("Создать новый чат")}
           >
             <Plus className="h-3 w-3" />
-            <span>Новый</span>
+            <span>{t("Новый")}</span>
           </button>
         </div>
       </div>
@@ -1707,8 +1768,8 @@ export function OrchestratorPanel({ projectId }: Props) {
 
           const snippet = lastMsg
             ? cleanOrchestratorText(lastMsg.content) ||
-              (lastMsg.role === "user" ? "Запрос пользователя" : "Действия по проекту")
-            : "Новый пустой диалог";
+              (lastMsg.role === "user" ? t("Запрос пользователя") : t("Действия по проекту"))
+            : t("Новый пустой диалог");
 
           return (
             <div
@@ -1743,7 +1804,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                       type="button"
                       onClick={() => handleSaveRename(s.id)}
                       className="p-1 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/20 rounded cursor-pointer shrink-0"
-                      title="Сохранить название"
+                      title={t("Сохранить название")}
                     >
                       <Check className="h-3.5 w-3.5" />
                     </button>
@@ -1751,7 +1812,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                       type="button"
                       onClick={() => setEditingSessionId(null)}
                       className="p-1 text-white/40 hover:text-white hover:bg-white/[0.08] rounded cursor-pointer shrink-0"
-                      title="Отмена"
+                      title={t("Отмена")}
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
@@ -1762,7 +1823,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                       {isSessionThinking ? (
                         <span
                           className="h-2.5 w-2.5 rounded-full border-2 border-amber-400 border-t-transparent animate-spin shrink-0 shadow-[0_0_8px_#f59e0b]"
-                          title="ИИ-агент выполняет запрос…"
+                          title={t("ИИ-агент выполняет запрос…")}
                         />
                       ) : (
                         <span
@@ -1776,7 +1837,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                       )}
                       <span
                         onDoubleClick={(e) => handleStartRename(s, e)}
-                        title="Нажмите на карандаш или дважды кликните для переименования"
+                        title={t("Нажмите на карандаш или дважды кликните для переименования")}
                         className="truncate text-xs font-medium"
                       >
                         {s.title}
@@ -1785,7 +1846,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                         type="button"
                         onClick={(e) => handleStartRename(s, e)}
                         className="opacity-0 group-hover:opacity-100 text-white/35 hover:text-emerald-300 p-0.5 rounded transition-all cursor-pointer shrink-0"
-                        title="Переименовать диалог"
+                        title={t("Переименовать диалог")}
                       >
                         <Pencil className="h-2.5 w-2.5" />
                       </button>
@@ -1798,7 +1859,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                       {hasUnresolved && !isSessionThinking && (
                         <span
                           className="h-2 w-2 rounded-full bg-amber-400 animate-pulse"
-                          title="Требует решения"
+                          title={t("Требует решения")}
                         />
                       )}
                       <span className="text-[10px] text-white/40 font-mono">
@@ -1809,7 +1870,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                           type="button"
                           onClick={(e) => handleDeleteChat(s.id, e)}
                           className="opacity-0 group-hover:opacity-100 text-white/40 hover:text-red-400 p-0.5 rounded transition-all cursor-pointer"
-                          title="Удалить диалог"
+                          title={t("Удалить диалог")}
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -1906,7 +1967,7 @@ export function OrchestratorPanel({ projectId }: Props) {
             <div
               onMouseDown={(e) => startResize("se", e)}
               className="absolute bottom-1 right-1 w-3.5 h-3.5 cursor-nwse-resize z-30 flex items-center justify-center opacity-40 hover:opacity-100 transition-opacity pointer-events-auto"
-              title="Потяните за угол для изменения размера"
+              title={t("Потяните за угол для изменения размера")}
             >
               <div className="w-2.5 h-2.5 border-r-2 border-b-2 border-white/60 rounded-br-sm" />
             </div>
@@ -1936,7 +1997,11 @@ export function OrchestratorPanel({ projectId }: Props) {
                   ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-300 shadow-sm shadow-emerald-950/50"
                   : "bg-white/[0.04] border-white/10 text-white/60 hover:bg-white/[0.08] hover:text-white",
               )}
-              title={isChatsOpen ? "Скрыть панель диалогов" : "Показать список диалогов (чатов)"}
+              title={
+                isChatsOpen
+                  ? t("Скрыть панель диалогов")
+                  : t("Показать список диалогов (чатов)")
+              }
             >
               {isChatsOpen ? (
                 <PanelLeftClose className="h-4 w-4" />
@@ -1960,7 +2025,7 @@ export function OrchestratorPanel({ projectId }: Props) {
               )}
             </div>
             <div className="flex items-center gap-1.5 min-w-0">
-              <span className="font-semibold text-white/95 text-xs tracking-wide shrink-0">ИИ-агент</span>
+              <span className="font-semibold text-white/95 text-xs tracking-wide shrink-0">{t("ИИ-агент")}</span>
             </div>
           </div>
 
@@ -1976,7 +2041,11 @@ export function OrchestratorPanel({ projectId }: Props) {
           )}
           onMouseDown={(e) => e.stopPropagation()}
           onClick={() => setRegistrarOpen((v) => !v)}
-          title={registrarOpen ? "Вернуться к чату" : "Регистратор: автономия, траты, аварийный стоп, журнал"}
+          title={
+            registrarOpen
+              ? t("Вернуться к чату")
+              : t("Регистратор: автономия, траты, аварийный стоп, журнал")
+          }
         >
           <Settings className="h-3.5 w-3.5" />
         </Button>
@@ -1987,7 +2056,9 @@ export function OrchestratorPanel({ projectId }: Props) {
           variant="ghost"
           className="h-7 w-7 shrink-0 p-0 text-white/50 hover:text-white hover:bg-white/[0.08]"
           onClick={onToggleMaximized}
-          title={isMaximized ? "Восстановить плавающее окно" : "Развернуть на весь экран"}
+          title={
+            isMaximized ? t("Восстановить плавающее окно") : t("Развернуть на весь экран")
+          }
         >
           {isMaximized ? (
             <Minimize2 className="h-3.5 w-3.5" />
@@ -2002,7 +2073,7 @@ export function OrchestratorPanel({ projectId }: Props) {
           variant="ghost"
           className="h-7 w-7 shrink-0 p-0 text-white/50 hover:text-white hover:bg-white/[0.08]"
           onClick={() => setOpen(false)}
-          title="Скрыть окно (открыть можно из левой панели)"
+          title={t("Скрыть окно (открыть можно из левой панели)")}
         >
           <X className="h-4 w-4" />
         </Button>
@@ -2025,10 +2096,10 @@ export function OrchestratorPanel({ projectId }: Props) {
                   <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full bg-emerald-400 border-2 border-[#0c0c0e] shadow-[0_0_8px_#34d399]" />
                 </div>
                 <h4 className="text-xs font-semibold text-white tracking-wide mb-1">
-                  ИИ-агент видеостудии
+                  {t("ИИ-агент видеостудии")}
                 </h4>
                 <p className="text-[11px] text-white/45 max-w-sm mb-3.5 leading-relaxed">
-                  Управление пайплайном, графом нод, генерацией и настройками проекта.
+                  {t("Управление пайплайном, графом нод, генерацией и настройками проекта.")}
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   <Button
@@ -2040,7 +2111,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                     className="h-7 gap-1.5 rounded-full border border-emerald-500/40 hover:border-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 px-3.5 text-xs font-medium text-emerald-200 hover:text-white shadow-none transition-all active:scale-95 cursor-pointer"
                   >
                     <ListChecks className="h-3.5 w-3.5 text-emerald-400" />
-                    <span>Брифинг проекта</span>
+                    <span>{t("Брифинг проекта")}</span>
                   </Button>
                   <Button
                     type="button"
@@ -2051,7 +2122,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                     className="h-7 gap-1.5 rounded-full border border-white/20 hover:border-emerald-400/60 bg-transparent hover:bg-white/[0.06] px-3.5 text-xs font-medium text-white/80 hover:text-white shadow-none transition-all active:scale-95 cursor-pointer"
                   >
                     <Settings className="h-3.5 w-3.5 text-white/60" />
-                    <span>Покажи доступные действия</span>
+                    <span>{t("Покажи доступные действия")}</span>
                   </Button>
                 </div>
               </div>
@@ -2068,7 +2139,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                         <div className="flex items-center gap-1.5 text-white/70">
                           <Clapperboard className="h-3 w-3 text-white/50" />
                           <span className="text-[10px] font-semibold tracking-wider uppercase text-white/70">
-                            Режиссёр
+                            {t("Режиссёр")}
                           </span>
                         </div>
                         {m.created_at ? (
@@ -2092,7 +2163,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                     <div className="flex items-center justify-between gap-2 mb-2 border-b border-white/[0.08] pb-1.5">
                       <div className="flex items-center gap-2">
                         <span className="text-xs font-bold tracking-wide text-white/95">
-                          ИИ-агент
+                          {t("ИИ-агент")}
                         </span>
                       </div>
                       <div className="flex items-center gap-2">
@@ -2173,10 +2244,14 @@ export function OrchestratorPanel({ projectId }: Props) {
                           >
                             <Trash2 className="h-4 w-4 text-red-400 shrink-0" />
                             <span className="flex-1 text-[11px] text-white/85">
-                              Удалить {c.count} нод
-                              {c.project_id != null ? ` в проекте #${c.project_id}` : ""}
-                              {c.node_type ? ` типа «${c.node_type}»` : ""}
-                              {c.only === "duplicates" ? " (только дубли)" : ""}?
+                              {t("Удалить {count} нод", { count: c.count })}
+                              {c.project_id != null
+                                ? ` ${t("в проекте #{id}", { id: c.project_id })}`
+                                : ""}
+                              {c.node_type
+                                ? ` ${t("типа «{type}»", { type: c.node_type })}`
+                                : ""}
+                              {c.only === "duplicates" ? ` ${t("(только дубли)")}` : ""}?
                             </span>
                             <Button
                               size="sm"
@@ -2185,7 +2260,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                               disabled={busy}
                               onClick={() => void resolveRemove(i, ci, c, true)}
                             >
-                              Подтвердить удаление
+                              {t("Подтвердить удаление")}
                             </Button>
                             <Button
                               size="sm"
@@ -2194,7 +2269,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                               disabled={busy}
                               onClick={() => void resolveRemove(i, ci, c, false)}
                             >
-                              Отмена
+                              {t("Отмена")}
                             </Button>
                           </div>
                         );
@@ -2207,7 +2282,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                           >
                             <Trash2 className="h-4 w-4 text-red-400 shrink-0" />
                             <span className="flex-1 text-[11px] text-white/85">
-                              Удалить {c.count} проект(ов)
+                              {t("Удалить {count} проект(ов)", { count: c.count })}
                               {(c.files ?? []).length
                                 ? `: ${(c.files ?? []).slice(0, 4).join(", ")}`
                                 : ""}
@@ -2220,7 +2295,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                               disabled={busy}
                               onClick={() => void resolveDeleteProjects(i, ci, c, true)}
                             >
-                              Подтвердить удаление
+                              {t("Подтвердить удаление")}
                             </Button>
                             <Button
                               size="sm"
@@ -2229,7 +2304,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                               disabled={busy}
                               onClick={() => void resolveDeleteProjects(i, ci, c, false)}
                             >
-                              Отмена
+                              {t("Отмена")}
                             </Button>
                           </div>
                         );
@@ -2248,7 +2323,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                               disabled={busy}
                               onClick={() => void resolveAction(i, ci, c, true)}
                             >
-                              Подтвердить
+                              {t("Подтвердить")}
                             </Button>
                             <Button
                               size="sm"
@@ -2257,7 +2332,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                               disabled={busy}
                               onClick={() => void resolveAction(i, ci, c, false)}
                             >
-                              Отмена
+                              {t("Отмена")}
                             </Button>
                           </div>
                         );
@@ -2270,7 +2345,9 @@ export function OrchestratorPanel({ projectId }: Props) {
                           >
                             <GitBranch className="h-4 w-4 text-emerald-400 shrink-0" />
                             <span className="flex-1 text-[11px] text-white/85">
-                              Отправить изменения кода: {c.message || "правка"}
+                              {t("Отправить изменения кода: {message}", {
+                                message: c.message || t("правка"),
+                              })}
                               {(c.files ?? c.nodes).length
                                 ? ` (${(c.files ?? c.nodes).slice(0, 3).join(", ")})`
                                 : ""}
@@ -2281,7 +2358,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                               disabled={busy}
                               onClick={() => void resolveGitPush(i, ci, c, true)}
                             >
-                              Отправить
+                              {t("Отправить")}
                             </Button>
                             <Button
                               size="sm"
@@ -2290,7 +2367,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                               disabled={busy}
                               onClick={() => void resolveGitPush(i, ci, c, false)}
                             >
-                              Отмена
+                              {t("Отмена")}
                             </Button>
                           </div>
                         );
@@ -2304,8 +2381,10 @@ export function OrchestratorPanel({ projectId }: Props) {
                           >
                             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
                             <span className="flex-1">
-                              {c.message || "План не построен. Попробуй переформулировать."}
-                              {c.steps?.length ? ` Шаги: ${c.steps.map((s) => s.action_id).join(", ")}` : ""}
+                              {c.message || t("План не построен. Попробуй переформулировать.")}
+                              {c.steps?.length
+                                ? ` ${t("Шаги: {steps}", { steps: c.steps.map((s) => s.action_id).join(", ") })}`
+                                : ""}
                             </span>
                           </div>
                         );
@@ -2320,7 +2399,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                             ? c.cost_low === c.cost_high || c.cost_high == null
                               ? `${c.cost_low ?? 0}`
                               : `${c.cost_low ?? 0}–${c.cost_high}`
-                            : "не оценена";
+                            : t("не оценена");
                         return (
                           <div
                             key={`plan-${ci}`}
@@ -2331,11 +2410,20 @@ export function OrchestratorPanel({ projectId }: Props) {
                             <div className="flex flex-wrap items-center gap-2">
                               <Play className="h-4 w-4 shrink-0 text-primary" />
                               <span className="flex-1 text-[11px] text-white/90">
-                                План #{c.plan_id}: {steps.length || c.count} шаг(ов), цена{" "}
-                                <span className="font-semibold text-white">{cost} кредитов</span>
-                                {unknownCovered ? ` (+${unknownCovered} без оценки)` : ""}
-                                {c.risk ? `, риск ${c.risk}` : ""}
-                                {c.needs_approval === false ? " (approval не нужен)" : ""}
+                                {t("План #{id}: {steps} шаг(ов), цена", {
+                                  id: String(c.plan_id),
+                                  steps: steps.length || c.count,
+                                })}{" "}
+                                <span className="font-semibold text-white">
+                                  {t("{cost} кредитов", { cost })}
+                                </span>
+                                {unknownCovered
+                                  ? ` (${t("+{n} без оценки", { n: unknownCovered })})`
+                                  : ""}
+                                {c.risk ? `, ${t("риск {risk}", { risk: c.risk })}` : ""}
+                                {c.needs_approval === false
+                                  ? ` ${t("(approval не нужен)")}`
+                                  : ""}
                               </span>
                               <Button
                                 size="sm"
@@ -2344,7 +2432,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                                 disabled={busy}
                                 onClick={() => void resolvePlan(i, ci, c, true)}
                               >
-                                Запустить план
+                                {t("Запустить план")}
                               </Button>
                               <Button
                                 size="sm"
@@ -2354,7 +2442,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                                 disabled={busy}
                                 onClick={() => void resolvePlan(i, ci, c, false)}
                               >
-                                Не запускать
+                                {t("Не запускать")}
                               </Button>
                             </div>
                             {chips.length ? (
@@ -2393,9 +2481,9 @@ export function OrchestratorPanel({ projectId }: Props) {
                   <div className="flex items-center justify-between gap-2 mb-2 border-b border-white/[0.08] pb-1.5">
                     <div className="flex items-center gap-2 text-xs font-medium text-emerald-300">
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
-                      <span>{streamingPhase || "Я думаю, пожалуйста, подождите…"}</span>
+                      <span>{streamingPhase || t("Я думаю, пожалуйста, подождите…")}</span>
                     </div>
-                    <span className="text-[10px] text-white/40 font-mono">{elapsedSec}с</span>
+                    <span className="text-[10px] text-white/40 font-mono">{t("{n}с", { n: elapsedSec })}</span>
                   </div>
                     {cleanOrchestratorText(streamingText) ? (
                       <div className="text-xs leading-relaxed text-white/90 space-y-2 break-words [overflow-wrap:anywhere] min-w-0">
@@ -2405,7 +2493,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                     ) : (
                       <div className="flex items-center gap-2 py-1 text-white/45 text-xs italic">
                         <span className="inline-block h-2 w-2 rounded-full bg-emerald-400 animate-ping" />
-                        <span>ИИ-агент формулирует ответ…</span>
+                        <span>{t("ИИ-агент формулирует ответ…")}</span>
                       </div>
                     )}
                 </div>
@@ -2435,7 +2523,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                       <Paperclip className="h-3 w-3 text-emerald-400 shrink-0" />
                       <span className="max-w-[130px] truncate">{file.name}</span>
                       <span className="text-[9px] text-white/40 font-mono">
-                        ({Math.round(file.size / 1024)} КБ)
+                        {t("({n} КБ)", { n: Math.round(file.size / 1024) })}
                       </span>
                       <button
                         type="button"
@@ -2470,12 +2558,12 @@ export function OrchestratorPanel({ projectId }: Props) {
                 disabled={projectId == null || busy || isStreaming}
                 placeholder={
                   projectId == null
-                    ? "Сначала открой проект"
+                    ? t("Сначала открой проект")
                     : isStreaming || busy
                       ? streamingSessionId === activeSessionId
-                        ? "Я думаю, пожалуйста, подождите… (нажмите кнопку стоп для отмены)"
-                        : "ИИ-агент занят в другом диалоге… (нажмите кнопку стоп для отмены)"
-                      : "Введите сообщение или задачу..."
+                        ? t("Я думаю, пожалуйста, подождите… (нажмите кнопку стоп для отмены)")
+                        : t("ИИ-агент занят в другом диалоге… (нажмите кнопку стоп для отмены)")
+                      : t("Введите сообщение или задачу...")
                 }
                 style={{ outline: "none", boxShadow: "none" }}
                 className="w-full resize-none bg-transparent px-1 text-xs text-white placeholder:text-white/35 outline-none border-none focus:outline-none focus:border-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0 min-h-[28px] max-h-36 leading-relaxed"
@@ -2490,7 +2578,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                     onClick={() => fileInputRef.current?.click()}
                     disabled={projectId == null || busy || isStreaming}
                     className="flex h-7 w-7 items-center justify-center rounded-lg bg-white/[0.04] border border-white/10 text-white/60 hover:text-white hover:bg-white/[0.09] transition-colors disabled:opacity-40 cursor-pointer"
-                    title="Прикрепить файл (картинку, документ, скрипт)"
+                    title={t("Прикрепить файл (картинку, документ, скрипт)")}
                   >
                     <Plus className="h-4 w-4" />
                   </button>
@@ -2508,7 +2596,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                       type="button"
                       onClick={() => setIsModeOpen((prev) => !prev)}
                       className="inline-flex items-center gap-1.5 h-7 rounded-lg border border-white/10 bg-white/[0.04] text-white/80 hover:bg-white/[0.08] hover:text-white px-2 text-[11px] font-medium transition-colors cursor-pointer select-none"
-                      title="Режим выполнения действий ИИ-агентом"
+                      title={t("Режим выполнения действий ИИ-агентом")}
                     >
                       {actionMode === "auto" ? (
                         <Zap className="h-3 w-3 text-emerald-400 shrink-0" />
@@ -2516,7 +2604,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                         <Shield className="h-3 w-3 text-emerald-400 shrink-0" />
                       )}
                       <span className="hidden xs:inline sm:inline">
-                        {actionMode === "auto" ? "Автоматически" : "С подтверждением"}
+                        {actionMode === "auto" ? t("Автоматически") : t("С подтверждением")}
                       </span>
                       <ChevronDown
                         className={cn(
@@ -2532,7 +2620,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                         onClick={(e) => e.stopPropagation()}
                       >
                         <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-white/40 border-b border-white/[0.08] mb-1">
-                          Режим выполнения действий
+                          {t("Режим выполнения действий")}
                         </div>
                         <button
                           type="button"
@@ -2549,9 +2637,9 @@ export function OrchestratorPanel({ projectId }: Props) {
                         >
                           <Shield className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
                           <div className="flex-1 min-w-0">
-                            <div className="text-xs font-medium">С подтверждением</div>
+                            <div className="text-xs font-medium">{t("С подтверждением")}</div>
                             <div className="text-[10px] text-white/45 leading-tight">
-                              Выполнение действий после подтверждения оператором
+                              {t("Выполнение действий после подтверждения оператором")}
                             </div>
                           </div>
                         </button>
@@ -2570,9 +2658,9 @@ export function OrchestratorPanel({ projectId }: Props) {
                         >
                           <Zap className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
                           <div className="flex-1 min-w-0">
-                            <div className="text-xs font-medium">Автоматически</div>
+                            <div className="text-xs font-medium">{t("Автоматически")}</div>
                             <div className="text-[10px] text-white/45 leading-tight">
-                              Автоматическое выполнение всех действий
+                              {t("Автоматическое выполнение всех действий")}
                             </div>
                           </div>
                         </button>
@@ -2592,7 +2680,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                       variant="default"
                       onClick={() => cancelBusy()}
                       className="h-7 w-7 p-0 rounded-lg bg-red-600 hover:bg-red-500 text-white shadow-md shadow-red-950/50 transition-all shrink-0 flex items-center justify-center cursor-pointer"
-                      title="Остановить генерацию"
+                      title={t("Остановить генерацию")}
                     >
                       <Square className="h-3 w-3 fill-current" />
                     </Button>
@@ -2607,7 +2695,7 @@ export function OrchestratorPanel({ projectId }: Props) {
                       }
                       onClick={() => void sendChat()}
                       className="h-7 w-7 p-0 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-md shadow-emerald-950/40 transition-all shrink-0 flex items-center justify-center disabled:opacity-40 cursor-pointer"
-                      title="Отправить (Enter)"
+                      title={t("Отправить (Enter)")}
                     >
                       <ArrowUp className="h-3.5 w-3.5 stroke-[2.5]" />
                     </Button>

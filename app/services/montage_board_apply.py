@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import tempfile
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
@@ -51,6 +52,7 @@ from app.services.montage_board_regen import (
     finalize_video_regen,
     prepare_image_regen,
     prepare_video_regen,
+    resolve_image_prompt,
 )
 from app.services.montage_coverage_ops import COVERAGE_OP_TYPES, apply_coverage_op
 
@@ -67,6 +69,9 @@ _IMAGE_OP_TYPES = frozenset(
         "image_regen_prompt",
         "image_regen_correction",
         "image_ai_change",
+        "image_free_describe",
+        "image_regen_shot",
+        "image_ai_change_shot",
     }
 )
 _VIDEO_OP_TYPES = frozenset({"video_regen", "video_regen_prompt", "video_ai_change"})
@@ -145,11 +150,19 @@ def _op_frame_shot(op: dict[str, Any]) -> tuple[int, int]:
 
 def order_montage_pending_ops(ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Покрытие → картинки → видео. Чужие типы — в конец."""
+    unique: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for op in ops:
+        marker = json.dumps(op, ensure_ascii=False, sort_keys=True, default=str)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        unique.append(op)
     coverage: list[dict[str, Any]] = []
     images: list[dict[str, Any]] = []
     videos: list[dict[str, Any]] = []
     other: list[dict[str, Any]] = []
-    for op in ops:
+    for op in unique:
         t = str(op.get("type") or "").strip()
         if t in COVERAGE_OP_TYPES:
             coverage.append(op)
@@ -337,6 +350,200 @@ async def _finalize_video_with_retry(
     raise last
 
 
+def _fit_shot_prompt_to_limit(
+    prompt: str, state: dict[str, Any], card: dict[str, Any]
+) -> str:
+    """Fit the final prompt into 4900 while keeping the code-owned reference suffix."""
+    from app.services.plan_cinema.direct_prompt_node import LIMIT
+    from app.services.plan_cinema.prompt_blocks import (
+        normalize_prompt_text,
+        prompt_body,
+        prompt_suffix,
+    )
+
+    final = normalize_prompt_text(prompt, state, card)
+    if len(final) <= LIMIT:
+        return final
+    suffix = prompt_suffix(state, card)
+    body = prompt_body(final, state, card)
+    if body is None:
+        body = final
+        if suffix and body.endswith(suffix):
+            body = body[: -len(suffix)].rstrip()
+    budget = LIMIT - len(suffix) - (1 if suffix else 0)
+    if budget < 80:
+        raise ValueError(
+            f"Промт {len(final)} > {LIMIT}; хвост референсов не помещается"
+        )
+    head = body.strip()
+    if len(head) > budget:
+        cut = head[:budget]
+        for sep in ("\n\n", "\n", ". ", "; ", " "):
+            pos = cut.rfind(sep)
+            if pos >= int(budget * 0.5):
+                cut = cut[: pos + len(sep)]
+                break
+        head = cut.rstrip()
+    result = normalize_prompt_text(head, state, card)
+    logger.warning(
+        "montage prompt fitted: {} -> {} chars (limit {})",
+        len(final), len(result), LIMIT,
+    )
+    return result
+
+
+async def _repair_overlong_shot_prompt(
+    project_id: int,
+    *,
+    frame_number: int,
+    shot_card_id: str,
+    is_end: bool,
+) -> None:
+    """Shorten a prompt saved above the hard limit so the AI-change button can run."""
+    from app.services.plan_cinema.direct_prompt_node import LIMIT
+
+    async with session_scope() as session:
+        project = await session.get(Project, project_id)
+        if project is None:
+            return
+        frame = await _frame_by_number(session, project.id, frame_number)
+        if frame is None:
+            return
+        attrs = frame.attrs if isinstance(frame.attrs, dict) else {}
+        card = next(
+            (
+                c
+                for c in (attrs.get("кадры") or [])
+                if isinstance(c, dict) and str(c.get("id") or "").strip() == shot_card_id
+            ),
+            None,
+        )
+        if card is None:
+            return
+        image_prompt = card.get("image_prompt")
+        state = (
+            image_prompt.get("end" if is_end else "start")
+            if isinstance(image_prompt, dict)
+            else None
+        )
+        current = str((state or {}).get("prompt") or "")
+    if len(current) <= LIMIT:
+        return
+    logger.warning(
+        "montage prompt auto-repair: pid={} F{} {} len={}",
+        project_id, frame_number, shot_card_id, len(current),
+    )
+    await _save_shot_ai_change_prompt(
+        project_id,
+        frame_number=frame_number,
+        shot_card_id=shot_card_id,
+        is_end=is_end,
+        new_prompt=current,
+    )
+
+
+async def _save_shot_ai_change_prompt(
+    project_id: int,
+    *,
+    frame_number: int,
+    shot_card_id: str,
+    is_end: bool,
+    new_prompt: str,
+    expected_prompt: str | None = None,
+    reference_snapshot: Any = None,
+) -> None:
+    """Записать переписанный промт в карточку ровно выбранного шота (S1-K1 / -END)."""
+    from app.services.plan_cinema.apply import write_scene_attrs
+    from app.web.routers.project_ops import _set_shot_prompt
+
+    async def _save() -> None:
+        async with session_scope() as session:
+            project = await session.get(Project, project_id)
+            if project is None:
+                raise RuntimeError(f"проект #{project_id} не найден")
+            frame = await _frame_by_number(session, project.id, frame_number)
+            if frame is None:
+                raise RuntimeError(f"кадр {frame_number} не найден")
+            attrs = frame.attrs if isinstance(frame.attrs, dict) else {}
+            cards = [dict(c) for c in (attrs.get("кадры") or []) if isinstance(c, dict)]
+            card = next(
+                (c for c in cards if str(c.get("id") or "").strip() == shot_card_id),
+                None,
+            )
+            if card is None:
+                raise RuntimeError(f"шот {shot_card_id} не найден в кадре")
+            if reference_snapshot is not None:
+                from app.services.montage_prompt_change_refs import resolve_shot_change_inputs
+
+                current_prompt, current_refs = await resolve_shot_change_inputs(
+                    session, project, card, is_end=is_end,
+                )
+                if current_prompt != expected_prompt:
+                    raise RuntimeError("Описание изменения: промт изменился; повторите действие")
+                reference_snapshot.assert_current(current_refs)
+            try:
+                text_to_save = new_prompt
+                if reference_snapshot is not None and isinstance(card.get("image_prompt"), dict):
+                    import json
+                    from copy import deepcopy
+
+                    from app.services.plan_cinema.prompt_blocks import prompt_body
+
+                    derived = deepcopy(card["image_prompt"]["end" if is_end else "start"])
+                    derived["reference_descriptions"] = [
+                        row["description"] for row in json.loads(reference_snapshot.manifest)
+                    ]
+                    body = prompt_body(new_prompt, derived, card)
+                    if body is not None:
+                        text_to_save = body
+                image_prompt = card.get("image_prompt")
+                if isinstance(image_prompt, dict):
+                    state = image_prompt.get("end" if is_end else "start")
+                    if isinstance(state, dict):
+                        text_to_save = _fit_shot_prompt_to_limit(
+                            text_to_save, state, card
+                        )
+                _set_shot_prompt(card, text_to_save, end=is_end)
+            except ValueError as exc:
+                raise RuntimeError(str(exc)) from exc
+            await write_scene_attrs(session, project, str(frame.uuid), {"кадры": cards})
+
+    await _call_with_sqlite_retry(
+        _save,
+        project_id=project_id,
+        frame_number=frame_number,
+        label="save shot ai change prompt",
+    )
+
+
+async def _regen_shot_image_for_ai_change(
+    project_id: int,
+    *,
+    frame_number: int,
+    target_id: str,
+    reference_snapshot: Any = None,
+) -> Path:
+    """Перерисовать картинку шота по уже сохранённому промту (как ручка shot-image-regen)."""
+    from app.services.plan_cinema import shots_render
+
+    async with session_scope() as session:
+        project = await session.get(Project, project_id)
+        if project is None:
+            raise RuntimeError(f"проект #{project_id} не найден")
+        try:
+            options = {"reference_snapshot": reference_snapshot} if reference_snapshot is not None else {}
+            _target_id, path = await shots_render.regenerate_shot_image(
+                session, project, frame_number=frame_number, shot_id=target_id, **options,
+            )
+        except (
+            shots_render.ShotTargetError,
+            shots_render.ShotReferenceError,
+            ValueError,
+        ) as exc:
+            raise RuntimeError(str(exc)) from exc
+        return path
+
+
 async def _run_op_with_short_sessions(
     project_id: int,
     op: dict[str, Any],
@@ -347,6 +554,25 @@ async def _run_op_with_short_sessions(
     frame_number = int(op["frame_number"])
     shot = int(op.get("shot") or 1)
 
+    if op_type in ("image_ai_change_shot", "image_free_describe") and str(
+        op.get("shot_id") or ""
+    ).strip():
+        from app.services.plan_cinema import shots_render
+
+        try:
+            repair_card_id, repair_is_end = shots_render.normalize_shot_phase(
+                str(op.get("shot_id") or "").strip()
+            )
+        except ValueError:
+            repair_card_id = ""
+        if repair_card_id:
+            await _repair_overlong_shot_prompt(
+                project_id,
+                frame_number=frame_number,
+                shot_card_id=repair_card_id,
+                is_end=repair_is_end,
+            )
+
     ai_kind: str | None = None
     ai_voiceover = ""
     ai_master_path: Path | None = None
@@ -355,6 +581,12 @@ async def _run_op_with_short_sessions(
     ai_project: Any = None
     ai_instruction = ""
     ai_action = ""
+    ai_current_prompt = ""
+    ai_shot_card_id = ""
+    ai_shot_target_id = ""
+    ai_shot_is_end = False
+    reference_snapshot: Any = None
+    ai_legacy_source_prompt = ""
     prep: Any = None
 
     async with session_scope() as session:
@@ -365,12 +597,119 @@ async def _run_op_with_short_sessions(
         if op_type in COVERAGE_OP_TYPES:
             return await apply_coverage_op(session, project, op)
 
-        if op_type in ("image_ai_change", "video_ai_change"):
+        if op_type == "image_regen_shot":
+            from app.services.plan_cinema import shots_render
+
+            shot_id = str(op.get("shot_id") or "").strip()
+            if not shot_id:
+                raise RuntimeError("image_regen_shot без shot_id")
+            target_id, path = await shots_render.regenerate_shot_image(
+                session, project, frame_number=frame_number, shot_id=shot_id
+            )
+            return {
+                "ok": True,
+                "frame_number": frame_number,
+                "shot": shot,
+                "shot_id": target_id,
+                "path": str(path),
+                "op": op,
+            }
+
+        if op_type == "image_ai_change_shot" or (
+            op_type == "image_free_describe" and str(op.get("shot_id") or "").strip()
+        ):
+            from app.services.plan_cinema import shots_render
+
+            raw_shot_id = str(op.get("shot_id") or "").strip()
+            if not raw_shot_id:
+                raise RuntimeError("image_ai_change_shot без shot_id")
+            try:
+                card_id, is_end = shots_render.normalize_shot_phase(raw_shot_id)
+            except ValueError as exc:
+                raise RuntimeError(str(exc)) from exc
+            ai_shot_card_id = card_id
+            ai_shot_is_end = is_end
+            ai_shot_target_id = f"{card_id}-END" if is_end else card_id
+            shot = 2 if is_end else 1
             fr = await _frame_by_number(session, project.id, frame_number)
             if fr is None:
                 raise RuntimeError(f"кадр {frame_number} не найден")
-            ai_kind = "image" if op_type == "image_ai_change" else "video"
+            attrs = fr.attrs if isinstance(fr.attrs, dict) else {}
+            card = next(
+                (
+                    dict(c)
+                    for c in (attrs.get("кадры") or [])
+                    if isinstance(c, dict) and str(c.get("id") or "").strip() == card_id
+                ),
+                None,
+            )
+            if card is None:
+                raise RuntimeError(f"шот {card_id} не найден в кадре")
+            if op_type == "image_free_describe":
+                from app.services.montage_prompt_change_refs import (
+                    freeze_prompt_change_refs,
+                    resolve_shot_change_inputs,
+                )
+
+                ai_current_prompt, current_refs = await resolve_shot_change_inputs(
+                    session, project, card, is_end=is_end,
+                )
+                reference_snapshot = freeze_prompt_change_refs(
+                    current_refs, Path(tempfile.mkdtemp(prefix="prompt_change_refs_")), frame=fr,
+                    descriptions=(
+                        ((card.get("image_prompt") or {}).get("end" if is_end else "start") or {})
+                        .get("reference_descriptions") or []
+                    ),
+                )
+            ai_kind = "image"
+            # Карточка ровно этого шота: его закадр и действие, а не кадр целиком.
+            ai_voiceover = str(card.get("закадр") or "").strip() or (fr.voiceover_text or "")
+            ai_instruction = str(op.get("instruction") or "").strip()
+            ai_action = str(card.get("действие") or card.get("action") or "").strip()
+            if not ai_action:
+                from app.services.montage_board import _action_for_frame
+
+                ai_action = _action_for_frame(fr, shot=shot)
+            ai_master_path, ai_master_variant = load_img_pr_master(project)
+            ai_db_card_path = write_ai_change_db_card(
+                project,
+                fr,
+                Path(tempfile.mkdtemp(prefix="ai_change_shot_db_")),
+                shot=shot,
+                shot_id=ai_shot_target_id,
+            )
+            ai_project = SimpleNamespace(
+                id=project.id,
+                meta=getattr(project, "meta", None),
+            )
+        elif op_type in ("image_ai_change", "video_ai_change", "image_free_describe"):
+            fr = await _frame_by_number(session, project.id, frame_number)
+            if fr is None:
+                raise RuntimeError(f"кадр {frame_number} не найден")
+            ai_kind = (
+                "image"
+                if op_type in ("image_ai_change", "image_free_describe")
+                else "video"
+            )
             ai_voiceover = fr.voiceover_text or ""
+            if op_type == "image_free_describe":
+                from app.services.montage_prompt_change_refs import freeze_prompt_change_refs
+
+                ai_legacy_source_prompt = await resolve_image_prompt(session, project, fr, shot)
+                # same_prompt resolves the actual generation attachments without publishing a prompt.
+                prep = await prepare_image_regen(
+                    session, project, frame_number, shot=shot, mode="same_prompt",
+                    board=board, slot=str(op.get("slot") or ""),
+                )
+                from app.services.montage_prompt_change_refs import resolve_legacy_change_inputs
+
+                ai_current_prompt, effective_refs = await resolve_legacy_change_inputs(
+                    session, project, fr, shot=shot,
+                )
+                prep.prompt_text, prep.refs = ai_current_prompt, effective_refs
+                reference_snapshot = freeze_prompt_change_refs(
+                    effective_refs, Path(tempfile.mkdtemp(prefix="prompt_change_refs_")), frame=fr,
+                )
             if ai_kind == "image":
                 ai_master_path, ai_master_variant = load_img_pr_master(project)
             else:
@@ -437,15 +776,84 @@ async def _run_op_with_short_sessions(
             img_pr_path=ai_master_path,
             img_pr_variant=ai_master_variant,
             db_card_path=ai_db_card_path,
+            image_prompt=ai_current_prompt,
             instruction=ai_instruction,
             action=ai_action,
+            # «Редакция рассуждением» шота — всегда с повышенным уровнем
+            # рассуждений, независимо от того, что пришло в op.
+            reasoning=(
+                True
+                if op_type == "image_ai_change_shot"
+                else bool(op.get("reasoning"))
+            ),
+            rewrite_mode=(
+                "free_describe"
+                if op_type == "image_free_describe"
+                else "ai_change"
+            ),
+            suppress_batch=(op_type == "image_ai_change_shot"),
+            **({
+                "reference_paths": reference_snapshot.files,
+                "reference_manifest": reference_snapshot.manifest,
+            } if reference_snapshot is not None else {}),
         )
+
+        if ai_shot_card_id:
+            # Сначала сохраняем промт в карточку шота и коммитим: только после
+            # этого платный реген рисует именно новый текст. Ошибка регена
+            # оставит новый промт при старой картинке (op уйдёт в ошибку).
+            await _save_shot_ai_change_prompt(
+                project_id,
+                frame_number=frame_number,
+                shot_card_id=ai_shot_card_id,
+                is_end=ai_shot_is_end,
+                new_prompt=new_prompt,
+                **({
+                    "expected_prompt": ai_current_prompt,
+                    "reference_snapshot": reference_snapshot,
+                } if reference_snapshot is not None else {}),
+            )
+            await _regen_shot_image_for_ai_change(
+                project_id,
+                frame_number=frame_number,
+                target_id=ai_shot_target_id,
+                **({"reference_snapshot": reference_snapshot} if reference_snapshot is not None else {}),
+            )
+            # Без path: фронт по highlight+refresh_board перечитает доску и
+            # покажет и новый промт, и новую картинку (URL с v=mtime).
+            return {
+                "ok": True,
+                "frame_number": frame_number,
+                "shot": shot,
+                "shot_id": ai_shot_target_id,
+                "highlight": f"{frame_number}:shot:{ai_shot_target_id}",
+                "op": op,
+            }
 
         async def _prepare_after_gpt():
             async with session_scope() as session:
                 project = await session.get(Project, project_id)
                 if project is None:
                     raise RuntimeError(f"проект #{project_id} не найден")
+                if op_type == "image_free_describe" and reference_snapshot is not None:
+                    from app.services.montage_board_regen import _persist_image_prompt
+
+                    current_frame = await _frame_by_number(session, project_id, frame_number)
+                    if current_frame is None:
+                        raise RuntimeError(f"кадр {frame_number} не найден")
+                    current_prompt = await resolve_image_prompt(session, project, current_frame, shot)
+                    if current_prompt != ai_legacy_source_prompt:
+                        raise RuntimeError("Описание изменения: промт изменился; повторите действие")
+                    from app.services.montage_prompt_change_refs import resolve_legacy_change_inputs
+
+                    _current_text, current_refs = await resolve_legacy_change_inputs(
+                        session, project, current_frame, shot=shot,
+                    )
+                    reference_snapshot.assert_current(current_refs)
+                    await _persist_image_prompt(session, project, current_frame, shot, new_prompt)
+                    prep.prompt_text = new_prompt
+                    prep.refs = reference_snapshot.files
+                    return prep
                 if ai_kind == "image":
                     return await prepare_image_regen(
                         session,

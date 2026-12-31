@@ -15,6 +15,7 @@ import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { useT } from "@/i18n/provider";
 
 /**
  * Inline-редактор данных героев прямо в ноде «Hero».
@@ -40,6 +41,7 @@ export function HeroConfigPanel({
 }: {
   projectId: number;
 }) {
+  const t = useT("canvas");
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [showManual, setShowManual] = useState(false);
@@ -62,7 +64,7 @@ export function HeroConfigPanel({
     onSuccess: (r) => {
       qc.invalidateQueries({ queryKey: ["excel-hero", projectId] });
       qc.invalidateQueries({ queryKey: ["project", projectId] });
-      toast.success(`Загружено персонажей: ${r.count}`);
+      toast.success(t("Загружено персонажей: {n}", { n: r.count }));
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
   });
@@ -72,7 +74,7 @@ export function HeroConfigPanel({
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["excel-hero", projectId] });
       qc.invalidateQueries({ queryKey: ["project", projectId] });
-      toast.success("Персонажи отвязаны — активно ручное описание");
+      toast.success(t("Персонажи отвязаны — активно ручное описание"));
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
   });
@@ -129,7 +131,7 @@ export function HeroConfigPanel({
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["project", projectId] });
-      toast.success("Описания героев сохранены");
+      toast.success(t("Описания героев сохранены"));
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
   });
@@ -155,10 +157,10 @@ export function HeroConfigPanel({
       >
         <span className="flex items-center gap-1.5">
           <Users className="h-3 w-3" />
-          Персонажи
+          {t("Персонажи")}
           {isScenarioLoaded ? (
             <span className="ml-1 text-emerald-300">
-              · из сценария ({excelChars.length})
+              {t("· из сценария ({n})", { n: excelChars.length })}
             </span>
           ) : projectQ.data?.hero_count ? (
             <span className="ml-1 text-muted-foreground">
@@ -180,7 +182,7 @@ export function HeroConfigPanel({
             <div className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-1 text-[10px] text-emerald-300">
                 <Users className="h-3 w-3" />
-                Персонажи из сценария
+                {t("Персонажи из сценария")}
               </span>
               {isScenarioLoaded && (
                 <span className="text-[9px] text-emerald-300/90">
@@ -202,7 +204,7 @@ export function HeroConfigPanel({
                 ))}
                 {excelChars.length > 6 && (
                   <li className="text-muted-foreground/70">
-                    …и ещё {excelChars.length - 6}
+                    {t("…и ещё {n}", { n: excelChars.length - 6 })}
                   </li>
                 )}
               </ul>
@@ -222,7 +224,7 @@ export function HeroConfigPanel({
                 ) : (
                   <RefreshCw className="mr-1 h-3 w-3" />
                 )}
-                {isScenarioLoaded ? "Обновить из сценария" : "Загрузить из сценария"}
+                {isScenarioLoaded ? t("Обновить из сценария") : t("Загрузить из сценария")}
               </Button>
               {excelLoaded && (
                 <Button
@@ -232,9 +234,9 @@ export function HeroConfigPanel({
                   className="h-6 text-[10px] text-muted-foreground hover:text-destructive"
                   disabled={clearExcel.isPending}
                   onClick={() => clearExcel.mutate()}
-                  title="Отвязать персонажей и перейти к ручному описанию"
+                  title={t("Отвязать персонажей и перейти к ручному описанию")}
                 >
-                  Сброс
+                  {t("Сброс")}
                 </Button>
               )}
             </div>
@@ -252,14 +254,14 @@ export function HeroConfigPanel({
               ) : (
                 <ChevronRight className="h-3 w-3" />
               )}
-              Своё описание персонажей
+              {t("Своё описание персонажей")}
             </button>
           ) : null}
 
           {isManualVisible && (
             <div className="flex flex-col gap-2 rounded-md border border-amber-400/15 bg-amber-500/[0.03] p-2">
               <label className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
-                <span>Сколько героев</span>
+                <span>{t("Сколько героев")}</span>
                 <Input
                   type="number"
                   min={1}
@@ -277,10 +279,10 @@ export function HeroConfigPanel({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[10px] uppercase tracking-wider text-amber-300/80">
-                      Герой {i + 1}
+                      {t("Герой {n}", { n: i + 1 })}
                     </span>
                     <label className="flex items-center gap-1 text-[9px] text-muted-foreground">
-                      вариаций
+                      {t("вариаций")}
                       <Input
                         type="number"
                         min={1}
@@ -303,7 +305,7 @@ export function HeroConfigPanel({
                   </div>
                   <Textarea
                     value={desc}
-                    placeholder="Опиши героя: возраст, одежда, лицо, эпоха…"
+                    placeholder={t("Опиши героя: возраст, одежда, лицо, эпоха…")}
                     onChange={(e) =>
                       setDescriptions((prev) => {
                         const next = [...prev];
@@ -328,12 +330,12 @@ export function HeroConfigPanel({
                 {saveManual.isPending ? (
                   <Loader2 className="mr-1 h-3 w-3 animate-spin" />
                 ) : null}
-                Сохранить
+                {t("Сохранить")}
               </Button>
 
               {!canSaveManual && (
                 <p className="text-[9px] text-amber-400/80">
-                  у каждого героя описание ≥ 5 символов
+                  {t("у каждого героя описание ≥ 5 символов")}
                 </p>
               )}
             </div>

@@ -24,6 +24,7 @@ from app.services.generation_storage import (
     update_sidecar,
     write_sidecar,
 )
+from app.services.media_limiter import MediaLimiter
 from app.settings import settings
 
 GenerateFn = Callable[[Path], Awaitable[Any]]
@@ -93,7 +94,7 @@ _LOCK = asyncio.Lock()
 _TASKS: set[asyncio.Task[Any]] = set()
 _TASKS_BY_JOB: dict[str, asyncio.Task[Any]] = {}
 # Отдельный семафор на провайдера.
-_SEMS: dict[str, asyncio.Semaphore] = {}
+_SEMS: dict[str, MediaLimiter] = {}
 _SEM_SIZES: dict[str, int] = {}
 # Анти-даблклик.
 _RECENT_FP: dict[str, tuple[str, float]] = {}
@@ -146,13 +147,15 @@ def max_parallel(provider: str | None = None) -> int:
     return max(1, min(n, _MAX_PARALLEL_CAP))
 
 
-def _semaphore(provider: str) -> asyncio.Semaphore:
-    """Ленивый семафор на provider; пересоздаём при смене лимита."""
+def _semaphore(provider: str) -> MediaLimiter:
+    """Лимит провайдера: смена размера сохраняет уже занятые слоты."""
     key = (provider or "outsee").strip().lower() or "outsee"
     size = max_parallel(key)
-    if key not in _SEMS or _SEM_SIZES.get(key) != size:
-        _SEMS[key] = asyncio.Semaphore(size)
-        _SEM_SIZES[key] = size
+    if key not in _SEMS:
+        _SEMS[key] = MediaLimiter(size)
+    elif _SEM_SIZES.get(key) != size:
+        _SEMS[key].resize(size)
+    _SEM_SIZES[key] = size
     return _SEMS[key]
 
 

@@ -1080,8 +1080,30 @@ def wipe_node_result_outputs(project: Project, node_key: str) -> list[str]:
     """
     out_dir = upload_dir(project, node_key)
     removed: list[str] = []
-    if not out_dir.is_dir():
-        return removed
+    # «Локации» есть в двух вариантах: старый pk_locations и новый
+    # pk_locations_lf. Раньше spatial-layout-v1.json архивировался только для
+    # старого ключа: полный перезапуск locations_lf стирал locations.json, но
+    # оставлял spatial с тем же source_key/adapter_key — location_plan отдавал
+    # кэш за 0.9с, и нода «не перезапускалась» (P12, 21.12 19:55).
+    if node_key.endswith("pk_locations") or node_key.endswith("pk_locations_lf"):
+        from datetime import datetime
+
+        data_dir = project.data_dir.resolve()
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        for name in ("spatial-layout-v1.json", "spatial-layout-v1-parts"):
+            path = data_dir / name
+            # Only archive these exact paths directly inside the project data dir.
+            if path.resolve() != path or not path.exists():
+                continue
+            backup = data_dir / f"{name}.bak_restart_{stamp}"
+            index = 1
+            while backup.exists():
+                backup = data_dir / f"{name}.bak_restart_{stamp}_{index}"
+                index += 1
+            if backup.resolve() != backup or backup.parent != data_dir:
+                continue
+            path.rename(backup)
+            removed.append(name)
     for name in (
         "gpt_reply.txt",
         "gpt_reply_raw.txt",
@@ -1095,6 +1117,14 @@ def wipe_node_result_outputs(project: Project, node_key: str) -> list[str]:
         "style_report.json",
         "qc_report.json",
         "parsed_sheets.json",
+        "locations.json",
+        # Приём сценария и ноды 3–8: артефакты должны исчезнуть до запуска,
+        # иначе при падении/повторе UI показывает старый результат.
+        "scene_logic.json",
+        "cast.json",
+        "items.json",
+        "space_frames.json",
+        "shots_audit_report.json",
     ):
         path = out_dir / name
         if not path.is_file():
@@ -1104,6 +1134,129 @@ def wipe_node_result_outputs(project: Project, node_key: str) -> list[str]:
         except OSError:
             continue
         removed.append(name)
+    # A full restart must discard resumable scene replies as well as the final
+    # artifact. Otherwise _run_scenes reconstructs the result without an LLM call.
+    active_inputs = set(node_config(project, node_key).get("uploadedFileNames") or [])
+    for path in out_dir.iterdir() if out_dir.is_dir() else ():
+        if (path.is_file() and path.name not in active_inputs and
+                (path.name == "scenes-request-manifest.json" or
+                 __import__("re").fullmatch(r"scenes-(?:request|chunk)-\d{3}-attempt-\d+\.json", path.name)
+                 or __import__("re").fullmatch(r"shots-scene-\d{3}-candidate\.json", path.name))):
+            path.unlink()
+            removed.append(path.name)
+    # Semantic/adaptive checkpoints are a second resume layer. On explicit
+    # «Перезапустить» they must die too, otherwise the node finishes instantly
+    # from cache and never calls the model.
+    import shutil
+
+    semantic_dir = out_dir / "semantic"
+    if semantic_dir.is_dir():
+        shutil.rmtree(semantic_dir, ignore_errors=True)
+        removed.append("semantic")
+    adaptive_dir = project.data_dir / "semantic-adaptive" / node_key
+    if adaptive_dir.is_dir():
+        shutil.rmtree(adaptive_dir, ignore_errors=True)
+        removed.append("semantic-adaptive")
+    # Пространство и Шоты кэшируют принятые пачки в project.data_dir:
+    # space-adaptive/<digest> и shots-adaptive/<digest>, плюс shots-received.
+    # Это тот же «второй слой resume», что semantic-adaptive: без удаления
+    # полный перезапуск ноды возвращает старые кадры без вызова модели.
+    try:
+        from app.services.plan_cinema.nodes import plan_cinema_node_kind
+
+        kind = plan_cinema_node_kind(node_key)
+    except Exception:  # noqa: BLE001 — импорт не должен ломать wipe
+        kind = ""
+    if kind in {"space", "space_lf"} or node_key.endswith(("pk_space", "pk_space_lf")):
+        for name in ("space-adaptive",):
+            root = project.data_dir / name
+            if root.is_dir():
+                shutil.rmtree(root, ignore_errors=True)
+                removed.append(name)
+    if kind in {"shots", "shots_lf"} or node_key.endswith(("pk_shots", "pk_shots_lf")):
+        for name in ("shots-adaptive", "shots-received"):
+            root = project.data_dir / name
+            if root.is_dir():
+                shutil.rmtree(root, ignore_errors=True)
+                removed.append(name)
+    return removed
+
+
+#: Какие attrs сцены принадлежат ноде — чистим при полном перезапуске, чтобы
+#: старый результат не висел в UI/шлюзах, если новая попытка упадёт.
+_PLAN_CINEMA_WIPE_ATTRS: dict[str, tuple[str, ...]] = {
+    "intake": ("логика_сцены",),
+    "dialogues_lf": ("речь",),
+    "dialogues": ("речь",),
+    "space": ("пространственные_кадры",),
+    "space_lf": ("пространственные_кадры",),
+    "shots": ("кадры",),
+    "shots_lf": ("кадры",),
+}
+
+
+async def wipe_node_outputs(
+    session: Any, project: Project, node_key: str
+) -> list[str]:
+    """Полный wipe ноды: файлы + чекпоинты + attrs/реестры.
+
+    Кнопка «Перезапустить» обязана удалять старые данные, а не брать их из
+    кэша. Синхронная часть чистит файлы/чекпоинты; здесь дополнительно
+    сбрасываем attrs сцен и реестры персонажей/предметов для plan_cinema.
+    """
+    removed = wipe_node_result_outputs(project, node_key)
+    try:
+        from app.services.plan_cinema.nodes import plan_cinema_node_kind
+
+        kind = plan_cinema_node_kind(node_key)
+    except Exception:  # noqa: BLE001
+        kind = ""
+    if not kind:
+        return removed
+    from sqlalchemy.orm.attributes import flag_modified
+
+    from app.services.plan_cinema import apply as plan_apply
+
+    keys = _PLAN_CINEMA_WIPE_ATTRS.get(kind, ())
+    if keys:
+        frames = await plan_apply.load_scenes(session, project)
+        cleared = 0
+        for frame in frames:
+            attrs = dict(frame.attrs or {})
+            changed = False
+            for key in keys:
+                if key in attrs:
+                    attrs.pop(key)
+                    changed = True
+            if not changed:
+                continue
+            frame.attrs = attrs
+            cleared += 1
+        if cleared:
+            removed.append(f"attrs:{'+'.join(keys)}:{cleared}")
+    if kind in {"cast", "cast_lf"}:
+        archived = await plan_apply.archive_characters_not_in(session, project, set())
+        if archived:
+            removed.append(f"characters-archived:{archived}")
+    if kind in {"items", "items_lf"}:
+        archived = await plan_apply.archive_items_not_in(session, project, set())
+        if archived:
+            removed.append(f"items-archived:{archived}")
+        if getattr(project, "item_descriptions", None):
+            project.item_descriptions = []
+            flag_modified(project, "item_descriptions")
+            removed.append("item_descriptions")
+    if kind in {"audit", "audit_lf"}:
+        report = project.data_dir / "reports" / "shots-audit-report.html"
+        if report.is_file():
+            try:
+                report.unlink()
+                removed.append(report.name)
+            except OSError:
+                pass
+    flush = getattr(session, "flush", None)
+    if callable(flush):
+        await flush()
     return removed
 
 

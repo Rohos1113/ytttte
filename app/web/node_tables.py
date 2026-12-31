@@ -164,7 +164,9 @@ def _flatten_row(row: dict[str, Any], *, depth: int = 0, prefix: str = "") -> di
     for key, value in row.items():
         name = f"{prefix}{key}"
         if isinstance(value, dict):
-            if depth < MAX_FLATTEN_DEPTH:
+            # Only unwrap the apply-ops envelope. Actual object-valued fields
+            # (space, camera, character registries) remain one JSON cell.
+            if key == "fields" and depth == 0:
                 flat.update(_flatten_row(value, depth=depth + 1, prefix=f"{name}."))
             else:
                 flat[name] = _JsonCell(_json_compact(value))
@@ -179,11 +181,12 @@ def _flatten_row(row: dict[str, Any], *, depth: int = 0, prefix: str = "") -> di
 
 def _flatten_value_list(name: str, value: list[Any]) -> dict[str, Any]:
     if not value:
-        return {name: ""}
+        return {name: _JsonCell("[]")}
     if any(isinstance(item, (dict, list)) for item in value):
         # Массив объектов внутри строки разворачивается в отдельные строки и
         # колонки в _expand_object_lists; пока оставляем как есть.
         return {name: value}
+    # Массивы примитивов в ячейке — строкой через "; " (спека 3.2).
     return {name: "; ".join(_scalar_text(item) for item in value)}
 
 
@@ -212,6 +215,10 @@ def _expand_object_lists(
     """
     counts: list[tuple[str, int]] = []
     for key, _src in column_sources:
+        # Only the explicit frame payload is a row collection. Arbitrary nested
+        # lists (speech, props, states) remain JSON cells.
+        if key != "fields.кадры":
+            continue
         total = 0
         for row in rows:
             value = row.get(key)
@@ -436,7 +443,8 @@ def _table_from_group(
                 value = row.get(key)
                 if value is not None and not isinstance(value, str):
                     row[key] = _scalar_text(value)
-        columns.append({"key": key, "label": key, "type": column_type})
+        label = key.removeprefix(f"{expand_key}.") if expand_key else key
+        columns.append({"key": key, "label": label, "type": column_type})
 
     # Скрытые пути для импорта правок (в JSON-ответ не попадают).
     expand_ref = column_refs.get(expand_key) if expand_key else None
@@ -533,27 +541,9 @@ def _build_tables(collections: list[dict[str, Any]], ctx: _Ctx) -> list[dict[str
         )
 
     tables: list[dict[str, Any]] = []
-    unused = list(range(len(prepared)))
-    while unused:
-        base = prepared[unused.pop(0)]
-        group = [base]
-        join_key: str | None = None
-        rest: list[int] = []
-        for idx in unused:
-            other = prepared[idx]
-            mergeable = bool(other["rows"]) and len(other["rows"]) == len(base["rows"])
-            if mergeable:
-                join_candidate = _join_key(base, other)
-                if join_candidate is not None and (join_key is None or join_key == join_candidate):
-                    join_key = join_candidate
-                    group.append(other)
-                    continue
-                if join_candidate is None and _frame_like(base) and _frame_like(other):
-                    group.append(other)
-                    continue
-            rest.append(idx)
-        unused = rest
-        table, refs = _table_from_group(group, join_key, ctx)
+    # Independent JSON arrays stay separate, regardless of lengths or IDs.
+    for coll in prepared:
+        table, refs = _table_from_group([coll], None, ctx)
         tables.append(table)
         ctx.refs.append(refs)
     return tables
@@ -639,6 +629,242 @@ def _merge_plan_scene_tables(
     return merged_tables, merged_refs
 
 
+# ---------------------------------------------------------------------------
+# Логика сцен: таймлайн (старый формат) и единицы (текущий формат)
+# ---------------------------------------------------------------------------
+
+#: Порядок колонок таблицы «единицы»: сначала звено и его фон.
+_LOGIC_UNIT_COLUMNS = (
+    "номер",
+    "фон",
+    "фон_код",
+    "единицы.порядок",
+    "единицы.тип",
+    "единицы.что_делает",
+    "действий",
+)
+_LOGIC_CHILD_COLUMNS = ("сцена", "код", "название", "родитель", "что_видно")
+
+
+def _logic_scene_sequence(value: Any) -> list[dict[str, Any]]:
+    """Сцены одного значения артефакта: батч ``{"сцены": [scene]}`` или голая сцена."""
+    if not isinstance(value, dict):
+        return []
+    nested = value.get("сцены")
+    if isinstance(nested, list) and nested and all(isinstance(row, dict) for row in nested):
+        base = {key: item for key, item in value.items() if key != "сцены"}
+        result: list[dict[str, Any]] = []
+        for row in nested:
+            merged = dict(base)
+            merged.update(row)
+            result.append(merged)
+        return result
+    if isinstance(value.get("единицы"), list) or isinstance(value.get("таймлайн"), list):
+        return [value]
+    if "дочерние_фоны" in value or "код_локации" in value:
+        return [value]
+    return []
+
+
+def _logic_document(value: Any) -> tuple[str, list[tuple[str, list[dict[str, Any]]]]] | None:
+    """Распознать документ Логики в сохранённой форме (``сцены`` — словарь/список)."""
+    if not isinstance(value, dict):
+        return None
+    scenes = value.get("сцены")
+    if (
+        isinstance(scenes, dict)
+        and scenes
+        and all(isinstance(row, dict) for row in scenes.values())
+    ):
+        groups: list[tuple[str, list[dict[str, Any]]]] = []
+        for key, row in scenes.items():
+            sequence = _logic_scene_sequence(row)
+            if not sequence:
+                return None
+            groups.append((str(key), sequence))
+        return ("keyed", groups)
+    if (
+        isinstance(scenes, list)
+        and scenes
+        and all(
+            isinstance(row, dict)
+            and (isinstance(row.get("единицы"), list) or isinstance(row.get("таймлайн"), list))
+            for row in scenes
+        )
+    ):
+        return (
+            "list",
+            [
+                (str(row.get("номер") or index), [row])
+                for index, row in enumerate(scenes, 1)
+            ],
+        )
+    if isinstance(value.get("единицы"), list) or isinstance(value.get("таймлайн"), list):
+        return ("single", [(str(value.get("номер") or 1), [value])])
+    if "дочерние_фоны" in value and isinstance(value.get("код_локации"), str):
+        return ("single", [(str(value.get("номер") or 1), [value])])
+    return None
+
+
+def _logic_mode(scene: dict[str, Any]) -> str:
+    """``units`` для текущей Логики (``единицы``), ``legacy`` для ``таймлайн``."""
+    units = scene.get("единицы")
+    timeline = scene.get("таймлайн")
+    if isinstance(units, list) and (units or not isinstance(timeline, list)):
+        return "units"
+    return "legacy"
+
+
+def _logic_unit_row(
+    base: dict[str, Any],
+    unit: dict[str, Any],
+    *,
+    root: str,
+    root_name: str,
+    children: dict[str, dict[str, Any]],
+    action_count: int,
+) -> dict[str, Any]:
+    """Одна строка таблицы: звено ``единицы`` с подписью фона и числом действий."""
+    code = str(unit.get("фон_код") or root).strip() or root
+    if code != root and code in children:
+        child = children[code]
+        name = str(child.get("название") or code)
+        parent = str(child.get("родитель") or root)
+        label = f"Дочерний фон: {name} (родитель: {parent})"
+    else:
+        label = f"Основной фон: {root_name or code}"
+    row = dict(base)
+    row["фон"] = label
+    row["фон_код"] = code
+    row["действий"] = f"Действий: {action_count}"
+    row.update(_flatten_row(unit, prefix="единицы."))
+    return row
+
+
+def _logic_tables(
+    ctx: _Ctx, groups: list[tuple[str, list[dict[str, Any]]]]
+) -> bool:
+    """Построить таблицы Логики: звенья всех сцен + отдельный блок дочерних фонов.
+
+    Старый формат (``таймлайн``) разворачивается по звену, как и раньше:
+    колонки ``таймлайн.*``, контекст сцены — JSON-ячейками. Текущий формат
+    (``единицы``) разворачивается так же, но добавляет колонку ``фон`` с
+    подписью «Основной фон»/«Дочерний фон (родитель: …)», ``фон_код`` и
+    ``действий``. Возвращает True, если была хотя бы одна сцена в формате
+    ``единицы`` (нужен для порядка колонок).
+    """
+    entries: list[tuple[str, dict[str, Any]]] = []
+    for key, sequence in groups:
+        for scene in sequence:
+            entries.append((key, scene))
+    if entries and all(str(key).isdecimal() for key, _scene in entries):
+        entries.sort(key=lambda entry: int(entry[0]))
+    rows: list[dict[str, Any]] = []
+    child_rows: list[dict[str, Any]] = []
+    has_units = False
+    for key, scene in entries:
+        mode = _logic_mode(scene)
+        number = scene.get("номер")
+        number_text = str(number) if number not in (None, "") else str(key)
+        if mode == "units":
+            has_units = True
+            root = str(scene.get("код_локации") or "").strip()
+            location = scene.get("локация")
+            if not root and isinstance(location, dict):
+                root = str(location.get("код") or "").strip()
+            root_name = str(scene.get("место") or "").strip()
+            if not root_name and isinstance(location, dict):
+                root_name = str(location.get("название") or "").strip()
+            root_name = root_name or root
+            children: dict[str, dict[str, Any]] = {}
+            for child in scene.get("дочерние_фоны") or []:
+                if not isinstance(child, dict):
+                    continue
+                code = str(child.get("код") or "").strip()
+                if code:
+                    children[code] = child
+                child_rows.append(
+                    {
+                        "сцена": number_text,
+                        "код": code,
+                        "название": str(child.get("название") or ""),
+                        "родитель": str(child.get("родитель") or ""),
+                        "что_видно": str(child.get("что_видно") or ""),
+                    }
+                )
+            units = [unit for unit in scene.get("единицы") or [] if isinstance(unit, dict)]
+            action_count = sum(
+                1 for unit in units if str(unit.get("тип") or "").strip() == "действие"
+            )
+            base: dict[str, Any] = {"номер": number_text}
+            for field, item in scene.items():
+                if field in ("номер", "единицы", "дочерние_фоны"):
+                    continue
+                base[field] = _JsonCell(_json_compact(item)) if isinstance(item, (list, dict)) else item
+            if not units:
+                row = dict(base)
+                row["фон"] = f"Основной фон: {root_name or root}"
+                row["фон_код"] = root
+                row["действий"] = "Действий: 0"
+                rows.append(row)
+            for unit in units:
+                rows.append(
+                    _logic_unit_row(
+                        base,
+                        unit,
+                        root=root,
+                        root_name=root_name,
+                        children=children,
+                        action_count=action_count,
+                    )
+                )
+            continue
+        # Старый формат: одна строка на звено таймлайна; контекст сцены
+        # повторяется в каждой строке (как и раньше).
+        base = {"номер": number_text}
+        for field, item in scene.items():
+            if field in ("номер", "таймлайн"):
+                continue
+            base[field] = _JsonCell(_json_compact(item)) if isinstance(item, (list, dict)) else item
+        timeline = scene.get("таймлайн")
+        if not isinstance(timeline, list) or not timeline:
+            rows.append(dict(base))
+            continue
+        for item in timeline:
+            row = dict(base)
+            if isinstance(item, dict):
+                row.update(_flatten_row(item, prefix="таймлайн."))
+            else:
+                row["таймлайн"] = item
+            rows.append(row)
+
+    if not rows and not child_rows:
+        return has_units
+    ctx.tables.extend(
+        _build_tables([{"name": "сцены", "rows": rows, "path": ("сцены",)}], ctx)
+    )
+    ctx.refs[-1] = {"id": "сцены", "groups": [], "columns": {}, "rows": []}
+    if has_units:
+        table = ctx.tables[-1]
+        order = {key: index for index, key in enumerate(_LOGIC_UNIT_COLUMNS)}
+        table["columns"].sort(
+            key=lambda column: order.get(str(column.get("key")), len(order))
+        )
+    if child_rows:
+        ctx.tables.extend(
+            _build_tables(
+                [{"name": "дочерние_фоны", "rows": child_rows, "path": ("сцены",)}], ctx
+            )
+        )
+        ctx.refs[-1] = {"id": "дочерние_фоны", "groups": [], "columns": {}, "rows": []}
+        table = ctx.tables[-1]
+        order = {key: index for index, key in enumerate(_LOGIC_CHILD_COLUMNS)}
+        table["columns"].sort(
+            key=lambda column: order.get(str(column.get("key")), len(order))
+        )
+    return has_units
+
+
 def normalize_json(
     value: Any,
     *,
@@ -654,7 +880,37 @@ def normalize_json(
     """
     ctx = _Ctx(started=time.monotonic(), with_refs=with_refs)
     collections: list[dict[str, Any]] = []
-    if isinstance(value, list):
+    # Spatial passports use keyed registries, not arrays: locations[id], scenes[number].
+    # Keep the two registries separate even when their sizes/ids happen to match.
+    if (isinstance(value, dict) and isinstance(value.get("locations"), dict)
+            and isinstance(value.get("scenes"), dict)):
+        for registry in ("locations", "scenes"):
+            entries = value[registry]
+            if not entries or not all(isinstance(row, dict) for row in entries.values()):
+                ctx.params.append(_param(registry, entries, full=full))
+                continue
+            key_column = "location_key" if registry == "locations" else "scene_key"
+            rows = [{**row, key_column: str(key)} for key, row in entries.items()]
+            ctx.tables.extend(_build_tables([
+                {"name": registry, "rows": rows, "path": (registry,)}
+            ], ctx))
+            # Array refs cannot address keyed registries. Do not advertise writable
+            # cells pointing at a synthetic list; JSON document editing stays available.
+            ctx.refs[-1] = {"id": registry, "groups": [], "columns": {}, "rows": []}
+        for key, item in value.items():
+            if key not in {"locations", "scenes"}:
+                _collect({key: item}, (), collections, ctx, full=full)
+    elif (logic_doc := _logic_document(value)) is not None:
+        # Логика: сцены[number] (старый ``таймлайн`` или текущие ``единицы``).
+        # Раскрываем звенья, чтобы в результате были все действия и их фон;
+        # выбор «самого длинного массива» дал бы предметы вместо действий.
+        logic_kind, logic_groups = logic_doc
+        _logic_tables(ctx, logic_groups)
+        if logic_kind in ("keyed", "list"):
+            for key, item in value.items():
+                if key != "сцены":
+                    _collect({key: item}, (), collections, ctx, full=full)
+    elif isinstance(value, list):
         if value and all(isinstance(item, dict) for item in value):
             collections.append({"name": "items", "rows": value, "path": ()})
         else:
@@ -666,7 +922,6 @@ def normalize_json(
     ctx.tables.extend(_build_tables(collections, ctx))
     if not full and _trim_tables(ctx.tables):
         ctx.warn(_TRIM_WARNING)
-    ctx.tables, ctx.refs = _merge_plan_scene_tables(ctx.tables, ctx.refs)
     result = _result(ctx, kind="json")
     if with_refs:
         result["refs"] = ctx.refs

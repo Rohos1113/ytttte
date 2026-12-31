@@ -50,9 +50,9 @@ async def node(tmp_path, monkeypatch):
             status=ProjectStatus.enrich_1_ready, image_generator="gpt_image_2", aspect_ratio="3_2",
             image_resolution="2k", image_quality="medium", meta={"auto_mode": False, "canvas_graph": {
                 "nodes": [
-                    {"id": "n_locations", "type": "locations", "data": {"modelId": "gpt-image-2.6-sunburst",
+                    {"id": "n_locations", "type": "locations", "data": {"modelId": "gpt-image-2.6",
                         "aspectRatio": "16:9", "imageResolution": "2K", "imageQuality": "high"}},
-                    {"id": "n_backgrounds", "type": "backgrounds", "data": {"modelId": "gpt-image-2.6-sunburst",
+                    {"id": "n_backgrounds", "type": "backgrounds", "data": {"modelId": "gpt-image-2.6",
                         "aspectRatio": "3:2", "imageResolution": "1K", "imageQuality": "low"}},
                 ], "edges": []}})
         session.add(project)
@@ -157,8 +157,8 @@ async def test_full_node_twelve_passports_not_31_grids_then_incremental_no_posts
     for url, kwargs in calls:
         payload = kwargs["json"]
         assert url.endswith("/images/generations")
-        assert payload["model"] == "gpt-image-2.6-sunburst"
-        assert payload["size"] == "1440x2560" and payload["quality"] == "high"
+        assert payload["model"] == "gpt-image-2.6"
+        assert payload["size"] == "1152x2048" and payload["quality"] == "high"
         assert "EXACTLY TWO horizontal frames" in payload["prompt"]
         assert "TWO OPPOSITE VIEWPOINTS" in payload["prompt"]
         assert "real colours, materials, textures" in payload["prompt"]

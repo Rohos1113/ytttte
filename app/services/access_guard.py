@@ -4,8 +4,22 @@
 не переносились). «Вход включён» = режим учётных записей новой линии
 (`settings.accounts_enabled`, слой `app/web/identity.py`). В режиме владельца
 (секрет не задан) изменяющие запросы принимаются только с localhost напрямую.
-Токен оператора (`X-VP-Operator`) — защита платных ручек движка от CSRF;
-в режиме учётных записей его заменяет роль админа из `studio_identity`.
+
+CSRF-граница — строгий Host/Origin guard (`SecurityGuardMiddleware`) и CORS
+только для loopback-origin: чужой Origin/хост отклоняется до обработчика.
+Токен оператора (`X-VP-Operator`) — необязательный второй контур: по умолчанию
+выключен (`VP_OPERATOR_TOKEN_ENFORCE=1` включает), потому что SPA новой линии
+его не получает и не шлёт (ручки `/api/auth/operator-token` нет). В режиме
+учётных записей право на движок даёт роль (`engine_access`/`studio_identity`).
+
+Публичный вебхук Bitcart (`POST /api/crypto/webhook/<секрет>`) — единственное
+исключение из «owner-режим только с localhost»: платёжный шлюз шлёт его
+снаружи через обратный прокси (peer loopback + `X-Forwarded-For`). Проверки
+Host/Origin остаются, аутентификация — секрет в пути и повторная сверка с
+Bitcart. Чтобы проксированный Host был принят, публичное имя нужно добавить в
+`VP_ALLOWED_HOSTS` или задать `STUDIO_PUBLIC_URL`; остальные `/api/*` за тем же
+прокси в owner-режиме по-прежнему получают 403 `local_only`, UI остаётся
+локальным.
 """
 
 from __future__ import annotations
@@ -31,6 +45,7 @@ OPERATOR_HEADER = "X-VP-Operator"
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _INTERNAL_HOSTS = frozenset({"action-layer.invalid"})
 _FORWARD_HEADERS = ("x-forwarded-for", "forwarded", "x-real-ip", "x-forwarded-host")
+_CRYPTO_WEBHOOK_PREFIX = "/api/crypto/webhook/"
 
 _OPERATOR_TOKEN: str | None = None
 
@@ -86,6 +101,11 @@ def _has_forward_headers(headers) -> bool:
     return any(headers.get(h) for h in _FORWARD_HEADERS)
 
 
+def _is_crypto_webhook_request(path: str, method: str) -> bool:
+    """Публичный вебхук Bitcart: POST только с префиксом и только с секретом в пути."""
+    return method.upper() == "POST" and path.startswith(_CRYPTO_WEBHOOK_PREFIX)
+
+
 def _local_only_check(request: Request) -> None:
     if _auth_enabled() or _allow_remote_without_auth():
         return
@@ -128,11 +148,18 @@ def _env_list(name: str) -> list[str]:
 
 
 def operator_token_enforced() -> bool:
-    return (os.environ.get("VP_OPERATOR_TOKEN_ENFORCE") or "1").strip().lower() not in {
-        "0",
-        "false",
-        "no",
-        "off",
+    """Требовать ли ``X-VP-Operator``. По умолчанию — нет.
+
+    Ручки выдачи токена в API нет, а фронт новой линии заголовок не шлёт;
+    включать проверку по умолчанию — значит запереть same-origin интерфейс.
+    Основная граница — Origin/Host guard ниже; для сред, где клиент умеет
+    присылать токен, контур включается явно ``VP_OPERATOR_TOKEN_ENFORCE=1``.
+    """
+    return (os.environ.get("VP_OPERATOR_TOKEN_ENFORCE") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
     }
 
 
@@ -150,6 +177,12 @@ def _norm_origin(origin: str) -> str | None:
     return f"{parts.scheme}://{host}" + (f":{port}" if port else "")
 
 
+def _public_origin() -> str | None:
+    """Origin публичного адреса студии из ``STUDIO_PUBLIC_URL`` (вебхук/UI за прокси)."""
+    base = (getattr(settings, "studio_public_base", "") or "").strip()
+    return _norm_origin(base) if base else None
+
+
 def allowed_origins() -> list[str]:
     port = int(getattr(settings, "web_port", 8765) or 8765)
     out: list[str] = []
@@ -159,6 +192,9 @@ def allowed_origins() -> list[str]:
     web_host = (getattr(settings, "web_host", "") or "").strip()
     if web_host and web_host not in ("0.0.0.0", "::", "[::]") and not is_loopback_bind(web_host):
         out.append(f"http://{web_host}:{port}")
+    public = _public_origin()
+    if public:
+        out.append(public)
     for extra in _env_list("VP_ALLOWED_ORIGINS"):
         norm = _norm_origin(extra)
         if norm is None:
@@ -180,6 +216,11 @@ def allowed_hostnames() -> set[str]:
     web_host = (getattr(settings, "web_host", "") or "").strip().lower()
     if web_host and web_host not in ("0.0.0.0", "::", "[::]"):
         hosts.add(web_host.strip("[]"))
+    public = _public_origin()
+    if public:
+        public_host = (urlsplit(public).hostname or "").strip("[]")
+        if public_host:
+            hosts.add(public_host)
     hosts.update(h.lower().strip("[]") for h in _env_list("VP_ALLOWED_HOSTS"))
     return hosts
 
@@ -212,6 +253,17 @@ def host_allowed(host_header: str | None) -> bool:
     return "." not in name
 
 
+def _is_loopback_origin(norm: str) -> bool:
+    """Origin с loopback-хостом (localhost, 127.0.0.1, ::1 и их поддомены)."""
+    parts = urlsplit(norm)
+    host = (parts.hostname or "").strip().lower()
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    return is_loopback_host(host)
+
+
 def origin_allowed(origin: str | None, host_header: str | None) -> bool:
     if not origin or origin.strip().lower() == "null":
         return False
@@ -220,13 +272,18 @@ def origin_allowed(origin: str | None, host_header: str | None) -> bool:
         return False
     if norm in allowed_origins():
         return True
+    # Локальные варианты (dev на другом порту, https на localhost, [::1]):
+    # их не перечислить списком, а чужой сайт такой Origin подделать не может.
+    if _is_loopback_origin(norm):
+        return True
     parts = urlsplit(norm)
     host_name, host_port = _split_host_header(host_header or "")
     if not host_name or not host_allowed(host_header):
         return False
     origin_host = (parts.hostname or "").lower()
     origin_port = str(parts.port or (443 if parts.scheme == "https" else 80))
-    return origin_host == host_name and origin_port == (host_port or origin_port)
+    default_host_port = "443" if parts.scheme == "https" else "80"
+    return origin_host == host_name and origin_port == (host_port or default_host_port)
 
 
 def get_operator_token() -> str:
@@ -309,10 +366,11 @@ class SecurityGuardMiddleware:
         if verdict is not None:
             await self._deny(scope, send, *verdict)
             return
-        marker = operator_token_verified.set(
-            check_operator_token(_hdr(scope, b"x-vp-operator"))
-            or (_auth_enabled() and _scope_identity_is_admin(scope))
-        )
+        # Guard стоит снаружи Identity, поэтому `scope["studio_identity"]` здесь
+        # ещё не выставлен. Админ-обход в accounts-режиме делают зависимости
+        # движка (`engine_access._verified_operator`); здесь фиксируем только
+        # явный заголовок оператора.
+        marker = operator_token_verified.set(check_operator_token(_hdr(scope, b"x-vp-operator")))
         try:
             await self.app(scope, receive, send)
         finally:
@@ -321,29 +379,56 @@ class SecurityGuardMiddleware:
     @staticmethod
     def _verdict(scope, path: str) -> tuple[str, str] | None:
         method = (scope.get("method") or "GET").upper()
-        host = _hdr(scope, b"host")
+        headers = {
+            k.decode("latin-1").lower(): v.decode("latin-1")
+            for k, v in (scope.get("headers") or ())
+            if isinstance(k, bytes) and isinstance(v, bytes)
+        }
+        host = headers.get("host")
         if not host_allowed(host):
             return (
                 "bad_host",
                 "Запрос с чужим именем хоста отклонён (защита от DNS-rebinding). "
                 "Откройте Studio по адресу http://localhost:8765 или добавьте имя в VP_ALLOWED_HOSTS.",
             )
-        origin = _hdr(scope, b"origin")
-        mutating = scope.get("type") == "websocket" or method not in SAFE_METHODS
-        if origin is not None and mutating and not origin_allowed(origin, host):
+        origin = headers.get("origin")
+        # Origin проверяем на любом методе, а не только на изменяющем: чужой
+        # preflight тоже должен отсекаться до CORS, а не получать ACAO.
+        if origin is not None and not origin_allowed(origin, host):
             return (
                 "bad_origin",
                 "Запрос со страницы с чужим адресом (Origin) отклонён: "
-                "изменять данные можно только из своего Studio.",
+                "Studio отвечает только своему интерфейсу.",
             )
-        if origin is None and mutating and (_hdr(scope, b"sec-fetch-site") or "").lower() == "cross-site":
+        # Owner-режим без явного remote-флага — только прямой loopback:
+        # обратный прокси на localhost не должен превращать внешний запрос в «свой».
+        # Исключение — публичный вебхук Bitcart: он по определению приходит
+        # снаружи через прокси. Аутентифицирует его секрет в пути (+ сверка с
+        # Bitcart в роутере); Host/Origin выше уже проверены, а остальные
+        # /api/* за тем же прокси по-прежнему отклоняются.
+        if (
+            not _auth_enabled()
+            and not _allow_remote_without_auth()
+            and not _is_crypto_webhook_request(path, method)
+        ):
+            client = scope.get("client")
+            peer = client[0] if client else None
+            if not is_loopback_host(peer) or _has_forward_headers(headers):
+                return (
+                    "local_only",
+                    "Вход выключен (режим владельца): запросы принимаются только с localhost "
+                    "напрямую (не через обратный прокси). Задайте STUDIO_SESSION_SECRET "
+                    "(учётные записи) или ORCHESTRATOR_ALLOW_REMOTE_WITHOUT_AUTH=true.",
+                )
+        mutating = scope.get("type") == "websocket" or method not in SAFE_METHODS
+        if origin is None and mutating and (headers.get("sec-fetch-site") or "").lower() == "cross-site":
             return ("bad_origin", "Межсайтовый запрос без Origin отклонён.")
         if (
             scope.get("type") == "http"
             and operator_token_enforced()
+            and not _auth_enabled()
             and path_needs_operator_token(path, method)
-            and not check_operator_token(_hdr(scope, b"x-vp-operator"))
-            and not (_auth_enabled() and _scope_identity_is_admin(scope))
+            and not check_operator_token(headers.get(OPERATOR_HEADER.lower()))
         ):
             return (
                 "operator_token_required",

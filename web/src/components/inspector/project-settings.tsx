@@ -9,20 +9,21 @@ import { api } from "@/lib/api";
 import type { ProjectDetail } from "@/lib/types";
 import { MassFactoryPanel } from "@/components/inspector/mass-factory-panel";
 import { StreamsPanel } from "@/components/inspector/streams-panel";
+import { useT } from "@/i18n/provider";
 
 /** Настройки проекта в инспекторе (без «Контроль пайплайна» — только ИИ). */
 export function ProjectSettingsPanel({ project }: { project: ProjectDetail }) {
+  const t = useT("studio-extra");
   return (
     <div className="flex flex-col gap-3">
       <StreamsPanel project={project} />
       <div className="flex flex-col gap-3 rounded-xl border border-white/10 bg-white/[0.03] p-3">
         <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
           <GitBranch className="h-3.5 w-3.5" />
-          Настройки пайплайна
+          {t("Настройки пайплайна")}
         </div>
         <p className="text-[10px] text-muted-foreground">
-          Контроль шагов — только ИИ. Автопродвижение — тумблер сверху справа, рядом с
-          генерацией. Потоки — блок выше.
+          {t("Контроль шагов — только ИИ. Автопродвижение — тумблер сверху справа, рядом с генерацией. Потоки — блок выше.")}
         </p>
         <MassFactoryPanel project={project} />
       </div>
@@ -38,6 +39,7 @@ export function AutoAdvanceToggle({
   project: ProjectDetail;
   className?: string;
 }) {
+  const t = useT("studio-extra");
   const qc = useQueryClient();
   /** Мгновенный отклик: пока PATCH ждёт SQLite/воркер, UI уже переключён. */
   const [optimistic, setOptimistic] = useState<boolean | null>(null);
@@ -64,7 +66,7 @@ export function AutoAdvanceToggle({
       return { prev };
     },
     onSuccess: (_data, next) => {
-      toast.success(next ? "Автопродвижение вкл" : "Автопродвижение выкл");
+      toast.success(t(next ? "Автопродвижение вкл" : "Автопродвижение выкл"));
     },
     onError: (e, _next, ctx) => {
       setOptimistic(null);
@@ -93,9 +95,9 @@ export function AutoAdvanceToggle({
       }
     >
       <span className="flex flex-col gap-0.5">
-        <span className="text-xs sm:text-[13px] font-bold text-zinc-100">Автозапуск шагов</span>
+        <span className="text-xs sm:text-[13px] font-bold text-zinc-100">{t("Автозапуск шагов")}</span>
         <span className="text-xs text-zinc-400 font-medium leading-tight">
-          {autoOn ? "Авто-переход к следующей ноде" : "Остановка после завершения шага"}
+          {t(autoOn ? "Авто-переход к следующей ноде" : "Остановка после завершения шага")}
         </span>
       </span>
       <span

@@ -23,6 +23,7 @@ import { MetaPromptDialog } from "@/components/studio/meta-prompt-dialog";
 
 export type NodeResultItem = BaseItem & { category?: string; description?: string };
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 import { PROMPT_BG_GEN } from "@/lib/prompt-bg-gen";
 import { nodeTypeFromKey, stepCodeForNodeKey } from "@/lib/node-key";
 
@@ -43,12 +44,12 @@ function catSeed(c: string) {
   return h + 1;
 }
 
-async function copyText(text: string) {
+async function copyText(text: string, tr: ReturnType<typeof useT>) {
   try {
     await navigator.clipboard.writeText(text);
-    toast.success("Промт скопирован");
+    toast.success(tr("Промт скопирован"));
   } catch {
-    toast.error("Не удалось скопировать");
+    toast.error(tr("Не удалось скопировать"));
   }
 }
 
@@ -70,6 +71,7 @@ export function PromptDetailModal({
   projectId?: number;
   onActivate?: (id: string) => void;
 }) {
+  const tr = useT("prompts");
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -97,25 +99,25 @@ export function PromptDetailModal({
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-white/10 px-4">
           <div className="flex items-center gap-2">
             <span className="rounded bg-[#22d3ee]/15 px-1.5 py-0.5 text-[13px] font-semibold text-[#22d3ee]">
-              {item.category ?? (item.frameNumber != null ? `Кадр ${item.frameNumber}` : "Промт")}
+              {item.category ?? (item.frameNumber != null ? tr("Кадр {n}", { n: item.frameNumber }) : tr("Промт"))}
             </span>
             <span className="text-[17px] font-semibold text-white">{item.label}</span>
           </div>
           <div className="flex items-center gap-1">
             {onPrev && (
               <button type="button" onClick={onPrev} className="rounded-lg px-2 py-1 text-[14px] text-white/60 hover:bg-white/10 hover:text-white">
-                ← Пред.
+                {tr("← Пред.")}
               </button>
             )}
             {onNext && (
               <button type="button" onClick={onNext} className="rounded-lg px-2 py-1 text-[14px] text-white/60 hover:bg-white/10 hover:text-white">
-                След. →
+                {tr("След. →")}
               </button>
             )}
             <button
               type="button"
               onClick={onClose}
-              title="Закрыть (Esc)"
+              title={tr("Закрыть (Esc)")}
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-white/50 hover:bg-white/10 hover:text-white"
             >
               <X className="h-4 w-4" />
@@ -135,26 +137,26 @@ export function PromptDetailModal({
                   rel="noreferrer"
                   className="absolute right-3 top-3 inline-flex items-center gap-1 rounded-md bg-black/70 px-2 py-1 text-[13px] text-white/80 backdrop-blur hover:text-white"
                 >
-                  <ExternalLink className="h-3 w-3" /> Оригинал
+                  <ExternalLink className="h-3 w-3" /> {tr("Оригинал")}
                 </a>
               </>
             ) : (
               <div className="flex h-[200px] w-full flex-col items-center justify-center gap-2 text-white/35">
                 <ImageOff className="h-8 w-8" />
-                <span className="text-[14px]">Изображение для этого промта ещё не сгенерировано</span>
+                <span className="text-[14px]">{tr("Изображение для этого промта ещё не сгенерировано")}</span>
               </div>
             )}
           </div>
           {/* 2. Описание */}
           <div className="space-y-1 border-b border-white/10 px-5 py-4">
-            <div className="text-[13px] font-semibold uppercase tracking-wider text-white/45">Описание</div>
-            <div className="text-[15px] leading-relaxed text-white/85">{item.description || promptShortDesc(content)}</div>
+            <div className="text-[13px] font-semibold uppercase tracking-wider text-white/45">{tr("Описание")}</div>
+            <div className="text-[15px] leading-relaxed text-white/85">{item.description || tr(promptShortDesc(content))}</div>
           </div>
           {/* 3. Полный промт */}
           <div className="space-y-2 px-5 py-4">
             <div className="flex items-center justify-between">
               <div className="text-[13px] font-semibold uppercase tracking-wider text-white/45">
-                Промт · {content.length} симв.
+                {tr("Промт · {n} симв.", { n: content.length })}
               </div>
               <div className="flex items-center gap-2">
                 {stepCode ? (
@@ -173,17 +175,17 @@ export function PromptDetailModal({
                         type="button"
                         className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-[13px] font-semibold text-cyan-300 hover:bg-cyan-500/20 transition-all cursor-pointer"
                       >
-                        <Wand2 className="h-3.5 w-3.5" /> Улучшить с ИИ
+                        <Wand2 className="h-3.5 w-3.5" /> {tr("Улучшить с ИИ")}
                       </button>
                     }
                   />
                 ) : null}
                 <button
                   type="button"
-                  onClick={() => void copyText(content)}
+                  onClick={() => void copyText(content, tr)}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#22d3ee] px-3 py-1.5 text-[13px] font-semibold text-black hover:brightness-110"
                 >
-                  <Copy className="h-3.5 w-3.5" /> Копировать
+                  <Copy className="h-3.5 w-3.5" /> {tr("Копировать")}
                 </button>
               </div>
             </div>
@@ -282,6 +284,7 @@ export function CreatePromptModal({
   onCreated: (name: string) => void;
 }) {
   const qc = useQueryClient();
+  const tr = useT("prompts");
   const [name, setName] = useState("");
   const [content, setContent] = useState("");
   const [saving, setSaving] = useState(false);
@@ -297,21 +300,21 @@ export function CreatePromptModal({
         setName(file.name.replace(/\.(md|txt)$/i, ""));
       }
     } catch {
-      toast.error("Не удалось прочитать файл");
+      toast.error(tr("Не удалось прочитать файл"));
     }
   };
 
   const handleSave = async () => {
     const cleanName = name.trim().replace(/\s+/g, "_").replace(/\.(md|txt)$/i, "");
     if (!cleanName) {
-      toast.error("Укажите имя файла промта");
+      toast.error(tr("Укажите имя файла промта"));
       return;
     }
     setSaving(true);
     try {
       const fileName = `${cleanName}.md`;
       await api.savePromptFile(stepCode, fileName, content);
-      toast.success(`Промт «${cleanName}» создан`);
+      toast.success(tr("Промт «{name}» создан", { name: cleanName }));
       await qc.invalidateQueries({ queryKey: ["prompt-files"] });
       await qc.invalidateQueries({ queryKey: ["prompt-file"] });
       await qc.invalidateQueries({ queryKey: ["prompt-variants", stepCode] });
@@ -337,7 +340,7 @@ export function CreatePromptModal({
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-white/10 px-4">
           <div className="flex items-center gap-2">
             <span className="rounded bg-emerald-500/20 px-2 py-0.5 text-xs font-semibold text-emerald-400">
-              Новый промт
+              {tr("Новый промт")}
             </span>
             <span className="text-sm font-medium text-white">{stepCode}</span>
           </div>
@@ -352,7 +355,7 @@ export function CreatePromptModal({
 
         <div className="flex flex-col gap-3.5 p-4 overflow-y-auto">
           <div>
-            <label className="text-xs font-medium text-zinc-300">Имя файла промта:</label>
+            <label className="text-xs font-medium text-zinc-300">{tr("Имя файла промта:")}</label>
             <div className="mt-1 flex items-center gap-2">
               <input
                 value={name}
@@ -366,7 +369,7 @@ export function CreatePromptModal({
                 onClick={() => fileInputRef.current?.click()}
                 className="flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.04] px-3 py-2 text-xs font-medium text-zinc-300 hover:bg-white/10 hover:text-white"
               >
-                <Upload className="h-3.5 w-3.5" /> Загрузить .md
+                <Upload className="h-3.5 w-3.5" /> {tr("Загрузить .md")}
               </button>
               <input
                 ref={fileInputRef}
@@ -379,11 +382,11 @@ export function CreatePromptModal({
           </div>
 
           <div className="flex-1 flex flex-col min-h-[220px]">
-            <label className="text-xs font-medium text-zinc-300 mb-1">Текст промта:</label>
+            <label className="text-xs font-medium text-zinc-300 mb-1">{tr("Текст промта:")}</label>
             <textarea
               value={content}
               onChange={(e) => setContent(e.target.value)}
-              placeholder="Введите текст системного промта или инструкции..."
+              placeholder={tr("Введите текст системного промта или инструкции...")}
               className="flex-1 min-h-[220px] rounded-lg border border-white/15 bg-black/40 p-3 text-xs font-mono text-zinc-200 placeholder:text-zinc-600 outline-none focus:border-emerald-500/50 resize-y"
             />
           </div>
@@ -395,7 +398,7 @@ export function CreatePromptModal({
             onClick={onClose}
             className="rounded-lg px-3 py-1.5 text-xs font-medium text-zinc-400 hover:bg-white/5 hover:text-white"
           >
-            Отмена
+            {tr("Отмена")}
           </button>
           <button
             type="button"
@@ -403,7 +406,7 @@ export function CreatePromptModal({
             onClick={handleSave}
             className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-medium text-white shadow-md hover:bg-emerald-500 disabled:opacity-50"
           >
-            {saving ? "Сохранение…" : "Сохранить и выбрать"}
+            {saving ? tr("Сохранение…") : tr("Сохранить и выбрать")}
           </button>
         </div>
       </div>
@@ -445,6 +448,7 @@ export function NodeCatalogPanel({
   stepTabs?: { id: string; title: string; active: boolean }[];
   onStepTab?: (id: string) => void;
 }) {
+  const tr = useT("prompts");
   const resolvedStepCode = stepCode || stepCodeForNodeKey(nodeKey);
   const [detail, setDetail] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -580,7 +584,7 @@ export function NodeCatalogPanel({
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="Поиск по промтам, описанию, тексту…"
+              placeholder={tr("Поиск по промтам, описанию, тексту…")}
               className="h-full flex-1 bg-transparent text-[14px] text-zinc-200 outline-none placeholder:text-zinc-500"
             />
           </label>
@@ -589,18 +593,18 @@ export function NodeCatalogPanel({
             onClick={() => setCatOpen((o) => !o)}
             className="flex h-9 items-center gap-2 bg-[#141417] px-3 text-[13px] tracking-[0.08em] text-zinc-300 uppercase hover:bg-[#1b1b1f]"
           >
-            {cat === "Все" ? "Категории" : cat}
+            {cat === "Все" ? tr("Категории") : tr(cat)}
             <ChevronDown className="h-3.5 w-3.5" />
           </button>
           {resolvedStepCode ? (
             <button
               type="button"
               onClick={() => setCreateOpen(true)}
-              title="Создать новый промпт или загрузить .md файл"
+              title={tr("Создать новый промпт или загрузить .md файл")}
               className="flex h-9 items-center gap-1.5 bg-[#141417] px-3 text-[13px] font-semibold text-white hover:bg-[#1b1b1f] hover:text-white transition-colors select-none cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>Промпт</span>
+              <span>{tr("Промпт")}</span>
             </button>
           ) : null}
           {resolvedStepCode ? (
@@ -614,11 +618,11 @@ export function NodeCatalogPanel({
               trigger={
                 <button
                   type="button"
-                  title="Создать или настроить промпт с помощью ИИ-Агента"
+                  title={tr("Создать или настроить промпт с помощью ИИ-Агента")}
                   className="flex h-9 items-center gap-1.5 bg-[#141417] px-3 text-[13px] font-semibold text-cyan-400 hover:bg-[#1b1b1f] hover:text-cyan-300 transition-colors select-none cursor-pointer"
                 >
                   <Wand2 className="h-3.5 w-3.5 text-cyan-400" />
-                  <span>ИИ-агент</span>
+                  <span>{tr("ИИ-агент")}</span>
                 </button>
               }
             />
@@ -638,7 +642,7 @@ export function NodeCatalogPanel({
                     c === cat ? "bg-white text-black" : "bg-[#141417] text-zinc-300 hover:bg-[#1b1b1f]",
                   )}
                 >
-                  <span>{c}</span>
+                  <span>{c === "Все" ? tr("Все") : tr(c)}</span>
                   <span className="text-[13px] opacity-60">{n}</span>
                 </button>
               ))}
@@ -658,13 +662,13 @@ export function NodeCatalogPanel({
                   : "bg-white/[0.05] text-zinc-400 hover:bg-white/10 hover:text-white",
               )}
             >
-              {c} <span className="opacity-60 ml-0.5">({n})</span>
+              {c === "Все" ? tr("Все") : tr(c)} <span className="opacity-60 ml-0.5">({n})</span>
             </button>
           ))}
         </div>
         <div className="min-h-0 flex-auto overflow-y-auto">
           {shown.length === 0 ? (
-            <div className="bg-[#141417] px-4 py-10 text-center text-[14px] text-zinc-500">Ничего не найдено</div>
+            <div className="bg-[#141417] px-4 py-10 text-center text-[14px] text-zinc-500">{tr("Ничего не найдено")}</div>
           ) : (
             <div className="grid grid-cols-3" style={{ gap: 1 }}>
               {shown.map((it) => {
@@ -673,7 +677,7 @@ export function NodeCatalogPanel({
                   <button
                     key={it.id}
                     type="button"
-                    title={`${it.label} — открыть промт`}
+                    title={tr("{label} — открыть промт", { label: it.label })}
                     onClick={() => setDetail(it.id)}
                     className="group relative aspect-video overflow-hidden bg-[#0c0c0e] text-left"
                   >
@@ -693,7 +697,7 @@ export function NodeCatalogPanel({
                     {active && (
                       <div
                         className="absolute top-2 right-2 z-[4] flex h-5 w-5 items-center justify-center rounded-full bg-emerald-400 text-black shadow-[0_0_10px_rgba(52,211,153,0.7)]"
-                        title="Активный промт"
+                        title={tr("Активный промт")}
                       >
                         <Check className="h-3 w-3 stroke-[3.5]" />
                       </div>
@@ -735,10 +739,10 @@ export function NodeCatalogPanel({
               {detailItem.id === activeId ? (
                 <>
                   <Check className="h-4 w-4 stroke-[2.5] text-emerald-400" />
-                  <span className="text-white">Активен</span>
+                  <span className="text-white">{tr("Активен")}</span>
                 </>
               ) : (
-                "Сделать активным"
+                tr("Сделать активным")
               )}
             </button>
             <a
@@ -746,16 +750,16 @@ export function NodeCatalogPanel({
               download
               className="flex h-9 items-center justify-center gap-1.5 bg-[#141417] text-[13px] tracking-[0.08em] text-zinc-300 uppercase hover:bg-[#1b1b1f] hover:text-white"
             >
-              <Download className="h-3.5 w-3.5" /> Скачать
+              <Download className="h-3.5 w-3.5" /> {tr("Скачать")}
             </a>
             <label
               className={cn(
                 "flex h-9 cursor-pointer items-center justify-center gap-1.5 bg-[#141417] text-[13px] tracking-[0.08em] text-zinc-300 uppercase hover:bg-[#1b1b1f] hover:text-white",
                 uploading && "pointer-events-none opacity-50",
               )}
-              title="Заменить текст этого промта содержимым файла"
+              title={tr("Заменить текст этого промта содержимым файла")}
             >
-              <Upload className="h-3.5 w-3.5" /> {uploading ? "Загрузка…" : "Загрузить"}
+              <Upload className="h-3.5 w-3.5" /> {uploading ? tr("Загрузка…") : tr("Загрузить")}
               <input
                 type="file"
                 accept=".md,.txt,text/plain,text/markdown"
@@ -806,7 +810,7 @@ export function NodeCatalogPanel({
             <button
               type="button"
               onClick={() => setDetail(null)}
-              aria-label="Закрыть"
+              aria-label={tr("Закрыть")}
               className="absolute right-2 top-1/2 z-[1] flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md bg-black/45 text-white/85 backdrop-blur-sm hover:bg-black/70 hover:text-white"
             >
               <X className="h-4 w-4" />
@@ -815,7 +819,7 @@ export function NodeCatalogPanel({
           )}
           {embedded ? (actionsTarget ? createPortal(actionsGrid, actionsTarget) : null) : actionsGrid}
           <div className="flex shrink-0 items-center justify-between bg-[#141417] px-4 py-1.5 text-[13px] tracking-[0.08em] text-zinc-500 uppercase">
-            <span>Промт агента</span>
+            <span>{tr("Промт агента")}</span>
             <span>{detailItem.sizeLabel ?? ""}</span>
           </div>
           <pre className="min-h-0 flex-1 overflow-auto bg-[#111114] px-4 py-3 font-mono text-[13.5px] leading-relaxed whitespace-pre-wrap text-zinc-300">
@@ -864,7 +868,7 @@ export function NodeCatalogPanel({
       ) : null}
       <div
         role="dialog"
-        aria-label="Каталог промтов ноды"
+        aria-label={tr("Каталог промтов ноды")}
         onPointerDown={(e) => e.stopPropagation()}
         className="fixed z-[97] flex max-h-[min(640px,calc(100vh-72px))] flex-col bg-[#26262b] text-zinc-200 shadow-[0_24px_60px_rgba(0,0,0,0.6)]"
         style={{ left, top, width: W, gap: 1, border: "1px solid #2e2e34" }}
@@ -874,7 +878,7 @@ export function NodeCatalogPanel({
             className="flex h-11 items-center bg-white px-4 text-[17px] tracking-[0.04em] text-black uppercase"
             style={{ fontFamily: COND }}
           >
-            Каталог промтов ноды
+            {tr("Каталог промтов ноды")}
           </div>
           <button
             type="button"
@@ -882,12 +886,12 @@ export function NodeCatalogPanel({
             className="flex h-11 items-center bg-[#141417] px-4 text-[17px] tracking-[0.04em] text-zinc-400 uppercase transition-colors hover:bg-[#1b1b1f] hover:text-white"
             style={{ fontFamily: COND }}
           >
-            Настройки ноды
+            {tr("Настройки ноды")}
           </button>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Закрыть"
+            aria-label={tr("Закрыть")}
             className="flex h-11 items-center justify-center bg-[#141417] text-zinc-400 hover:bg-[#1b1b1f] hover:text-white"
           >
             <X className="h-4 w-4" />
@@ -898,7 +902,7 @@ export function NodeCatalogPanel({
       {detailItem ? (
         <div
           role="dialog"
-          aria-label="Промт ноды"
+          aria-label={tr("Промт ноды")}
           onPointerDown={(e) => e.stopPropagation()}
           className="fixed z-[97] flex max-h-[min(640px,calc(100vh-72px))] flex-col bg-[#26262b] text-zinc-200 shadow-[0_24px_60px_rgba(0,0,0,0.6)]"
           style={{ left: dLeft, top, width: dWidth, gap: 1, border: "1px solid #2e2e34" }}

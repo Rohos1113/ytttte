@@ -54,10 +54,13 @@ def test_shots_master_keeps_user_visibility_rule_not_action_heuristic():
     assert 'Для точного жеста старт до, конец после' not in text
 
 
-def test_actual_shots_request_keeps_same_visibility_rule():
-    text = Path('app/services/plan_cinema/nodes.py').read_text(encoding='utf-8')
-    assert 'важное в начале уже не будет видно в середине/конце' in text
-    assert 'старт/конец — для изменения предмета/двери' not in text
+def test_actual_shots_prompt_has_no_hidden_accompany_and_keeps_new_pair_rule():
+    nodes_text = Path('app/services/plan_cinema/nodes.py').read_text(encoding='utf-8')
+    assert 'accompany = (' not in nodes_text
+    prompt = Path('templates/node_groups/plan_cinema/shots-prompt.md').read_text(encoding='utf-8')
+    assert 'Пара «старт/конец» нужна только в двух случаях' in prompt
+    assert 'Исчезновение персонажа или предмета из кадра само по себе пару не вызывает' in prompt
+    assert 'открытие/закрытие' not in prompt
 
 
 def test_pair_validation_error_points_to_missing_beginning_not_action_type():

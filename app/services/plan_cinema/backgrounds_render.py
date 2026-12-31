@@ -817,21 +817,32 @@ async def render_one(
                     if image.mode not in {"1", "L", "LA", "P", "RGB", "RGBA", "I", "I;16"}:
                         image = image.convert("RGB")
                     image.save(tmp, format="PNG")
-        os.replace(tmp, path)
+        from app.services.image_history import archive_current, unit_lock
+
+        async with unit_lock(project.id, "backgrounds", f"bg:{code}"):
+            await archive_current(
+                session,
+                project,
+                "backgrounds",
+                f"bg:{code}",
+                path,
+                archived_reason="before_overwrite",
+            )
+            os.replace(tmp, path)
+            if record:
+                await record_artifact(
+                    session,
+                    project,
+                    code=code,
+                    path=path,
+                    extra={"prompt": text, "style": style or "", "prompt_chars": len(text),
+                           "fingerprint": prompt_fingerprint(text, style or "", layout_reference, cfg),
+                           "media_settings": cfg,
+                           "layout_reference": layout_reference or {}},
+                )
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    if record:
-        await record_artifact(
-            session,
-            project,
-            code=code,
-            path=path,
-            extra={"prompt": text, "style": style or "", "prompt_chars": len(text),
-                   "fingerprint": prompt_fingerprint(text, style or "", layout_reference, cfg),
-                   "media_settings": cfg,
-                   "layout_reference": layout_reference or {}},
-        )
     _notify_check(project, code)
     return path
 
@@ -844,6 +855,7 @@ def _notify_check(project: Any, code: str) -> None:
     from app.services.node_sheet_check import notify_new_image
 
     notify_new_image(int(project_id), "backgrounds", f"bg:{code}")
+
 
 
 def prompt_fingerprint(

@@ -123,7 +123,7 @@ TENANT_TABLES: tuple[str, ...] = BASE_TENANT_TABLES + ENGINE_TENANT_TABLES + ORC
 
 #: Касса. Отдельно, потому что колонка арендатора у неё не добавляется —
 #: она там с рождения, и в 0005 эти таблицы создаются целиком.
-CREDIT_TABLES: tuple[str, ...] = ("credit_accounts", "credit_holds", "credit_entries")
+CREDIT_TABLES: tuple[str, ...] = ("credit_accounts", "credit_holds", "credit_entries", "crypto_invoices")
 
 #: Инфраструктура узла, а не данные клиента. Арендатор у лизинга шага был бы
 #: бессмыслицей: лизинг принадлежит воркеру, а не заказчику ролика.

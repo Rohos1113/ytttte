@@ -52,6 +52,8 @@ import {
   Zap,
 } from "lucide-react";
 import { toast } from "sonner";
+import type { TFunction } from "@/i18n";
+import { useFormat, useT } from "@/i18n/provider";
 import { usePipelineMode } from "@/hooks/use-pipeline-mode";
 import { api } from "@/lib/api";
 import type { KieField, KieModelSpec } from "@/lib/api";
@@ -231,9 +233,9 @@ function revokeRefUrl(url: string) {
  */
 const MIN_FRAME_BYTES = 2048;
 
-function assertFrameBlob(res: Response, blob: Blob): boolean {
+function assertFrameBlob(res: Response, blob: Blob, t: TFunction): boolean {
   if (!res.ok || blob.size < MIN_FRAME_BYTES) {
-    toast.error("Кадр не загрузился полностью — дождитесь загрузки и попробуйте снова");
+    toast.error(t("Кадр не загрузился полностью — дождитесь загрузки и попробуйте снова"));
     return false;
   }
   return true;
@@ -257,11 +259,27 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-function formatElapsedMinSec(totalSec: number | null | undefined): string {
+function formatElapsedMinSec(totalSec: number | null | undefined, t: TFunction): string {
   const n = Math.max(0, Math.round(Number(totalSec) || 0));
   const m = Math.floor(n / 60);
   const s = n % 60;
-  return `${m} мин ${s} сек`;
+  return t("{m} мин {s} сек", { m, s });
+}
+
+/**
+ * Сервер отдаёт готовые подписи времени («N мин M сек») и статусов.
+ * Для EN-режима переводим их в точке вывода, не меняя данные.
+ */
+function formatElapsedLabel(
+  elapsedSec: number | null | undefined,
+  elapsedLabel: string | null | undefined,
+  t: TFunction,
+): string | null {
+  if (elapsedSec != null) return formatElapsedMinSec(elapsedSec, t);
+  if (!elapsedLabel) return null;
+  const match = /^(\d+)\s+мин\s+(\d+)\s+сек$/.exec(elapsedLabel.trim());
+  if (match) return formatElapsedMinSec(Number(match[1]) * 60 + Number(match[2]), t);
+  return elapsedLabel;
 }
 
 
@@ -359,6 +377,7 @@ function AudioStudioPlayer({
   item: HistoryItem;
   onInspect?: () => void;
 }) {
+  const t = useT("outsee");
   const audioRef = useRef<HTMLAudioElement>(null);
   const progressBarRef = useRef<HTMLDivElement>(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -471,7 +490,7 @@ function AudioStudioPlayer({
     if (!url) return;
     navigator.clipboard.writeText(url).then(() => {
       setCopied(true);
-      toast.success("Ссылка на аудио скопирована");
+      toast.success(t("Ссылка на аудио скопирована"));
       setTimeout(() => setCopied(false), 2000);
     });
   };
@@ -495,7 +514,7 @@ function AudioStudioPlayer({
   const trackTitle =
     (item.params?.title as string) ||
     item.label ||
-    "Сгенерированный аудио трек";
+    t("Сгенерированный аудио трек");
 
   const trackStyle =
     (item.params?.style as string) ||
@@ -581,7 +600,7 @@ function AudioStudioPlayer({
             {item.elapsed_sec && (
               <>
                 <span>•</span>
-                <span>ген: {Math.round(item.elapsed_sec)}с</span>
+                <span>{t("ген: {sec}с", { sec: Math.round(item.elapsed_sec) })}</span>
               </>
             )}
           </div>
@@ -592,7 +611,7 @@ function AudioStudioPlayer({
             type="button"
             onClick={handleCopyLink}
             className="flex h-9 w-9 md:h-10 md:w-10 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-white/60 transition hover:border-white/20 hover:bg-white/[0.08] hover:text-white"
-            title="Скопировать ссылку на аудио"
+            title={t("Скопировать ссылку на аудио")}
           >
             {copied ? <Check className="h-4 w-4 text-[#2dd4bf]" /> : <Copy className="h-4 w-4" />}
           </button>
@@ -600,7 +619,7 @@ function AudioStudioPlayer({
             type="button"
             onClick={handleDownload}
             className="flex h-9 w-9 md:h-10 md:w-10 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-white/60 transition hover:border-[#2dd4bf]/40 hover:bg-[#2dd4bf]/10 hover:text-[#2dd4bf]"
-            title="Скачать трек (MP3)"
+            title={t("Скачать трек (MP3)")}
           >
             <Download className="h-4 w-4" />
           </button>
@@ -609,7 +628,7 @@ function AudioStudioPlayer({
               type="button"
               onClick={onInspect}
               className="flex h-9 w-9 md:h-10 md:w-10 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-white/60 transition hover:border-white/20 hover:bg-white/[0.08] hover:text-white"
-              title="Открыть инспектор и детали промпта"
+              title={t("Открыть инспектор и детали промпта")}
             >
               <Maximize2 className="h-4 w-4" />
             </button>
@@ -691,7 +710,7 @@ function AudioStudioPlayer({
                 ? "bg-[#2dd4bf]/20 text-[#2dd4bf] ring-[#2dd4bf]/40 shadow-[0_0_14px_rgba(45,212,191,0.25)]"
                 : "bg-white/[0.04] text-white/50 ring-white/10 hover:bg-white/[0.08] hover:text-white",
             )}
-            title="Зациклить трек (Loop)"
+            title={t("Зациклить трек (Loop)")}
           >
             <Repeat className="h-4 w-4" />
             <span>Loop</span>
@@ -707,7 +726,7 @@ function AudioStudioPlayer({
                   ? "bg-[#2dd4bf]/20 text-[#2dd4bf] ring-[#2dd4bf]/40 shadow-[0_0_14px_rgba(45,212,191,0.25)]"
                   : "bg-white/[0.04] text-white/70 ring-white/10 hover:bg-white/[0.08] hover:text-white",
               )}
-              title="Выбрать скорость воспроизведения"
+              title={t("Выбрать скорость воспроизведения")}
             >
               <span>{playbackRate}x</span>
               <ChevronDown className={cn("h-3.5 w-3.5 text-white/50 transition-transform duration-200", speedOpen && "rotate-180")} />
@@ -716,7 +735,7 @@ function AudioStudioPlayer({
             {speedOpen && (
               <div className="absolute bottom-full left-0 mb-2 z-50 flex flex-col min-w-[130px] rounded-xl border border-white/15 bg-[#121216]/98 p-1 backdrop-blur-2xl shadow-[0_15px_40px_rgba(0,0,0,0.85)] ring-1 ring-white/10 animate-in fade-in zoom-in-95 duration-150">
                 <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-white/40 border-b border-white/[0.08] mb-1">
-                  Скорость
+                  {t("Скорость")}
                 </div>
                 {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((rate) => {
                   const isActive = playbackRate === rate;
@@ -752,7 +771,7 @@ function AudioStudioPlayer({
             type="button"
             onClick={() => seekBy(-10)}
             className="flex h-10 w-10 md:h-11 md:w-11 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-white/70 transition hover:scale-105 hover:border-white/20 hover:bg-white/[0.08] hover:text-white active:scale-95"
-            title="Перемотать назад на 10 сек"
+            title={t("Перемотать назад на 10 сек")}
           >
             <RotateCcw className="h-4.5 w-4.5" />
           </button>
@@ -761,7 +780,7 @@ function AudioStudioPlayer({
             type="button"
             onClick={togglePlay}
             className="flex h-13 w-13 md:h-15 md:w-15 items-center justify-center rounded-2xl bg-gradient-to-r from-[#2dd4bf] to-[#0d9488] text-black shadow-[0_0_30px_rgba(45,212,191,0.45)] transition hover:scale-105 hover:brightness-110 active:scale-95"
-            title={isPlaying ? "Пауза" : "Воспроизвести"}
+            title={isPlaying ? t("Пауза") : t("Воспроизвести")}
           >
             {isPlaying ? (
               <Pause className="h-6 w-6 md:h-7 md:w-7 fill-current" />
@@ -774,7 +793,7 @@ function AudioStudioPlayer({
             type="button"
             onClick={() => seekBy(10)}
             className="flex h-10 w-10 md:h-11 md:w-11 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-white/70 transition hover:scale-105 hover:border-white/20 hover:bg-white/[0.08] hover:text-white active:scale-95"
-            title="Перемотать вперёд на 10 сек"
+            title={t("Перемотать вперёд на 10 сек")}
           >
             <RotateCw className="h-4.5 w-4.5" />
           </button>
@@ -786,7 +805,7 @@ function AudioStudioPlayer({
             type="button"
             onClick={toggleMute}
             className="text-white/60 transition hover:text-white"
-            title={isMuted ? "Включить звук" : "Выключить звук"}
+            title={isMuted ? t("Включить звук") : t("Выключить звук")}
           >
             {isMuted || volume === 0 ? (
               <VolumeX className="h-4.5 w-4.5 text-rose-400" />
@@ -802,7 +821,7 @@ function AudioStudioPlayer({
             value={isMuted ? 0 : volume}
             onChange={handleVolumeChange}
             className="h-1.5 w-20 md:w-28 cursor-pointer appearance-none rounded-lg bg-white/20 accent-[#2dd4bf]"
-            title={`Громкость: ${Math.round((isMuted ? 0 : volume) * 100)}%`}
+            title={t("Громкость: {percent}%", { percent: Math.round((isMuted ? 0 : volume) * 100) })}
           />
         </div>
       </div>
@@ -821,6 +840,7 @@ function CreateImageViewer({
   item: HistoryItem;
   onInspect: () => void;
 }) {
+  const t = useT("outsee");
   const fullUrl = item.preview_url || "";
   const thumb = thumbUrl(item.preview_url);
   const isAlreadyCached = Boolean(fullUrl && globalLoadedImageUrls.has(fullUrl));
@@ -863,7 +883,7 @@ function CreateImageViewer({
       {!loaded && !hasError && (
         <div className="absolute bottom-4 right-4 z-20 flex items-center gap-2 rounded-full border border-white/20 bg-black/60 px-3 py-1.5 text-xs text-white/90 backdrop-blur-md pointer-events-none shadow-lg">
           <Loader2 className="h-3.5 w-3.5 animate-spin text-[#2dd4bf]" />
-          <span className="font-medium">Загрузка оригинала...</span>
+          <span className="font-medium">{t("Загрузка оригинала...")}</span>
         </div>
       )}
 
@@ -889,8 +909,8 @@ function CreateImageViewer({
       ) : (
         <div className="flex flex-col items-center justify-center p-8 text-center rounded-2xl border border-red-500/30 bg-red-500/10 text-red-300">
           <ImageIcon className="h-8 w-8 mb-2 opacity-60" />
-          <span className="text-sm font-semibold">Не удалось загрузить изображение</span>
-          <span className="text-xs text-white/40 mt-1 font-mono">{item.label}</span>
+          <span className="text-sm font-semibold">{t("Не удалось загрузить изображение")}</span>
+          <span className="text-xs text-white/40 mt-1 font-mono">{t(item.label)}</span>
         </div>
       )}
     </div>
@@ -898,6 +918,8 @@ function CreateImageViewer({
 }
 
 export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) {
+  const t = useT("outsee");
+  const fmt = useFormat();
   const qc = useQueryClient();
   const [mediaType, setMediaType] = useState<OutseeMediaType>("image");
   const [feedKind, setFeedKind] = useState<OutseeFeedKind>("all");
@@ -1152,13 +1174,13 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
         }
       | null,
   ) => {
-    if (!item) return "0 мин 00 сек";
+    if (!item) return t("0 мин 00 сек");
     const isPending = item.status === "queued" || item.status === "processing";
     const jobKey = item.id || (item as any).history_id || item.job_id;
     if (!isPending) {
       if (jobKey) localJobStartRef.current.delete(jobKey);
-      if (item.elapsed_label) return item.elapsed_label;
-      if (item.elapsed_sec != null) return formatElapsedMinSec(item.elapsed_sec);
+      const formattedElapsed = formatElapsedLabel(item.elapsed_sec, item.elapsed_label, t);
+      if (formattedElapsed) return formattedElapsed;
     }
     // Проверяем соответствующую задачу в активной очереди
     const activeJob =
@@ -1222,7 +1244,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
     }
 
     const diffSec = Math.max(0, Math.floor((nowTs - finalStartMs) / 1000));
-    return formatElapsedMinSec(diffSec);
+    return formatElapsedMinSec(diffSec, t);
   };
 
   const activeSlug =
@@ -1266,9 +1288,20 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
         ? kieSettingDescriptors(kieModel.fields, {
             values: kieValues,
             mainTextField: kieTextField,
-          })
+          }).map((d) => ({
+            ...d,
+            label: t(d.label),
+            section: t(d.section),
+            hint: d.hint ? t(d.hint) : d.hint,
+            suffix: d.suffix ? t(d.suffix) : d.suffix,
+            options: d.options?.map((o) => ({
+              ...o,
+              label: t(o.label),
+              hint: o.hint ? t(o.hint) : o.hint,
+            })),
+          }))
         : [],
-    [kieModel, kieValues, kieTextField],
+    [kieModel, kieValues, kieTextField, t],
   );
 
   /**
@@ -1285,7 +1318,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
         aspect: chipOptions(activeSlug, "aspect").map((o) => ({ id: o, label: o })),
         resolution: chipOptions(activeSlug, "resolution").map((o) => ({ id: o, label: o })),
         detail: OUTSEE_DETAIL_LEVELS.map((d) => ({ id: d.id, label: d.label, hint: d.hint })),
-        duration: chipOptions(activeSlug, "duration").map((o) => ({ id: o, label: `${o}с` })),
+        duration: chipOptions(activeSlug, "duration").map((o) => ({ id: o, label: t("{sec}с", { sec: o }) })),
       },
       defaults: {
         aspect:
@@ -1303,8 +1336,19 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
             : undefined,
         audio: mediaType === "video" ? videoModel.defaults.generateAudio : undefined,
       },
-    });
-  }, [kieActive, mediaType, activeSlug, imageModel, videoModel]);
+    }).map((d) => ({
+      ...d,
+      label: t(d.label),
+      section: t(d.section),
+      hint: d.hint ? t(d.hint) : d.hint,
+      suffix: d.suffix ? t(d.suffix) : d.suffix,
+      options: d.options?.map((o) => ({
+        ...o,
+        label: t(o.label),
+        hint: o.hint ? t(o.hint) : o.hint,
+      })),
+    }));
+  }, [kieActive, mediaType, activeSlug, imageModel, videoModel, t]);
 
   const kieFileFieldList = useMemo(() => (kieModel ? kieFileFields(kieModel) : []), [kieModel]);
   /** Плиточный док в новом дизайне — для любой KIE-модели, у которой есть слоты файлов. */
@@ -1341,7 +1385,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
         id: "frame:first",
         field: "first_frame_url",
         url: firstFrameDataUrl,
-        name: firstFrameName || "Первый кадр",
+        name: firstFrameName || t("Первый кадр"),
         kind: "image",
         categoryIndex: 1,
         categoryMax: 1,
@@ -1352,7 +1396,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
         id: "frame:last",
         field: "last_frame_url",
         url: lastFrameDataUrl,
-        name: lastFrameName || "Последний кадр",
+        name: lastFrameName || t("Последний кадр"),
         kind: "image",
         categoryIndex: 1,
         categoryMax: 1,
@@ -1363,7 +1407,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
         id: `ref:${r.id}`,
         field: "reference_images",
         url: r.url,
-        name: r.name || `Референс ${i + 1}`,
+        name: r.name || t("Референс {n}", { n: i + 1 }),
         kind: "image",
         categoryIndex: i + 1,
         categoryMax: referenceImages.length,
@@ -1381,6 +1425,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
     lastFrameDataUrl,
     lastFrameName,
     referenceImages,
+    t,
   ]);
 
   const setRefItems = (field: string, urls: string[], names: string[]) => {
@@ -1479,7 +1524,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
     const room = Math.max(0, limit - urls.length);
     const batch = files.slice(0, room);
     if (batch.length === 0) {
-      toast.error(`Лимит: ${field.label} — ${limit}`);
+      toast.error(t("Лимит: {field} — {limit}", { field: t(field.label), limit }));
       return;
     }
     setRefBusyField(field.name);
@@ -1491,7 +1536,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
         names.push(f.name);
       }
       setRefItems(field.name, urls, names);
-      toast.success(`${field.label}: добавлено ${batch.length}`);
+      toast.success(t("{field}: добавлено {count}", { field: t(field.label), count: batch.length }));
     } catch (err) {
       toast.error(errorMessageFromUnknown(err));
     } finally {
@@ -1520,9 +1565,10 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
       (r) =>
         r.name.toLowerCase().includes(q) ||
         refToken(r.name).toLowerCase().includes(q) ||
-        REF_KIND_LABEL[r.kind].toLowerCase().includes(q),
+        REF_KIND_LABEL[r.kind].toLowerCase().includes(q) ||
+        t(REF_KIND_LABEL[r.kind]).toLowerCase().includes(q),
     );
-  }, [mentionRefs, mentionQuery]);
+  }, [mentionRefs, mentionQuery, t]);
 
   const syncMention = (text: string, caret: number | null) => {
     const pos = caret ?? text.length;
@@ -1634,7 +1680,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
         id: "legacy:first",
         field: "legacy_first",
         url: firstFrameDataUrl,
-        name: firstFrameName || "Первый кадр",
+        name: firstFrameName || t("Первый кадр"),
         kind: "image",
         categoryIndex: 1,
         categoryMax: 1,
@@ -1645,7 +1691,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
         id: "legacy:last",
         field: "legacy_last",
         url: lastFrameDataUrl,
-        name: lastFrameName || "Последний кадр",
+        name: lastFrameName || t("Последний кадр"),
         kind: "image",
         categoryIndex: 1,
         categoryMax: 1,
@@ -1656,14 +1702,14 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
         id: `legacy:${r.id}`,
         field: "legacy_images",
         url: r.url,
-        name: r.name || `Референс ${i + 1}`,
+        name: r.name || t("Референс {n}", { n: i + 1 }),
         kind: "image",
         categoryIndex: i + 1,
         categoryMax: Math.max(1, maxReferences),
       });
     });
     return out;
-  }, [firstFrameDataUrl, firstFrameName, lastFrameDataUrl, lastFrameName, referenceImages, maxReferences]);
+  }, [firstFrameDataUrl, firstFrameName, lastFrameDataUrl, lastFrameName, referenceImages, maxReferences, t]);
 
   const legacyTilesActive =
     !kieTilesActive &&
@@ -1785,7 +1831,10 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
 
   const basePriceLabel = kieActive
     ? kiePrice
-      ? `$${kiePrice.usd.toFixed(3)} · ${kiePrice.credits} кр`
+      ? t("${usd} · {credits} кр", {
+          usd: kiePrice.usd.toFixed(3),
+          credits: kiePrice.credits,
+        })
       : "—"
     : estimateCreatePrice({
         media: mediaType,
@@ -1799,12 +1848,15 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
   const priceLabel = useMemo(() => {
     if ((mediaType === "image" || mediaType === "video") && batchCount > 1) {
       if (kieActive && kiePrice) {
-        return `$${(kiePrice.usd * batchCount).toFixed(3)} · ${kiePrice.credits * batchCount} кр`;
+        return t("${usd} · {credits} кр", {
+          usd: (kiePrice.usd * batchCount).toFixed(3),
+          credits: kiePrice.credits * batchCount,
+        });
       }
       return `${basePriceLabel} (x${batchCount})`;
     }
     return basePriceLabel;
-  }, [basePriceLabel, mediaType, batchCount, kieActive, kiePrice]);
+  }, [basePriceLabel, mediaType, batchCount, kieActive, kiePrice, t]);
 
   useEffect(() => {
     if (mediaType === "image") {
@@ -1834,22 +1886,22 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
     if (httpUrl) {
       if (slot === "first") {
         setFirstFrameDataUrl(httpUrl);
-        setFirstFrameName(item.label || "история");
+        setFirstFrameName(item.label || t("история"));
       } else {
         setLastFrameDataUrl(httpUrl);
-        setLastFrameName(item.label || "история");
+        setLastFrameName(item.label || t("история"));
       }
-      toast.success(slot === "first" ? "Стартовый кадр из истории" : "Конечный кадр из истории");
+      toast.success(slot === "first" ? t("Стартовый кадр из истории") : t("Конечный кадр из истории"));
       return;
     }
     if (!item.preview_url) {
-      toast.error("Нет URL картинки для кадра");
+      toast.error(t("Нет URL картинки для кадра"));
       return;
     }
     try {
       const res = await fetch(item.preview_url);
       const blob = await res.blob();
-      if (!assertFrameBlob(res, blob)) return;
+      if (!assertFrameBlob(res, blob, t)) return;
       const file = new File([blob], `${item.id}.png`, { type: blob.type || "image/png" });
       const dataUrl = await readFileAsDataUrl(file);
       if (slot === "first") {
@@ -1859,9 +1911,9 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
         setLastFrameDataUrl(dataUrl);
         setLastFrameName(item.label || item.id);
       }
-      toast.success(slot === "first" ? "Стартовый кадр" : "Конечный кадр");
+      toast.success(slot === "first" ? t("Стартовый кадр") : t("Конечный кадр"));
     } catch {
-      toast.error("Не удалось взять кадр из истории");
+      toast.error(t("Не удалось взять кадр из истории"));
     }
   };
 
@@ -1882,14 +1934,14 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
     // Reserve slots immediately: concurrent history downloads must see each other.
     referenceImagesRef.current = next;
     setReferenceImages(next);
-    if (added) toast.success(`Добавлено ${added} референс(ов)`);
-    else toast.info("Референс уже добавлен или достигнут лимит");
+    if (added) toast.success(t("Добавлено {count} референс(ов)", { count: added }));
+    else toast.info(t("Референс уже добавлен или достигнут лимит"));
   };
 
   const addReferenceFromHistory = async (item: HistoryItem) => {
     if (maxReferences <= 0) return;
     if (referenceImages.length >= maxReferences) {
-      toast.error(`Достигнут лимит референсов (${maxReferences})`);
+      toast.error(t("Достигнут лимит референсов ({max})", { max: maxReferences }));
       return;
     }
     const httpUrl = item.raw_url && item.raw_url.startsWith("http") ? item.raw_url : null;
@@ -1897,37 +1949,37 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
       appendReferences([{
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         url: httpUrl,
-        name: item.label || "история",
+        name: item.label || t("история"),
         sourceKey: `history:${item.path || httpUrl || item.id}`,
       }]);
       return;
     }
     if (!item.preview_url) {
-      toast.error("Нет URL картинки для референса");
+      toast.error(t("Нет URL картинки для референса"));
       return;
     }
     try {
       const res = await fetch(item.preview_url);
       const blob = await res.blob();
-      if (!assertFrameBlob(res, blob)) return;
+      if (!assertFrameBlob(res, blob, t)) return;
       const file = new File([blob], `${item.id}.png`, { type: blob.type || "image/png" });
       appendReferences([{
         ...makeRefFromFile(file),
         sourceKey: `history:${item.path || item.preview_url || item.id}`,
       }]);
     } catch {
-      toast.error("Не удалось взять референс из истории");
+      toast.error(t("Не удалось взять референс из истории"));
     }
   };
 
   const addReferenceFiles = (files: File[]) => {
     if (maxReferences <= 0) {
-      toast.error("Эта модель не принимает референсы");
+      toast.error(t("Эта модель не принимает референсы"));
       return;
     }
     const remaining = maxReferences - referenceImages.length;
     if (remaining <= 0) {
-      toast.error(`Достигнут лимит референсов (${maxReferences})`);
+      toast.error(t("Достигнут лимит референсов ({max})", { max: maxReferences }));
       return;
     }
     const newRefs = files.map((file) => ({
@@ -2004,14 +2056,14 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
     mutationFn: () => api.putOutseeCreateSettings(settingsPayload()),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["outsee-create-settings"] });
-      toast.success("Глобальные настройки Create сохранены");
+      toast.success(t("Глобальные настройки Create сохранены"));
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
   });
 
   const applyToProject = useMutation({
     mutationFn: async () => {
-      if (projectId == null) throw new Error("Выберите проект слева");
+      if (projectId == null) throw new Error(t("Выберите проект слева"));
       await api.putOutseeCreateSettings(settingsPayload());
       const body: Record<string, unknown> = {};
       const imgStudio = slugToStudioId(imageSlug, "image");
@@ -2033,7 +2085,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
     },
     onSuccess: () => {
       if (projectId != null) qc.invalidateQueries({ queryKey: ["project", projectId] });
-      toast.success("Настройки применены к проекту");
+      toast.success(t("Настройки применены к проекту"));
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
   });
@@ -2042,7 +2094,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
     mutationFn: (item: HistoryItem) =>
       api.deleteOutseeCreateHistoryItem({ path: item.path || undefined, itemId: item.id }),
     onSuccess: (_, item) => {
-      toast.success("Удалено из истории");
+      toast.success(t("Удалено из истории"));
       if (selectedId === item.id) setSelectedId(null);
       qc.invalidateQueries({ queryKey: ["outsee-create-history"] });
     },
@@ -2052,7 +2104,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
   const cancelJobMut = useMutation({
     mutationFn: (jobId: string) => api.cancelCreateJob(jobId),
     onSuccess: () => {
-      toast.success("Генерация остановлена");
+      toast.success(t("Генерация остановлена"));
       qc.invalidateQueries({ queryKey: ["create-queue"] });
       qc.invalidateQueries({ queryKey: ["outsee-create-history"] });
     },
@@ -2067,33 +2119,23 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
     if (!trackingJobs.length) return;
     let cancelled = false;
     const tick = async () => {
-      for (const t of [...trackingJobs]) {
+      for (const tracked of [...trackingJobs]) {
         try {
-          const job = await api.createJob(t.jobId);
+          const job = await api.createJob(tracked.jobId);
           if (cancelled) return;
           qc.invalidateQueries({ queryKey: ["create-queue"] });
           if (job.status === "done") {
-            const took =
-              job.elapsed_label ||
-              (job.elapsed_sec != null ? formatElapsedMinSec(job.elapsed_sec) : null);
-            toast.success(
-              took
-                ? `Готово · ${job.model || "файл"} · ${took}`
-                : `Готово · ${job.model || "файл"}`,
-            );
+            const took = formatElapsedLabel(job.elapsed_sec, job.elapsed_label, t);
+            const modelName = job.model || t("файл");
+            toast.success(took ? t("Готово · {model} · {took}", { model: modelName, took }) : t("Готово · {model}", { model: modelName }));
             if (job.history_id) setSelectedId(job.history_id);
-            setTrackingJobs((prev) => prev.filter((x) => x.jobId !== t.jobId));
+            setTrackingJobs((prev) => prev.filter((x) => x.jobId !== tracked.jobId));
             qc.invalidateQueries({ queryKey: ["outsee-create-history"] });
           } else if (job.status === "failed") {
-            const took =
-              job.elapsed_label ||
-              (job.elapsed_sec != null ? formatElapsedMinSec(job.elapsed_sec) : null);
-            toast.error(
-              took
-                ? `${job.error || "Генерация не удалась"} · ${took}`
-                : job.error || "Генерация не удалась",
-            );
-            setTrackingJobs((prev) => prev.filter((x) => x.jobId !== t.jobId));
+            const took = formatElapsedLabel(job.elapsed_sec, job.elapsed_label, t);
+            const errText = job.error ? t(job.error) : t("Генерация не удалась");
+            toast.error(took ? t("{error} · {took}", { error: errText, took }) : errText);
+            setTrackingJobs((prev) => prev.filter((x) => x.jobId !== tracked.jobId));
             qc.invalidateQueries({ queryKey: ["outsee-create-history"] });
           }
         } catch {
@@ -2107,13 +2149,13 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
       cancelled = true;
       window.clearInterval(id);
     };
-  }, [trackingJobs, qc]);
+  }, [trackingJobs, qc, t]);
 
   const handleRandomPrompt = () => {
     const available = RANDOM_PROMPTS.filter((p) => p !== prompt);
     const chosen = available[Math.floor(Math.random() * available.length)];
     setPrompt(chosen);
-    toast.success("Случайный промпт подставлен 🎲");
+    toast.success(t("Случайный промпт подставлен 🎲"));
   };
 
   /**
@@ -2144,13 +2186,13 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
       setAppliedPrompt({ text: item.prompt, ts: Date.now() });
     }
     setAssistantOpen(true);
-    toast.success("Конфигурация изображения применена к панели снизу");
+    toast.success(t("Конфигурация изображения применена к панели снизу"));
   };
 
   const handleEnhancePrompt = async () => {
     const text = prompt.trim();
     if (!text) {
-      toast.error("Сначала напишите краткую идею в поле ввода");
+      toast.error(t("Сначала напишите краткую идею в поле ввода"));
       return;
     }
     setIsEnhancingPrompt(true);
@@ -2160,10 +2202,10 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
       });
       if (res?.enhanced_prompt) {
         setPrompt(res.enhanced_prompt);
-        toast.success("Промпт улучшен ИИ ✨");
+        toast.success(t("Промпт улучшен ИИ ✨"));
       }
     } catch {
-      toast.error("Не удалось улучшить промпт");
+      toast.error(t("Не удалось улучшить промпт"));
     } finally {
       setIsEnhancingPrompt(false);
     }
@@ -2189,9 +2231,9 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
       const forceSingle = (typeof arg === "object" && arg?.forceSingle === true) || Boolean(retry);
       const draftId = typeof arg === "object" ? arg?.draftId : undefined;
       let text = (promptOverride ?? prompt).trim();
-      if (!text) throw new Error("Введите промпт");
+      if (!text) throw new Error(t("Введите промпт"));
       if (text.toLowerCase().includes("not example objects from the style guide")) {
-        throw new Error("Промпт не собран агентом — генерация не запущена");
+        throw new Error(t("Промпт не собран агентом — генерация не запущена"));
       }
       const targetMediaType: OutseeMediaType = retry
         ? ((retry.kind as OutseeMediaType) || "image")
@@ -2203,10 +2245,10 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
         !retry
       ) {
         toast.error(
-          "В видео нельзя совмещать переход по кадрам (старт/финиш) и референсы. Выберите один режим выше.",
+          t("В видео нельзя совмещать переход по кадрам (старт/финиш) и референсы. Выберите один режим выше."),
         );
         throw new Error(
-          "Видеомодели не поддерживают одновременное совмещение перехода по кадрам (старт/финиш) и референсов. Выберите один режим.",
+          t("Видеомодели не поддерживают одновременное совмещение перехода по кадрам (старт/финиш) и референсов. Выберите один режим."),
         );
       }
       const targetNegativePrompt =
@@ -2277,7 +2319,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
           (Boolean(kieActive && kieModel) && !retry);
         if (isKie) {
           if (!kieConfigured) {
-            throw new Error("KIE_API_KEY не задан в .env");
+            throw new Error(t("KIE_API_KEY не задан в .env"));
           }
           const effectiveKieModel =
             matchedKie ??
@@ -2291,7 +2333,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
             kieModel?.id ||
             (targetMediaType === "audio" ? "suno-music" : null);
           if (!modelId) {
-            throw new Error("Не удалось определить модель KIE");
+            throw new Error(t("Не удалось определить модель KIE"));
           }
           const storedVals = (retryParams.values && typeof retryParams.values === "object"
             ? retryParams.values
@@ -2492,7 +2534,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                 return false;
               });
             if (missing.length) {
-              throw new Error(`Заполни: ${missing.map((f) => f.label).join(", ")}`);
+              throw new Error(t("Заполни: {fields}", { fields: missing.map((f) => t(f.label)).join(", ") }));
             }
           }
           void api.putOutseeCreateSettings(settingsPayload()).catch(() => undefined);
@@ -2506,9 +2548,9 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
             draftId,
           };
         }
-        if (!text) throw new Error("Введите промпт");
+        if (!text) throw new Error(t("Введите промпт"));
         if (!outseeConfigured) {
-          throw new Error("OUTSEE_API_KEY не задан в .env");
+          throw new Error(t("OUTSEE_API_KEY не задан в .env"));
         }
         // Settings не блокируют enqueue: параллельные клики иначе ломаются
         // на гонке записи outsee_create_settings.json.
@@ -2609,7 +2651,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
         ]);
         qc.invalidateQueries({ queryKey: ["outsee-create-history"] });
         qc.invalidateQueries({ queryKey: ["create-queue"] });
-        toast.success(`Запущено ${batchRes.length} генерации 🚀`);
+        toast.success(t("Запущено {count} генерации 🚀", { count: batchRes.length }));
         return;
       }
       if (res && typeof res === "object" && "job_id" in res && res.job_id) {
@@ -2634,14 +2676,18 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
         const run = r.running_count ?? 0;
         if (r.status === "queued" || (r.queue_position != null && r.queue_position > 0)) {
           toast.message(
-            `Ожидание #${r.queue_position ?? wait} · в работе ${run}/${maxParallel}`,
+            t("Ожидание #{pos} · в работе {run}/{max}", {
+              pos: r.queue_position ?? wait,
+              run,
+              max: maxParallel,
+            }),
           );
         } else {
-          toast.message(`В работе · ${run}/${maxParallel}`);
+          toast.message(t("В работе · {run}/{max}", { run, max: maxParallel }));
         }
         return;
       }
-      toast.success("Шаг запущен");
+      toast.success(t("Шаг запущен"));
       qc.invalidateQueries({ queryKey: ["outsee-create-history"] });
     },
     onError: (e, arg) => {
@@ -2655,7 +2701,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
 
   const handleRetry = (item: HistoryItem) => {
     if (!item.prompt) {
-      toast.error("У этой генерации нет текста промпта");
+      toast.error(t("У этой генерации нет текста промпта"));
       return;
     }
     const p = (item.params ?? {}) as Record<string, unknown>;
@@ -2752,7 +2798,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
         id: jId,
         kind: jobMedia as "image" | "video" | "audio",
         preview_url: (j as any).preview_url || null,
-        label: j.prompt_preview || "генерация",
+        label: j.prompt_preview || t("генерация"),
         project_id: null,
         project_slug: null,
         prompt: j.prompt_preview || null,
@@ -2766,7 +2812,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
     }
 
     return [...activeFromQueue, ...real];
-  }, [historyQ.data, runningJobs, waitingJobs, feedKind]);
+  }, [historyQ.data, runningJobs, waitingJobs, feedKind, t]);
 
   const selected = useMemo(() => {
     let item: HistoryItem | null = null;
@@ -2783,7 +2829,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
             id: activeJob.history_id || activeJob.job_id,
             kind: jobMedia as "image" | "video" | "audio",
             preview_url: (activeJob as any).preview_url || null,
-            label: activeJob.prompt_preview || "генерация",
+            label: activeJob.prompt_preview || t("генерация"),
             project_id: null,
             project_slug: null,
             prompt: activeJob.prompt_preview || null,
@@ -2817,7 +2863,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
       };
     }
     return item;
-  }, [historyItems, selectedId, runningJobs, waitingJobs, mediaType]);
+  }, [historyItems, selectedId, runningJobs, waitingJobs, mediaType, t]);
 
   // Фоновый предзагрузчик соседних кадров: когда открыто модальное окно и выбран кадр,
   // подгружаем i-1, i+1, i+2 в кэш браузера для мгновенного переключения (0 мс)
@@ -2863,9 +2909,9 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
           <div className="flex items-center gap-2">
             <Layers className="h-4 w-4" style={{ color: OUTSEE_ACCENT }} />
             <div className="leading-tight">
-              <div className="text-sm font-bold tracking-tight text-white/95">Генерация</div>
+              <div className="text-sm font-bold tracking-tight text-white/95">{t("Генерация")}</div>
               <div className="text-[10px] uppercase tracking-[0.16em] text-white/40">
-                outsee create · глобально
+                {t("outsee create · глобально")}
               </div>
             </div>
           </div>
@@ -2873,14 +2919,14 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
         <div className="flex items-center gap-2.5">
           {projectId != null && (
             <span className="rounded-full border border-[#2dd4bf]/30 bg-[#2dd4bf]/10 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[#2dd4bf]">
-              проект #{projectId}
+              {t("проект #{id}", { id: projectId })}
             </span>
           )}
           {mediaType === "image" && (
             <button
               type="button"
               onClick={() => setAssistantOpen((v) => !v)}
-              title="Помощник промпта: стиль → запрос → собранный промпт"
+              title={t("Помощник промпта: стиль → запрос → собранный промпт")}
               className={cn(
                 "inline-flex items-center rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition",
                 assistantOpen
@@ -2888,7 +2934,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                   : "border-white/10 bg-white/[0.03] text-white/60 hover:border-[#2dd4bf]/40 hover:bg-[#2dd4bf]/10 hover:text-white",
               )}
             >
-              Помощник
+              {t("Помощник")}
             </button>
           )}
         </div>
@@ -2900,13 +2946,17 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
           <div className="flex items-center gap-2 border-b border-white/[0.08] px-3.5 py-2.5">
             <History className="h-3.5 w-3.5 text-white/50" />
             <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-white/50">
-              История
+              {t("История")}
             </span>
             {queueCount > 0 && (
               <span
                 className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-black shadow-sm"
                 style={{ backgroundColor: OUTSEE_ACCENT }}
-                title={`В работе ${runningJobs.length}/${maxParallel}, ожидание ${waitingJobs.length}`}
+                title={t("В работе {run}/{max}, ожидание {waiting}", {
+                  run: runningJobs.length,
+                  max: maxParallel,
+                  waiting: waitingJobs.length,
+                })}
               >
                 <Loader2 className="h-2.5 w-2.5 animate-spin" />
                 {runningJobs.length}·{waitingJobs.length}
@@ -2919,11 +2969,11 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
           <div className="space-y-2 border-b border-white/[0.08] px-2.5 py-2.5">
             <div>
               <div className="mb-1.5 px-1 text-[9px] font-bold uppercase tracking-wider text-white/40">
-                В работе · {runningJobs.length}/{maxParallel}
+                {t("В работе · {run}/{max}", { run: runningJobs.length, max: maxParallel })}
               </div>
               {runningJobs.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-white/10 px-2 py-2 text-[9px] text-white/30">
-                  нет активных
+                  {t("нет активных")}
                 </div>
               ) : (
                 <div className="space-y-1.5">
@@ -2947,7 +2997,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                           </span>
                         </div>
                         <div className="truncate text-[9px] text-white/50">
-                          {j.prompt_preview || "генерация…"}
+                          {j.prompt_preview || t("генерация…")}
                         </div>
                       </div>
                     </button>
@@ -2957,11 +3007,11 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
             </div>
             <div>
               <div className="mb-1.5 px-1 text-[9px] font-bold uppercase tracking-wider text-white/40">
-                Ожидание · {waitingJobs.length}
+                {t("Ожидание · {count}", { count: waitingJobs.length })}
               </div>
               {waitingJobs.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-white/10 px-2 py-2 text-[9px] text-white/30">
-                  очередь пуста
+                  {t("очередь пуста")}
                 </div>
               ) : (
                 <div className="space-y-1.5">
@@ -2985,7 +3035,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                           </span>
                         </div>
                         <div className="truncate text-[9px] text-white/40">
-                          {j.prompt_preview || "в очереди"}
+                          {j.prompt_preview || t("в очереди")}
                         </div>
                       </div>
                     </button>
@@ -2995,19 +3045,19 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
             </div>
           </div>
           <div className="flex flex-wrap gap-1 border-b border-white/[0.08] p-2">
-            {OUTSEE_FEED_TABS.map((t) => (
+            {OUTSEE_FEED_TABS.map((tab) => (
               <button
-                key={t.id}
+                key={tab.id}
                 type="button"
-                onClick={() => setFeedKind(t.id)}
+                onClick={() => setFeedKind(tab.id)}
                 className={cn(
                   "rounded-lg px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider transition-all duration-150",
-                  feedKind === t.id
+                  feedKind === tab.id
                     ? "bg-[#2dd4bf] text-black font-extrabold shadow-[0_0_15px_rgba(45,212,191,0.3)]"
                     : "bg-white/[0.04] text-white/50 hover:bg-white/[0.08] hover:text-white",
                 )}
               >
-                {t.label}
+                {t(tab.label)}
               </button>
             ))}
           </div>
@@ -3015,11 +3065,11 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
             {historyQ.isLoading ? (
               <div className="flex items-center gap-2 px-2 py-6 text-[11px] text-white/40">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                загрузка…
+                {t("загрузка…")}
               </div>
             ) : historyItems.length === 0 ? (
               <div className="px-2 py-8 text-center text-[11px] text-white/35">
-                Пока нет файлов. Результаты сохраняются в{" "}
+                {t("Пока нет файлов. Результаты сохраняются в")}{" "}
                 <span className="font-mono text-white/50">data/generations/</span>
               </div>
             ) : (
@@ -3044,12 +3094,12 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                     Boolean(waitJob || runJob);
                   const failed = item.status === "failed";
                   const pendingLabel = waitJob
-                    ? `ожидание #${waitJob.queue_position ?? "—"}`
+                    ? t("ожидание #{pos}", { pos: waitJob.queue_position ?? "—" })
                     : runJob || item.status === "processing"
-                      ? "в работе"
+                      ? t("в работе")
                       : item.status === "queued"
-                        ? "в очереди"
-                        : "генерация";
+                        ? t("в очереди")
+                        : t("генерация");
                   return (
                     <div
                       key={item.id}
@@ -3069,7 +3119,9 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                           ? "border-[#2dd4bf] ring-2 ring-[#2dd4bf]/40 shadow-[0_0_20px_rgba(45,212,191,0.25)]"
                           : "border-white/[0.08] hover:border-white/25 hover:bg-[#18181f]",
                       )}
-                      title={`${item.label}${item.project_slug ? ` · ${item.project_slug}` : ""} · клик — просмотр, двойной клик — применить конфигурацию`}
+                      title={t("{label} · клик — просмотр, двойной клик — применить конфигурацию", {
+                        label: `${t(item.label)}${item.project_slug ? ` · ${item.project_slug}` : ""}`,
+                      })}
                     >
                       {item.preview_url && !pending ? (
                         isVideo ? (
@@ -3103,7 +3155,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                           ) : failed ? (
                             <div className="flex flex-col items-center gap-1.5">
                               <span className="text-[9px] font-semibold uppercase tracking-wider text-red-400">
-                                ошибка
+                                {t("ошибка")}
                               </span>
                               {item.prompt && (
                                 <span
@@ -3120,10 +3172,10 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                                     }
                                   }}
                                   className="inline-flex items-center gap-1 rounded-full bg-red-500/15 border border-red-500/30 px-2 py-0.5 text-[9px] font-medium text-red-200 hover:bg-red-500/30 hover:border-red-400 hover:text-white transition-all cursor-pointer shadow-sm active:scale-95"
-                                  title="Повторить"
+                                  title={t("Повторить")}
                                 >
                                   <RotateCw className={cn("h-2.5 w-2.5", createGenerate.isPending && "animate-spin")} />
-                                  <span>Повтор</span>
+                                  <span>{t("Повтор")}</span>
                                 </span>
                               )}
                             </div>
@@ -3149,7 +3201,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                         </div>
                       )}
                       <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent px-2 py-1.5">
-                        <div className="truncate font-mono text-[9px] font-semibold text-white/80">{item.label}</div>
+                        <div className="truncate font-mono text-[9px] font-semibold text-white/80">{t(item.label)}</div>
                         {item.project_slug && !["outsee", "local", "kie", "via"].includes(item.project_slug.toLowerCase()) && (
                           <div className="truncate text-[8px] text-white/45">{item.project_slug}</div>
                         )}
@@ -3164,7 +3216,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                               cancelJobMut.mutate(jid);
                             }}
                             className="flex h-6 w-6 items-center justify-center rounded-md bg-red-950/80 text-red-300 backdrop-blur transition hover:bg-red-600 hover:text-white shadow-md ring-1 ring-red-500/40"
-                            title="Остановить генерацию"
+                            title={t("Остановить генерацию")}
                           >
                             <XCircle className="h-3.5 w-3.5" />
                           </button>
@@ -3179,7 +3231,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                               deleteItem.mutate(item);
                             }}
                             className="flex h-6 w-6 items-center justify-center rounded-md bg-black/75 text-white/70 backdrop-blur transition hover:bg-red-600 hover:text-white shadow-md"
-                            title="Удалить из истории"
+                            title={t("Удалить из истории")}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -3196,7 +3248,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                                 );
                               }}
                               className="flex h-6 w-6 items-center justify-center rounded-md bg-black/75 text-white/80 backdrop-blur transition hover:bg-[#2dd4bf] hover:text-black shadow-md"
-                              title="Скачать файл"
+                              title={t("Скачать файл")}
                             >
                               <Download className="h-3.5 w-3.5" />
                             </button>
@@ -3222,7 +3274,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
           {/* Header - float top-left so media starts at the very top */}
           <div className="pointer-events-none absolute top-3 left-4 z-20 flex flex-col gap-0.5 lg:left-6">
             <h2 className="text-sm font-bold text-white lg:text-base">
-              Результат генерации
+              {t("Результат генерации")}
             </h2>
             {selected && (
               <div className="flex flex-col text-[11px] font-medium text-white/50">
@@ -3231,7 +3283,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                 selected.status === "queued" ||
                 selected.status === "processing" ? (
                   <div>
-                    Время генерации:{" "}
+                    {t("Время генерации:")}{" "}
                     <span className="font-mono font-semibold text-[#2dd4bf]">
                       {getLiveElapsed(selected)}
                     </span>
@@ -3239,7 +3291,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                 ) : null}
                 {selected.model && (
                   <div className="text-white/45">
-                    Модель:{" "}
+                    {t("Модель:")}{" "}
                     <span className="font-mono font-semibold text-white/75">{selected.model}</span>
                   </div>
                 )}
@@ -3286,10 +3338,10 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                       type="button"
                       onClick={() => setLightboxOpen(true)}
                       className="absolute top-3 right-3 z-30 flex items-center gap-1.5 rounded-xl border border-white/20 bg-black/70 px-3 py-1.5 text-[11px] font-medium text-white/90 opacity-0 backdrop-blur-md transition hover:scale-105 hover:border-[#2dd4bf]/60 hover:bg-[#2dd4bf]/20 hover:text-white group-hover:opacity-100 shadow-2xl"
-                      title="Инспектор промпта / Во весь экран"
+                      title={t("Инспектор промпта / Во весь экран")}
                     >
                       <Maximize2 className="h-3.5 w-3.5" />
-                      <span>Инспектор</span>
+                      <span>{t("Инспектор")}</span>
                     </button>
                   )}
                 </div>
@@ -3298,7 +3350,9 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                 {((selected.reference_images && selected.reference_images.length > 0) || selected.first_frame_url) && (
                   <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl border border-white/10 bg-black/50 px-3 py-1.5 backdrop-blur-md shadow-md">
                     <span className="text-[10px] font-semibold uppercase tracking-wider text-white/50">
-                      Использованные референсы ({selected.reference_images?.length || 1}):
+                      {t("Использованные референсы ({count}):", {
+                        count: selected.reference_images?.length || 1,
+                      })}
                     </span>
                     <div className="flex items-center gap-1.5">
                       {(selected.reference_images && selected.reference_images.length > 0
@@ -3311,7 +3365,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                           target="_blank"
                           rel="noreferrer"
                           className="group/ref relative block h-8 w-8 overflow-hidden rounded-lg border border-white/20 transition hover:scale-110 hover:border-[#2dd4bf]"
-                          title="Открыть референс в новой вкладке"
+                          title={t("Открыть референс в новой вкладке")}
                         >
                           {/* eslint-disable-next-line @next/next/no-img-element */}
                           <img src={u} alt="" className="h-full w-full object-cover" />
@@ -3328,15 +3382,15 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                   className="h-9 w-9 animate-spin text-[#2dd4bf]"
                 />
                 <div className="text-sm font-bold text-white/90">
-                  {selected.status === "queued" ? "В очереди ожидания" : "Идёт генерация…"}
+                  {selected.status === "queued" ? t("В очереди ожидания") : t("Идёт генерация…")}
                 </div>
                 <div className="inline-flex items-center gap-1.5 rounded-full border border-[#2dd4bf]/30 bg-[#2dd4bf]/10 px-3 py-1 font-mono text-[12px] font-bold text-[#2dd4bf]">
                   <Clock className="h-3.5 w-3.5" />
                   <span>{getLiveElapsed(selected)}</span>
                 </div>
                 <div className="text-[12px] text-white/50">
-                  {selected.model || selected.label}
-                  {queueCount > 1 ? ` · очередь ${queueCount}` : ""}
+                  {t(selected.model || selected.label)}
+                  {queueCount > 1 ? ` · ${t("очередь {count}", { count: queueCount })}` : ""}
                 </div>
                 {selected.prompt && (
                   <div className="line-clamp-3 max-w-full text-[11px] text-white/40">
@@ -3351,22 +3405,22 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                   }}
                   disabled={cancelJobMut.isPending}
                   className="mt-2 inline-flex items-center gap-1.5 rounded-xl border border-red-500/40 bg-red-500/15 px-4 py-2 text-[12px] font-semibold text-red-300 backdrop-blur transition hover:border-red-500/60 hover:bg-red-500/30 hover:text-white disabled:opacity-50 shadow-lg"
-                  title="Остановить выполнение генерации"
+                  title={t("Остановить выполнение генерации")}
                 >
                   <XCircle className="h-4 w-4" />
-                  <span>{cancelJobMut.isPending ? "Останавливаем…" : "Остановить генерацию"}</span>
+                  <span>{cancelJobMut.isPending ? t("Останавливаем…") : t("Остановить генерацию")}</span>
                 </button>
               </div>
             ) : selected?.status === "failed" ? (
               <div className="my-auto flex w-full max-w-md flex-col items-center gap-3 rounded-2xl border border-red-500/30 bg-red-500/10 px-6 py-8 text-center backdrop-blur-2xl shadow-[0_20px_50px_rgba(0,0,0,0.8)]">
-                <div className="text-sm font-bold text-red-300">Ошибка генерации</div>
+                <div className="text-sm font-bold text-red-300">{t("Ошибка генерации")}</div>
                 <div className="text-[12px] text-white/60">
-                  {selected.error || "Не удалось получить файл"}
+                  {selected.error ? t(selected.error) : t("Не удалось получить файл")}
                 </div>
                 <div className="text-[12px] font-medium text-white/55">
-                  Результат ·{" "}
-                  {selected.elapsed_label ||
-                    formatElapsedMinSec(selected.elapsed_sec)}
+                  {t("Результат ·")}{" "}
+                  {formatElapsedLabel(selected.elapsed_sec, selected.elapsed_label, t) ||
+                    formatElapsedMinSec(selected.elapsed_sec, t)}
                 </div>
                 <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
                   {selected.prompt && (
@@ -3375,10 +3429,10 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                       onClick={() => handleRetry(selected)}
                       disabled={createGenerate.isPending}
                       className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#2dd4bf] to-[#14b8a6] px-4 py-2 text-[12px] font-bold text-black shadow-[0_0_20px_rgba(45,212,191,0.4)] transition hover:brightness-110 active:scale-95 disabled:opacity-50"
-                      title="Повторить генерацию с этим промптом"
+                      title={t("Повторить генерацию с этим промптом")}
                     >
                       <RotateCw className={cn("h-4 w-4", createGenerate.isPending && "animate-spin")} />
-                      <span>{createGenerate.isPending ? "Запуск…" : "Повторить"}</span>
+                      <span>{createGenerate.isPending ? t("Запуск…") : t("Повторить")}</span>
                     </button>
                   )}
                   <button
@@ -3386,21 +3440,21 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                     onClick={() => deleteItem.mutate(selected)}
                     disabled={deleteItem.isPending}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/20 px-3.5 py-2 text-[11px] font-semibold text-red-300 backdrop-blur transition hover:border-red-500/50 hover:bg-red-500/30 hover:text-white shadow-lg active:scale-95 disabled:opacity-50"
-                    title="Удалить ошибочную запись из истории"
+                    title={t("Удалить ошибочную запись из истории")}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    <span>Удалить из истории</span>
+                    <span>{t("Удалить из истории")}</span>
                   </button>
                 </div>
               </div>
             ) : (
               <div className="flex w-full max-w-xs flex-col items-center gap-4 rounded-2xl border border-white/10 bg-[#121216]/70 px-6 py-10 text-center backdrop-blur-xl">
                 <ImageIcon className="h-8 w-8 text-white/30" />
-                <div className="text-sm font-medium text-white/70">Нет результата</div>
+                <div className="text-sm font-medium text-white/70">{t("Нет результата")}</div>
                 <div className="text-[12px] text-white/40">
-                  Файлы пишутся в{" "}
-                  <span className="font-mono text-white/60">data/generations/</span> на этом
-                  компьютере.
+                  {t("Файлы пишутся в")}{" "}
+                  <span className="font-mono text-white/60">data/generations/</span>{" "}
+                  {t("на этом компьютере.")}
                 </div>
               </div>
             )}
@@ -3413,19 +3467,19 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
               <div className="flex shrink-0 flex-col gap-2">
                 {/* Вдохновение — каталог стилей, тот же, что в помощнике над промптом */}
                 <InspirationMenu value={stylePreset} onChange={setStylePreset} />
-                {OUTSEE_TYPE_TABS.map((t) => {
-                  const active = mediaType === t.id;
+                {OUTSEE_TYPE_TABS.map((tab) => {
+                  const active = mediaType === tab.id;
                   return (
                     <button
-                      key={t.id}
+                      key={tab.id}
                       type="button"
                       onClick={() => {
-                        setMediaType(t.id);
-                        setFeedKind(t.id);
+                        setMediaType(tab.id);
+                        setFeedKind(tab.id);
                         setModelOpen(false);
                       }}
                       aria-pressed={active}
-                      data-media-type={t.id}
+                      data-media-type={tab.id}
                       className={cn(
                         "flex min-w-[76px] flex-col items-center gap-1.5 rounded-xl border px-3 py-2.5 transition-all duration-200",
                         active
@@ -3433,9 +3487,9 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                           : "border-white/10 bg-[#16161b]/90 text-white/45 hover:border-white/20 hover:bg-[#1e1e24] hover:text-white",
                       )}
                     >
-                      <TypeIcon id={t.id} />
+                      <TypeIcon id={tab.id} />
                       <span className="font-mono text-[10px] font-bold uppercase tracking-[0.08em]">
-                        {t.label}
+                        {t(tab.label)}
                       </span>
                     </button>
                   );
@@ -3448,7 +3502,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                   onClose={() => setAssistantOpen(false)}
                   appliedPrompt={appliedPrompt}
                   imageSlug={imageSlug}
-                  modelName={currentName}
+                  modelName={t(currentName)}
                   aspect={aspect}
                   resolution={resolution}
                   detail={detail}
@@ -3461,15 +3515,15 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                     setOpenChip(null);
                   }}
                   onApplyPrompt={(t) => setPrompt(t)}
-                  onGenerate={(t) => {
-                    if (isUnfilledAssistantPrompt(t)) {
-                      toast.error("Промпт не собран агентом — генерация не запущена", {
+                  onGenerate={(text) => {
+                    if (isUnfilledAssistantPrompt(text)) {
+                      toast.error(t("Промпт не собран агентом — генерация не запущена"), {
                         duration: 12_000,
                         position: "top-center",
                       });
                       return;
                     }
-                    createGenerate.mutate({ prompt: t, aspect, forceSingle: true });
+                    createGenerate.mutate({ prompt: text, aspect, forceSingle: true });
                     setPrompt("");
                   }}
                   onPrepareGenerate={(preview, n) => {
@@ -3486,7 +3540,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                         status: "processing",
                         media: "image",
                         model: imageSlug,
-                        prompt_preview: preview.slice(0, 80) || "собираю промпт…",
+                        prompt_preview: preview.slice(0, 80) || t("собираю промпт…"),
                         provider: "draft",
                         created_at: now,
                         started_at: now,
@@ -3512,7 +3566,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                       if (draftIds?.length) {
                         setDraftJobs((prev) => prev.filter((d) => !draftIds.includes(d.job_id)));
                       }
-                      toast.error("Промпт не собран агентом — генерация не запущена", {
+                      toast.error(t("Промпт не собран агентом — генерация не запущена"), {
                         duration: 12_000,
                         position: "top-center",
                       });
@@ -3590,7 +3644,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                         />
                       ))}
                     <span className="text-[10px] text-white/35">
-                      файл грузится в kie → публичный URL; или вставь свой URL в поле
+                      {t("файл грузится в kie → публичный URL; или вставь свой URL в поле")}
                     </span>
                   </div>
                 )}
@@ -3625,7 +3679,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                             void readFileAsDataUrl(f).then((dataUrl) => {
                               setFirstFrameDataUrl(dataUrl);
                               setFirstFrameName(f.name);
-                              toast.success("Стартовый кадр добавлен");
+                              toast.success(t("Стартовый кадр добавлен"));
                             });
                             e.target.value = "";
                           }}
@@ -3641,7 +3695,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                             void readFileAsDataUrl(f).then((dataUrl) => {
                               setLastFrameDataUrl(dataUrl);
                               setLastFrameName(f.name);
-                              toast.success("Финальный кадр добавлен");
+                              toast.success(t("Финальный кадр добавлен"));
                             });
                             e.target.value = "";
                           }}
@@ -3661,7 +3715,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                         {mediaType === "video" && videoCapabilities.supportsFirst && (
                           <RefCategory
                             kind="image"
-                            addLabel="Первый кадр"
+                            addLabel={t("Первый кадр")}
                             showNumber={false}
                             showCount={false}
                             max={1}
@@ -3674,7 +3728,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                         {mediaType === "video" && videoCapabilities.supportsLast && (
                           <RefCategory
                             kind="image"
-                            addLabel="Последний кадр"
+                            addLabel={t("Последний кадр")}
                             showNumber={false}
                             showCount={false}
                             max={1}
@@ -3705,7 +3759,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                             <RefCategory
                               key={f.name}
                               kind="image"
-                              addLabel={isLast ? "Последний кадр" : "Первый кадр"}
+                              addLabel={isLast ? t("Последний кадр") : t("Первый кадр")}
                               items={frameRefs.filter((r) => r.field === f.name)}
                               max={f.max_items ?? 1}
                               busy={refBusyField === f.name}
@@ -3746,7 +3800,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                               <RefCategory
                                 key={f.name}
                                 kind="image"
-                                addLabel={isLast ? "Последний кадр" : "Первый кадр"}
+                                addLabel={isLast ? t("Последний кадр") : t("Первый кадр")}
                                 items={frameRefs.filter((r) => r.field === f.name)}
                                 max={f.max_items ?? 1}
                                 busy={refBusyField === f.name}
@@ -3761,17 +3815,17 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                           })}
                         {omniRefFields.length === 0 && frameRefFields.length === 0 && (
                           <span className="text-[10px] text-white/40">
-                            У этой модели нет слотов под референсы
+                            {t("У этой модели нет слотов под референсы")}
                           </span>
                         )}
                       </>
                     )}
                      <span className="self-center text-[10px] text-white/35">
                       {legacyTilesActive
-                        ? "фото с диска или из истории · в промте — @имя референса"
+                        ? t("фото с диска или из истории · в промте — @имя референса")
                         : seedanceIsKie && seedanceMode === "frames"
-                          ? "только старт и финиш · референсы скрыты"
-                          : "фото, видео и аудио · в промте — @имя референса"}
+                          ? t("только старт и финиш · референсы скрыты")
+                          : t("фото, видео и аудио · в промте — @имя референса")}
                     </span>
                   </div>
                 )}
@@ -3798,7 +3852,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                                 void readFileAsDataUrl(f).then((dataUrl) => {
                                   setFirstFrameDataUrl(dataUrl);
                                   setFirstFrameName(f.name);
-                                  toast.success("Стартовый кадр добавлен");
+                                  toast.success(t("Стартовый кадр добавлен"));
                                 });
                                 e.target.value = "";
                               }}
@@ -3823,7 +3877,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                               ) : (
                                 <Paperclip className="h-3.5 w-3.5" />
                               )}
-                              <span>Стартовый кадр</span>
+                              <span>{t("Стартовый кадр")}</span>
                               {firstFrameDataUrl && (
                                 <span
                                   className="text-white/45 hover:text-white"
@@ -3852,7 +3906,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                                 void readFileAsDataUrl(f).then((dataUrl) => {
                                   setLastFrameDataUrl(dataUrl);
                                   setLastFrameName(f.name);
-                                  toast.success("Конечный кадр добавлен");
+                                  toast.success(t("Конечный кадр добавлен"));
                                 });
                                 e.target.value = "";
                               }}
@@ -3877,7 +3931,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                               ) : (
                                 <Paperclip className="h-3.5 w-3.5" />
                               )}
-                              <span>Конечный кадр</span>
+                              <span>{t("Конечный кадр")}</span>
                               {lastFrameDataUrl && (
                                 <span
                                   className="text-white/45 hover:text-white"
@@ -3900,9 +3954,9 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                                 type="button"
                                 onClick={() => void applyFrameFromHistory(selected, "first")}
                                 className="inline-flex h-9 items-center gap-1 rounded-xl border border-[#2dd4bf]/40 bg-[#2dd4bf]/10 px-2.5 text-[11px] font-semibold text-[#2dd4bf] transition hover:bg-[#2dd4bf]/20"
-                                title="Текущее фото → Стартовый кадр"
+                                title={t("Текущее фото → Стартовый кадр")}
                               >
-                                → В старт
+                                {t("→ В старт")}
                               </button>
                             )}
                             {videoCapabilities.supportsLast && (
@@ -3910,9 +3964,9 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                                 type="button"
                                 onClick={() => void applyFrameFromHistory(selected, "last")}
                                 className="inline-flex h-9 items-center gap-1 rounded-xl border border-white/20 bg-white/[0.04] px-2.5 text-[11px] font-medium text-white/75 transition hover:border-white/30 hover:bg-white/[0.08]"
-                                title="Текущее фото → Конечный кадр"
+                                title={t("Текущее фото → Конечный кадр")}
                               >
-                                → В финиш
+                                {t("→ В финиш")}
                               </button>
                             )}
                           </>
@@ -3947,7 +4001,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                           )}
                         >
                           <Paperclip className="h-3.5 w-3.5" />
-                          <span>+ Референс</span>
+                          <span>{t("+ Референс")}</span>
                           <span className="rounded-md bg-white/10 px-1.5 py-0.5 font-mono text-[10px]">
                             {referenceImages.length}/{maxReferences}
                           </span>
@@ -3964,7 +4018,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                               className="h-6 w-6 rounded-lg object-cover ring-1 ring-white/15"
                             />
                             <span className="max-w-[90px] truncate font-mono text-[10px] text-white/75">
-                              {ref.name || `Реф #${idx + 1}`}
+                              {ref.name || t("Реф #{n}", { n: idx + 1 })}
                             </span>
                             <button
                               type="button"
@@ -3975,7 +4029,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                                 })
                               }
                               className="ml-0.5 text-white/40 transition hover:text-red-400"
-                              title="Удалить"
+                              title={t("Удалить")}
                             >
                               <X className="h-3 w-3" />
                             </button>
@@ -3988,16 +4042,19 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                               type="button"
                               onClick={() => void addReferenceFromHistory(selected)}
                               className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#2dd4bf]/40 bg-[#2dd4bf]/10 px-3 text-[11px] font-semibold text-[#2dd4bf] transition hover:bg-[#2dd4bf]/20"
-                              title="Добавить текущий результат в референсы"
+                              title={t("Добавить текущий результат в референсы")}
                             >
-                              + В референсы ({referenceImages.length}/{maxReferences})
+                              {t("+ В референсы ({used}/{max})", {
+                                used: referenceImages.length,
+                                max: maxReferences,
+                              })}
                             </button>
                           )}
                       </>
                     )}
 
                     <span className="text-[10px] text-white/35">
-                      файл с диска или выбор из истории слева
+                      {t("файл с диска или выбор из истории слева")}
                     </span>
                   </div>
                 )}
@@ -4014,7 +4071,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                           type="button"
                           onClick={() => setRefPreview(null)}
                           className="text-white/60 hover:text-white"
-                          aria-label="Закрыть"
+                          aria-label={t("Закрыть")}
                         >
                           <X className="h-4 w-4" />
                         </button>
@@ -4042,7 +4099,9 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                     <div className="flex items-center gap-2">
                       <AlertCircle className="h-4 w-4 shrink-0 text-amber-400" />
                       <span>
-                        Видеомодели поддерживают <strong>только один режим</strong>: либо переход между кадрами (старт/финиш), либо референсы.
+                        {t("Видеомодели поддерживают")}{" "}
+                        <strong>{t("только один режим")}</strong>
+                        {t(": либо переход между кадрами (старт/финиш), либо референсы.")}
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-auto">
@@ -4051,11 +4110,11 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                         onClick={() => {
                           referenceImages.forEach((r) => revokeRefUrl(r.url));
                           setReferenceImages([]);
-                          toast.success("Оставлен режим кадров: референсы очищены");
+                          toast.success(t("Оставлен режим кадров: референсы очищены"));
                         }}
                         className="rounded-lg bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/30 transition"
                       >
-                        Только кадры
+                        {t("Только кадры")}
                       </button>
                       <button
                         type="button"
@@ -4064,11 +4123,11 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                           setFirstFrameName(null);
                           setLastFrameDataUrl(null);
                           setLastFrameName(null);
-                          toast.success("Оставлен режим референсов: кадры очищены");
+                          toast.success(t("Оставлен режим референсов: кадры очищены"));
                         }}
                         className="rounded-lg bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/30 transition"
                       >
-                        Только референсы
+                        {t("Только референсы")}
                       </button>
                     </div>
                   </div>
@@ -4081,24 +4140,24 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                         type="button"
                         onClick={handleRandomPrompt}
                         className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[11px] font-medium text-white/70 transition hover:border-[#2dd4bf]/40 hover:bg-[#2dd4bf]/10 hover:text-white"
-                        title="Подставить готовый красивый пример промпта"
+                        title={t("Подставить готовый красивый пример промпта")}
                       >
                         <Dices className="h-3 w-3 text-[#2dd4bf]" />
-                        <span>Случайный</span>
+                        <span>{t("Случайный")}</span>
                       </button>
                       <button
                         type="button"
                         disabled={isEnhancingPrompt}
                         onClick={handleEnhancePrompt}
                         className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#2dd4bf]/30 bg-[#2dd4bf]/10 px-2 py-0.5 text-[11px] font-semibold text-[#2dd4bf] transition hover:bg-[#2dd4bf]/20 disabled:opacity-50"
-                        title="Улучшить и детализировать текущий промпт с помощью ИИ"
+                        title={t("Улучшить и детализировать текущий промпт с помощью ИИ")}
                       >
                         {isEnhancingPrompt ? (
                           <Loader2 className="h-3 w-3 animate-spin text-[#2dd4bf]" />
                         ) : (
                           <FileText className="h-3 w-3 text-[#2dd4bf]" />
                         )}
-                        <span>{isEnhancingPrompt ? "Улучшаем…" : "Улучшить"}</span>
+                        <span>{isEnhancingPrompt ? t("Улучшаем…") : t("Улучшить")}</span>
                       </button>
                       <button
                         type="button"
@@ -4110,7 +4169,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                             : "bg-white/[0.04] text-white/45 hover:text-white",
                         )}
                       >
-                        <span>⛔ Негативный</span>
+                        <span>{t("⛔ Негативный")}</span>
                         {negativePrompt && <span className="h-1.5 w-1.5 rounded-full bg-purple-400" />}
                       </button>
                     </div>
@@ -4124,7 +4183,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                       type="text"
                       value={negativePrompt}
                       onChange={(e) => setNegativePrompt(e.target.value)}
-                      placeholder="Отрицательный промпт: чего НЕ должно быть на картинке (напр. размытие, лишние пальцы, текст, мусор)..."
+                      placeholder={t("Отрицательный промпт: чего НЕ должно быть на картинке (напр. размытие, лишние пальцы, текст, мусор)...")}
                       className="w-full rounded-lg border border-white/10 bg-[#16161b] px-3 py-1.5 text-[12px] text-white placeholder-white/30 focus:border-purple-400 focus:outline-none selection:bg-[#2dd4bf]/40 selection:text-white"
                     />
                   </div>
@@ -4145,8 +4204,8 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                       onPick={insertMention}
                       emptyHint={
                         seedanceRefs.length === 0 && mentionRefs.length === 0
-                          ? "Референсов пока нет. Прикрепи фото, видео или аудио плитками выше — их имена появятся здесь."
-                          : "Ничего не нашлось по этому запросу."
+                          ? t("Референсов пока нет. Прикрепи фото, видео или аудио плитками выше — их имена появятся здесь.")
+                          : t("Ничего не нашлось по этому запросу.")
                       }
                     />
                     <textarea
@@ -4185,13 +4244,13 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                       placeholder={
                         mediaType === "audio"
                           ? kieModel?.id === "elevenlabs-v4" || audioSlug.includes("elevenlabs-v4")
-                            ? "Введите текст для озвучки (1–10 000 символов)... Используйте кнопки аудио-тегов выше для добавления эмоций, смеха, пауз и акцентов."
-                            : "Текст / описание трека…"
+                            ? t("Введите текст для озвучки (1–10 000 символов)... Используйте кнопки аудио-тегов выше для добавления эмоций, смеха, пауз и акцентов.")
+                            : t("Текст / описание трека…")
                           : mediaType === "video"
                             ? mentionRefs.length > 0
-                              ? "Опишите видео… Введите @, чтобы вставить референс по имени"
-                              : "Опишите видео…"
-                            : "Опишите изображение…"
+                              ? t("Опишите видео… Введите @, чтобы вставить референс по имени")
+                              : t("Опишите видео…")
+                            : t("Опишите изображение…")
                       }
                       rows={
                         mediaType === "audio" &&
@@ -4205,7 +4264,9 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                     {/* Выбранный стиль «Вдохновения»: каталог из помощника */}
                     {mediaType === "image" && activeStyle && (
                       <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-[#2dd4bf]/25 bg-[#2dd4bf]/5 px-2.5 py-1 text-[11px] text-[#2dd4bf]/90">
-                        <span className="shrink-0 font-semibold">Стиль «{activeStyle.name}»</span>
+                        <span className="shrink-0 font-semibold">
+                          {t("Стиль «{name}»", { name: activeStyle.name })}
+                        </span>
                         <span className="min-w-0 flex-1 truncate text-[10px] text-white/45">
                           {activeStyle.desc}
                         </span>
@@ -4213,7 +4274,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                           type="button"
                           onClick={() => setStylePreset("")}
                           className="shrink-0 rounded p-0.5 text-white/40 transition hover:bg-white/10 hover:text-white"
-                          title="Убрать стиль"
+                          title={t("Убрать стиль")}
                         >
                           <X className="h-3 w-3" />
                         </button>
@@ -4224,7 +4285,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                 {kieActive && kieModel && !kieTextField && (
                   <div className="px-3 pt-3 lg:px-4">
                     <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] px-3 py-2.5 text-[12px] leading-relaxed text-white/60">
-                      {kieModel.hint || kieModel.desc}
+                      {t(kieModel.hint || kieModel.desc)}
                     </div>
                   </div>
                 )}
@@ -4256,7 +4317,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                         {currentWired ? (
                           <span className="mr-1 font-mono text-[#2dd4bf]">+</span>
                         ) : null}
-                        {currentName}
+                        {t(currentName)}
                       </span>
                       <ChevronDown className="h-3 w-3 opacity-60" />
                     </ChipButton>
@@ -4291,7 +4352,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                               : "text-white/45 hover:text-white",
                           )}
                         >
-                          {o === "video" ? "По видео" : "По картинке"}
+                          {o === "video" ? t("По видео") : t("По картинке")}
                         </button>
                       ))}
                     </div>
@@ -4328,9 +4389,9 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                           ? "border-[#2dd4bf]/40 bg-[#2dd4bf]/15 text-[#2dd4bf]"
                           : "border-white/10 bg-[#16161b] text-white/70 hover:border-white/20 hover:text-white",
                       )}
-                      title="Вокал on = не instrumental"
+                      title={t("Вокал on = не instrumental")}
                     >
-                      {OUTSEE_CHIP_LABELS.instrumental}
+                      {t(OUTSEE_CHIP_LABELS.instrumental)}
                       <span className="font-mono text-[10px] text-white/40">
                         {instrumental ? "off" : "on"}
                       </span>
@@ -4366,39 +4427,39 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                       formatVoice={(value) => {
                         const voice = getVoiceById(String(value || ""));
                         return voice
-                          ? `${voice.name} (${voice.gender === "female" ? "Ж" : "М"})`
-                          : String(value || "Выбрать голос");
+                          ? `${voice.name} (${voice.gender === "female" ? t("Ж") : t("М")})`
+                          : String(value || t("Выбрать голос"));
                       }}
                       extras={
                         seedanceIsKie ? (
                           <>
                             <SegmentedPills<"omni" | "frames">
-                              ariaLabel="Режим Seedance"
+                              ariaLabel={t("Режим Seedance")}
                               options={[
-                                { id: "omni", label: "Omni", title: "Ссылки: фото, видео, аудио" },
+                                { id: "omni", label: "Omni", title: t("Ссылки: фото, видео, аудио") },
                                 {
                                   id: "frames",
-                                  label: "Первый+Последний",
-                                  title: "Только первый и последний кадр",
+                                  label: t("Первый+Последний"),
+                                  title: t("Только первый и последний кадр"),
                                 },
                               ]}
                               value={seedanceMode}
                               onChange={switchSeedanceMode}
                             />
                             <SegmentedPills<"fast" | "quality">
-                              ariaLabel="Пресет качества"
+                              ariaLabel={t("Пресет качества")}
                               options={[
                                 {
                                   id: "fast",
                                   label: "Fast",
                                   icon: <Zap className="h-2.5 w-2.5" />,
-                                  title: "Fast: 480p — дешевле и быстрее",
+                                  title: t("Fast: 480p — дешевле и быстрее"),
                                 },
                                 {
                                   id: "quality",
                                   label: "Quality",
                                   icon: <Zap className="h-2.5 w-2.5" />,
-                                  title: "Quality: 720p и выше — дороже",
+                                  title: t("Quality: 720p и выше — дороже"),
                                 },
                               ]}
                               value={seedancePreset}
@@ -4439,7 +4500,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                       onClick={() => saveGlobal.mutate()}
                       className="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-[11px] font-medium text-white/70 transition hover:border-white/25 hover:bg-white/[0.08] hover:text-white disabled:opacity-40"
                     >
-                      {saveGlobal.isPending ? "…" : "Сохранить"}
+                      {saveGlobal.isPending ? "…" : t("Сохранить")}
                     </button>
                     {!kieActive && (
                       <button
@@ -4447,25 +4508,25 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                         disabled={applyToProject.isPending || projectId == null}
                         onClick={() => applyToProject.mutate()}
                         className="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-[11px] font-medium text-white/70 transition hover:border-white/25 hover:bg-white/[0.08] hover:text-white disabled:opacity-40"
-                        title="Скопировать глобальные настройки в выбранный проект"
+                        title={t("Скопировать глобальные настройки в выбранный проект")}
                       >
-                        В проект
+                        {t("В проект")}
                       </button>
                     )}
                     {kieActive && kieCreditsQ.data?.credits != null && (
                       <div
                         className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/10 bg-[#16161b] px-2.5 font-mono text-[11px] text-white/60"
-                        title="Баланс kie.ai"
+                        title={t("Баланс kie.ai")}
                       >
-                        {kieCreditsQ.data.credits.toFixed(0)} кр
+                        {kieCreditsQ.data.credits.toFixed(0)} {t("кр")}
                       </div>
                     )}
                     <div
                       className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/10 bg-[#16161b] px-2.5 font-mono text-[11px] text-white/80"
                       title={
                         kieActive
-                          ? "kie.ai: 1 кр = $0.005. Цена за выбранные параметры."
-                          : "1 токен = $0.10 (10¢). Цена за выбранные параметры."
+                          ? t("kie.ai: 1 кр = $0.005. Цена за выбранные параметры.")
+                          : t("1 токен = $0.10 (10¢). Цена за выбранные параметры.")
                       }
                     >
                       <Coins className="h-3 w-3 text-[#2dd4bf]" strokeWidth={2.5} />
@@ -4474,7 +4535,12 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                     {(mediaType === "image" || mediaType === "video") && (
                       <div
                         className="inline-flex h-9 items-center gap-0.5 rounded-xl border border-white/10 bg-[#16161b] p-0.5"
-                        title={`Пакетная генерация: ${mediaType === "image" ? "1, 2 или 4 фото" : "1 или 2 видео"}`}
+                        title={t("Пакетная генерация: {range}", {
+                          range:
+                            mediaType === "image"
+                              ? t("1, 2 или 4 фото")
+                              : t("1 или 2 видео"),
+                        })}
                       >
                         {(mediaType === "image" ? ([1, 2, 4] as const) : ([1, 2] as const)).map(
                           (cnt) => (
@@ -4507,7 +4573,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                         if (createGenerate.isPending) return;
                         if (isVideoConflict) {
                           toast.error(
-                            "В видео нельзя совмещать переход по кадрам (старт/финиш) и референсы. Выберите один режим выше.",
+                            t("В видео нельзя совмещать переход по кадрам (старт/финиш) и референсы. Выберите один режим выше."),
                           );
                           return;
                         }
@@ -4518,24 +4584,31 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                       )}
                       title={
                         createGenerate.isPending
-                          ? "Уже ставится в очередь…"
+                          ? t("Уже ставится в очередь…")
                           : isVideoConflict
-                            ? "Нельзя совмещать кадры (старт/финиш) и референсы — выберите один режим"
+                            ? t("Нельзя совмещать кадры (старт/финиш) и референсы — выберите один режим")
                             : !canApiDirect
-                              ? "Нужен OUTSEE_API_KEY или KIE_API_KEY в .env"
-                              : `Сгенерировать (${batchCount > 1 ? `${batchCount} шт` : "1 шт"}, лимит ${maxParallel}) · ${priceLabel}`
+                              ? t("Нужен OUTSEE_API_KEY или KIE_API_KEY в .env")
+                              : t("Сгенерировать ({count}, лимит {max}) · {price}", {
+                                  count:
+                                    batchCount > 1
+                                      ? t("{n} шт", { n: batchCount })
+                                      : t("1 шт"),
+                                  max: maxParallel,
+                                  price: priceLabel,
+                                })
                       }
                     >
                       {createGenerate.isPending ? (
                         <>
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          <span>Запуск…</span>
+                          <span>{t("Запуск…")}</span>
                         </>
                       ) : (
                         <>
                           <Play className="h-3.5 w-3.5 fill-current" />
                           <span>
-                            Генерировать
+                            {t("Генерировать")}
                             {batchCount > 1 ? ` (${batchCount}x)` : ""}
                           </span>
                         </>
@@ -4563,7 +4636,13 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
             <div className="flex items-center justify-between gap-3 px-1 sm:px-2 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="truncate text-sm sm:text-base font-semibold text-white/90">
-                  {selected.label || (selected.kind === "audio" ? "Аудиотрек" : selected.kind === "video" ? "Видео" : "Изображение")}
+                  {selected.label
+                    ? t(selected.label)
+                    : selected.kind === "audio"
+                      ? t("Аудиотрек")
+                      : selected.kind === "video"
+                        ? t("Видео")
+                        : t("Изображение")}
                 </span>
                 {selected.model && (
                   <span className="shrink-0 rounded-md border border-[#2dd4bf]/30 bg-[#2dd4bf]/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#2dd4bf]">
@@ -4591,7 +4670,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                     className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-semibold text-white/90 transition hover:bg-white/[0.12] hover:text-white"
                   >
                     <Download className="h-4 w-4 text-[#2dd4bf]" />
-                    <span>Скачать</span>
+                    <span>{t("Скачать")}</span>
                   </button>
                   {selected.kind === "image" && (
                     <div className="flex items-center border-l border-white/20 pl-1 pr-1 font-mono text-[11px]">
@@ -4621,17 +4700,17 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                     deleteItem.mutate(selected);
                   }}
                   className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-red-500/30 bg-black/80 px-3 text-[12px] font-medium text-red-400 backdrop-blur transition hover:border-red-500/50 hover:bg-red-500/20 hover:text-red-300 shadow-2xl"
-                  title="Удалить из истории"
+                  title={t("Удалить из истории")}
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Удалить</span>
+                  <span className="hidden sm:inline">{t("Удалить")}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setLightboxOpen(false)}
                   className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/20 bg-black/80 text-white/80 backdrop-blur transition hover:bg-white/20 hover:text-white shadow-2xl"
-                  title="Закрыть (Esc)"
+                  title={t("Закрыть (Esc)")}
                 >
                   <X className="h-5 w-5" />
                 </button>
@@ -4668,7 +4747,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                 <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
                   <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#2dd4bf]">
                     <FileText className="h-4 w-4" />
-                    <span>Инспектор</span>
+                    <span>{t("Инспектор")}</span>
                   </div>
                   {selected.model && (
                     <span className="rounded-md border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] text-white/70">
@@ -4679,9 +4758,9 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
 
                 {/* Prompt Text Box */}
                 <div>
-                  <div className="mb-1 text-[11px] font-semibold text-white/50">Промпт:</div>
+                  <div className="mb-1 text-[11px] font-semibold text-white/50">{t("Промпт:")}</div>
                   <div className="max-h-52 overflow-y-auto rounded-xl border border-white/10 bg-black/40 p-3 text-[12px] leading-relaxed text-white/90 select-text">
-                    {selected.prompt || "Без текстового описания"}
+                    {selected.prompt || t("Без текстового описания")}
                   </div>
                 </div>
 
@@ -4692,14 +4771,14 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                     onClick={() => {
                       if (selected.prompt) {
                         void navigator.clipboard.writeText(selected.prompt);
-                        toast.success("Промпт скопирован в буфер 📋");
+                        toast.success(t("Промпт скопирован в буфер 📋"));
                       }
                     }}
                     disabled={!selected.prompt}
                     className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.05] px-3 text-[11px] font-semibold text-white/85 transition hover:border-white/30 hover:bg-white/[0.1] hover:text-white disabled:opacity-40"
                   >
                     <Copy className="h-3.5 w-3.5" />
-                    <span>Скопировать</span>
+                    <span>{t("Скопировать")}</span>
                   </button>
                   <button
                     type="button"
@@ -4707,14 +4786,14 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                       if (selected.prompt) {
                         setPrompt(selected.prompt);
                         setLightboxOpen(false);
-                        toast.success("Промпт подставлен в поле ввода ✍️");
+                        toast.success(t("Промпт подставлен в поле ввода ✍️"));
                       }
                     }}
                     disabled={!selected.prompt}
                     className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#2dd4bf]/40 bg-[#2dd4bf]/15 px-3 text-[11px] font-bold text-[#2dd4bf] transition hover:bg-[#2dd4bf]/25 disabled:opacity-40"
                   >
                     <CornerDownLeft className="h-3.5 w-3.5" />
-                    <span>Вставить в чат</span>
+                    <span>{t("Вставить в чат")}</span>
                   </button>
                 </div>
 
@@ -4727,10 +4806,10 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                     }}
                     disabled={createGenerate.isPending}
                     className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#2dd4bf] to-[#14b8a6] px-3 text-[11px] font-bold text-black shadow-[0_0_15px_rgba(45,212,191,0.3)] transition hover:brightness-110 active:scale-95 disabled:opacity-50"
-                    title="Повторить генерацию с теми же параметрами"
+                    title={t("Повторить генерацию с теми же параметрами")}
                   >
                     <RotateCw className={cn("h-3.5 w-3.5", createGenerate.isPending && "animate-spin")} />
-                    <span>{createGenerate.isPending ? "Запуск…" : "Сгенерировать заново"}</span>
+                    <span>{createGenerate.isPending ? t("Запуск…") : t("Сгенерировать заново")}</span>
                   </button>
                 )}
 
@@ -4738,7 +4817,9 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                 {((selected.reference_images && selected.reference_images.length > 0) || selected.first_frame_url) && (
                   <div className="border-t border-white/10 pt-2.5">
                     <div className="mb-1.5 text-[11px] font-semibold text-white/50">
-                      Использованные референсы ({selected.reference_images?.length || 1}):
+                      {t("Использованные референсы ({count}):", {
+                        count: selected.reference_images?.length || 1,
+                      })}
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {(selected.reference_images && selected.reference_images.length > 0
@@ -4751,7 +4832,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                           target="_blank"
                           rel="noreferrer"
                           className="group/ref relative block h-12 w-12 overflow-hidden rounded-lg border border-white/20 transition hover:scale-105 hover:border-[#2dd4bf]"
-                          title="Открыть референс в новой вкладке"
+                          title={t("Открыть референс в новой вкладке")}
                         >
                           {/* eslint-disable-next-line @next/next/no-img-element */}
                           <img src={u} alt="" className="h-full w-full object-cover" />
@@ -4765,9 +4846,10 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                 <div className="space-y-1 border-t border-white/10 pt-2.5 font-mono text-[10px] text-white/45">
                   {selected.elapsed_label || selected.elapsed_sec != null ? (
                     <div>
-                      Время генерации:{" "}
+                      {t("Время генерации:")}{" "}
                       <span className="font-semibold text-white/70">
-                        {selected.elapsed_label || formatElapsedMinSec(selected.elapsed_sec)}
+                        {formatElapsedLabel(selected.elapsed_sec, selected.elapsed_label, t) ||
+                          formatElapsedMinSec(selected.elapsed_sec, t)}
                       </span>
                     </div>
                   ) : null}
@@ -4788,7 +4870,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
         selectedVoiceId={String(kieValues["voice_id"] || "ymDCYd8puC7gYjxIamPt")}
         onSelectVoice={(voiceId, voiceName) => {
           setKieValues((prev) => ({ ...prev, voice_id: voiceId }));
-          toast.success(`Выбран голос: ${voiceName}`);
+          toast.success(t("Выбран голос: {name}", { name: voiceName }));
         }}
       />
     </div>
@@ -4823,6 +4905,7 @@ function KieAttachButton({
   values: Record<string, unknown>;
   onChange: (name: string, items: string[]) => void;
 }) {
+  const t = useT("outsee");
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [urlMode, setUrlMode] = useState(false);
@@ -4837,7 +4920,7 @@ function KieAttachButton({
     const u = urlDraft.trim();
     if (!u) return;
     if (!/^https?:\/\//.test(u)) {
-      toast.error("Нужен http(s) URL");
+      toast.error(t("Нужен http(s) URL"));
       return;
     }
     onChange(field.name, [...items, u]);
@@ -4880,17 +4963,17 @@ function KieAttachButton({
               const f = e.target.files?.[0];
               if (!f) return;
               if (f.size === 0) {
-                toast.error("Выбран пустой файл (0 байт)");
+                toast.error(t("Выбран пустой файл (0 байт)"));
                 e.target.value = "";
                 return;
               }
               if (field.kind === "audios" && f.size < 1000) {
-                toast.error("Файл слишком мал или не содержит аудиоданных (минимум 1 КБ)");
+                toast.error(t("Файл слишком мал или не содержит аудиоданных (минимум 1 КБ)"));
                 e.target.value = "";
                 return;
               }
               if (field.kind === "videos" && f.size < 2000) {
-                toast.error("Файл слишком мал или не содержит видеоданных");
+                toast.error(t("Файл слишком мал или не содержит видеоданных"));
                 e.target.value = "";
                 return;
               }
@@ -4899,7 +4982,7 @@ function KieAttachButton({
                 .kieUpload(f)
                 .then((r) => {
                   onChange(field.name, [...items, r.url]);
-                  toast.success(`${field.label}: файл загружен`);
+                  toast.success(t("{field}: файл загружен", { field: t(field.label) }));
                 })
                 .catch((err) => toast.error(errorMessageFromUnknown(err)))
                 .finally(() => setBusy(false));
@@ -4910,7 +4993,7 @@ function KieAttachButton({
             type="button"
             disabled={busy}
             onClick={() => inputRef.current?.click()}
-            title={field.desc || field.label}
+            title={t(field.desc || field.label)}
             className="inline-flex h-10 items-center gap-2 rounded-xl border border-dashed border-white/25 bg-white/[0.03] px-3 text-[12px] font-medium text-white/70 transition hover:border-white/40 hover:text-white disabled:opacity-50"
           >
             {busy ? (
@@ -4918,13 +5001,13 @@ function KieAttachButton({
             ) : (
               <Paperclip className="h-4 w-4" />
             )}
-            {field.label}
+            {t(field.label)}
             {field.required ? <span className="text-red-400">*</span> : null}
           </button>
           <button
             type="button"
             onClick={() => setUrlMode((v) => !v)}
-            title="Вставить URL вместо загрузки"
+            title={t("Вставить URL вместо загрузки")}
             className="inline-flex h-10 w-8 items-center justify-center rounded-xl border border-white/10 bg-white/[0.03] text-white/50 transition hover:border-white/25 hover:text-white"
           >
             <Link2 className="h-3.5 w-3.5" />
@@ -5152,14 +5235,6 @@ const BRAND_RULES: { id: string; name: string; match: RegExp }[] = [
   { id: "topaz", name: "Topaz", match: /topaz/i },
 ];
 
-/** «1 модель / 2 модели / 5 моделей» — подпись счётчика в списке брендов. */
-function countModelsLabel(n: number): string {
-  const mod10 = n % 10;
-  const mod100 = n % 100;
-  if (mod10 === 1 && mod100 !== 11) return "модель";
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return "модели";
-  return "моделей";
-}
 function ModelPickerPopover({
   mediaType,
   selectedSlug,
@@ -5173,6 +5248,15 @@ function ModelPickerPopover({
   creditUsd?: number;
   onSelect: (slug: string) => void;
 }) {
+  const t = useT("outsee");
+  const fmt = useFormat();
+  const modelsLabel = (n: number) =>
+    fmt.plural(n, {
+      one: t("{n} модель", { n }),
+      few: t("{n} модели", { n }),
+      many: t("{n} моделей", { n }),
+      other: t("{n} моделей", { n }),
+    });
   const [search, setSearch] = useState("");
   /** Модель, на которую наведён курсор: правая панель показывает именно её. */
   const [hoverSlug, setHoverSlug] = useState<string | null>(null);
@@ -5188,10 +5272,10 @@ function ModelPickerPopover({
 
   const title =
     mediaType === "image"
-      ? "Модели изображений"
+      ? t("Модели изображений")
       : mediaType === "video"
-        ? "Модели видео"
-        : "Аудио движки и режимы";
+        ? t("Модели видео")
+        : t("Аудио движки и режимы");
   const models = pickerModelsForType(mediaType);
   const kieForType = kieModels.filter((m) => {
     const id = m.id.toLowerCase();
@@ -5210,44 +5294,47 @@ function ModelPickerPopover({
     if (!q) return SUNO_AUDIO_ACTIONS;
     return SUNO_AUDIO_ACTIONS.filter(
       (a) =>
+        t(a.name).toLowerCase().includes(q) ||
+        t(a.desc).toLowerCase().includes(q) ||
         a.name.toLowerCase().includes(q) ||
         a.desc.toLowerCase().includes(q) ||
         a.id.toLowerCase().includes(q) ||
         "suno".includes(q),
     );
-  }, [q]);
+  }, [q, t]);
 
   const filteredElevenLabsActions = useMemo(() => {
     if (!q) return ELEVENLABS_AUDIO_ACTIONS;
     return ELEVENLABS_AUDIO_ACTIONS.filter(
       (a) =>
+        t(a.name).toLowerCase().includes(q) ||
+        t(a.desc).toLowerCase().includes(q) ||
         a.name.toLowerCase().includes(q) ||
         a.desc.toLowerCase().includes(q) ||
         a.id.toLowerCase().includes(q) ||
         "elevenlabs".includes(q),
     );
-  }, [q]);
+  }, [q, t]);
 
   const filteredModels = useMemo(() => {
     if (!q) return models;
-    return models.filter(
-      (m) =>
-        m.displayName.toLowerCase().includes(q) ||
-        m.description.toLowerCase().includes(q) ||
-        m.slug.toLowerCase().includes(q),
+    return models.filter((m) =>
+      [m.displayName, m.description, m.slug, t(m.displayName), t(m.description)]
+        .join(" ")
+        .toLowerCase()
+        .includes(q),
     );
-  }, [models, q]);
+  }, [models, q, t]);
 
   const filteredKie = useMemo(() => {
     if (!q) return kieForType;
-    return kieForType.filter(
-      (m) =>
-        m.label.toLowerCase().includes(q) ||
-        (m.desc || "").toLowerCase().includes(q) ||
-        (m.hint || "").toLowerCase().includes(q) ||
-        m.id.toLowerCase().includes(q),
+    return kieForType.filter((m) =>
+      [m.label, m.desc || "", m.hint || "", m.id, t(m.label), t(m.hint || m.desc || "")]
+        .join(" ")
+        .toLowerCase()
+        .includes(q),
     );
-  }, [kieForType, q]);
+  }, [kieForType, q, t]);
 
   const unifiedItems = useMemo(() => {
     // Collect icons from base models for quick lookup
@@ -5270,12 +5357,14 @@ function ModelPickerPopover({
 
       const icon = modelIconForId(rawId, iconBySlug.get(rawId) || iconBySlug.get(cleanId));
 
+      const label = t(m.label);
+      const desc = t(m.hint || m.desc || "");
       return {
         slug: `kie:${m.id}`,
-        label: m.label,
-        desc: m.hint || m.desc,
+        label,
+        desc,
         icon,
-        letter: m.label.slice(0, 1),
+        letter: label.slice(0, 1),
         isKie: true,
         isTop: Boolean(m.is_top || m.isTop),
         priceLabel: null as string | null,
@@ -5292,8 +5381,8 @@ function ModelPickerPopover({
       })
       .map((m) => ({
         slug: m.slug,
-        label: m.displayName,
-        desc: m.description,
+        label: t(m.displayName),
+        desc: t(m.description),
         icon: modelIconForId(m.slug, m.icon),
         letter: null as string | null,
         isKie: false,
@@ -5303,7 +5392,7 @@ function ModelPickerPopover({
       }));
 
     return [...kieItems, ...remainingBaseItems];
-  }, [filteredModels, filteredKie, creditUsd]);
+  }, [filteredModels, filteredKie, creditUsd, t]);
 
   const topItems = useMemo(() => unifiedItems.filter((i) => i.isTop), [unifiedItems]);
   const otherItems = useMemo(() => unifiedItems.filter((i) => !i.isTop), [unifiedItems]);
@@ -5348,9 +5437,11 @@ function ModelPickerPopover({
     const active = item.slug === selectedSlug;
     const priceText =
       item.priceUsd !== null && item.priceUsd !== undefined
-        ? `от $${item.priceUsd.toFixed(2)}`
+        ? t("от {price}", { price: `$${item.priceUsd.toFixed(2)}` })
         : item.priceLabel
-          ? (/^от\s/i.test(item.priceLabel) ? item.priceLabel : `от ${item.priceLabel}`)
+          ? t("от {price}", {
+              price: item.priceLabel.replace(/^от\s+/i, ""),
+            })
           : null;
     return (
       <button
@@ -5382,7 +5473,7 @@ function ModelPickerPopover({
             </span>
             {item.isTop && (
               <span className="shrink-0 rounded bg-[#2dd4bf]/15 px-1 py-0.5 font-mono text-[8px] font-bold uppercase text-[#2dd4bf]">
-                топ
+                {t("топ")}
               </span>
             )}
           </span>
@@ -5435,16 +5526,16 @@ function ModelPickerPopover({
               active ? "text-[#2dd4bf]" : "text-white/90 group-hover:text-white",
             )}
           >
-            {action.name}
+            {t(action.name)}
           </p>
           <p className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-white/45 group-hover:text-white/70">
-            {action.desc}
+            {t(action.desc)}
           </p>
           <div className="mt-1 flex items-center gap-2">
             {priceNote ? (
               <span className="inline-flex items-center gap-1 font-mono text-[10px] text-white/55">
                 <Coins className="h-2.5 w-2.5 text-[#5eead4]" />
-                {priceNote}
+                {t(priceNote)}
               </span>
             ) : est?.usd ? (
               <span className="inline-flex items-center gap-1 font-mono text-[10px] text-white/55">
@@ -5483,7 +5574,11 @@ function ModelPickerPopover({
           <div className="flex items-center gap-2">
             <span className="text-[13px] font-bold tracking-tight text-white/90">{title}</span>
             <span className="rounded-full bg-white/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#2dd4bf]">
-              {isAudio ? `2 движка · ${filteredSunoActions.length + filteredElevenLabsActions.length} действ.` : `${totalCount} моделей`}
+              {isAudio
+                ? t("2 движка · {count} действ.", {
+                    count: filteredSunoActions.length + filteredElevenLabsActions.length,
+                  })
+                : modelsLabel(totalCount)}
             </span>
           </div>
         </div>
@@ -5495,8 +5590,8 @@ function ModelPickerPopover({
             onChange={(e) => setSearch(e.target.value)}
             placeholder={
               isAudio
-                ? "Поиск действия (трек, кавер, озвучка, диалог, SFX)..."
-                : "Быстрый поиск модели (Kling, Nano, Flux, Veo, Sora...)"
+                ? t("Поиск действия (трек, кавер, озвучка, диалог, SFX)...")
+                : t("Быстрый поиск модели (Kling, Nano, Flux, Veo, Sora...)")
             }
             className="h-8 w-full rounded-xl border border-white/10 bg-black/40 pl-8 pr-7 text-[11px] text-white/90 placeholder:text-white/30 transition focus:border-[#2dd4bf]/60 focus:outline-none focus:ring-1 focus:ring-[#2dd4bf]/30"
           />
@@ -5539,10 +5634,10 @@ function ModelPickerPopover({
                     <div className="flex items-center gap-1.5">
                       <span className="text-[13px] font-bold text-white">Suno AI</span>
                       <span className="rounded-md bg-orange-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-orange-300">
-                        Музыка & Звуки
+                        {t("Музыка & Звуки")}
                       </span>
                     </div>
-                    <p className="text-[10px] text-white/50">Треки, каверы, вокал, стем-сплиттер, SFX</p>
+                    <p className="text-[10px] text-white/50">{t("Треки, каверы, вокал, стем-сплиттер, SFX")}</p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -5590,10 +5685,10 @@ function ModelPickerPopover({
                     <div className="flex items-center gap-1.5">
                       <span className="text-[13px] font-bold text-white">ElevenLabs</span>
                       <span className="rounded-md bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-indigo-300">
-                        Голос & Речь
+                        {t("Голос & Речь")}
                       </span>
                     </div>
-                    <p className="text-[10px] text-white/50">Озвучка v4, 200 русских голосов, эмоции и теги</p>
+                    <p className="text-[10px] text-white/50">{t("Озвучка v4, 200 русских голосов, эмоции и теги")}</p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -5619,7 +5714,7 @@ function ModelPickerPopover({
 
           {filteredSunoActions.length === 0 && filteredElevenLabsActions.length === 0 && (
             <div className="py-12 text-center text-[12px] text-white/40">
-              Действия по запросу «<span className="text-white/70">{search}</span>» не найдены
+              {t("Действия по запросу «{query}» не найдены", { query: search })}
             </div>
           )}
         </div>
@@ -5629,12 +5724,13 @@ function ModelPickerPopover({
           <div
             className="w-[214px] shrink-0 overflow-y-auto border-r border-white/[0.08] p-2"
             role="tablist"
-            aria-label="Бренды"
+            aria-label={t("Бренды")}
           >
             <p className="mb-1.5 px-1 text-[9px] font-bold uppercase tracking-[0.14em] text-white/30">
-              Бренд
+              {t("Бренд")}
             </p>
             {brandGroups.map((brand) => {
+              const brandName = t(brand.name);
               const isActive = activeBrand?.id === brand.id;
               const hasSelected = brand.items.some((i) => i.slug === selectedSlug);
               return (
@@ -5665,7 +5761,7 @@ function ModelPickerPopover({
                         : "bg-white/[0.05] text-white/60 ring-white/10",
                     )}
                   >
-                    {brand.name.slice(0, 1).toUpperCase()}
+                    {brandName.slice(0, 1).toUpperCase()}
                   </span>
                   <span className="min-w-0 flex-1">
                     <span
@@ -5674,16 +5770,16 @@ function ModelPickerPopover({
                         isActive ? "text-white" : "text-white/85",
                       )}
                     >
-                      {brand.name}
+                      {brandName}
                     </span>
                     <span className="block font-mono text-[9px] text-white/35">
-                      {brand.items.length} {countModelsLabel(brand.items.length)}
+                      {modelsLabel(brand.items.length)}
                     </span>
                   </span>
                   {hasSelected && <Check className="h-3 w-3 shrink-0 text-[#2dd4bf]" />}
                   {!hasSelected && brand.tops > 0 && brandGroups[0]?.id === brand.id && (
                     <span className="shrink-0 rounded bg-[#2dd4bf]/15 px-1 py-0.5 font-mono text-[8px] font-bold uppercase text-[#2dd4bf]">
-                      топ
+                      {t("топ")}
                     </span>
                   )}
                 </button>
@@ -5691,7 +5787,7 @@ function ModelPickerPopover({
             })}
             {brandGroups.length === 0 && (
               <div className="px-2 py-8 text-center text-[11px] leading-relaxed text-white/40">
-                По запросу «<span className="text-white/70">{search}</span>» брендов нет
+                {t("По запросу «{query}» брендов нет", { query: search })}
               </div>
             )}
           </div>
@@ -5701,17 +5797,17 @@ function ModelPickerPopover({
               <>
                 <div className="mb-2 flex items-center justify-between px-1">
                   <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-white/45">
-                    {activeBrand.name}
+                    {t(activeBrand.name)}
                   </span>
                   <span className="font-mono text-[10px] text-white/30">
-                    {activeBrand.items.length} {countModelsLabel(activeBrand.items.length)}
+                    {modelsLabel(activeBrand.items.length)}
                   </span>
                 </div>
                 <div className="space-y-1.5">{activeBrand.items.map((item) => renderModelRow(item))}</div>
               </>
             ) : (
               <div className="py-12 text-center text-[12px] text-white/40">
-                Модели по запросу «<span className="text-white/70">{search}</span>» не найдены
+                {t("Модели по запросу «{query}» не найдены", { query: search })}
               </div>
             )}
           </div>

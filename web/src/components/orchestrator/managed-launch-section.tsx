@@ -2,6 +2,7 @@
 
 import {useEffect,useRef,useState} from 'react';
 import { formatRunStatus } from "@/lib/format-labels";
+import {useT} from '@/i18n/provider';
 import {Button} from '@/components/ui/button';
 import {managedLaunchError,actionStatus,scopedLaunchStrategies} from '@/lib/actions-view';
 import {observations,type ManagedLaunchOptions,type ManagedLaunchRequest,type ManagedLaunch,
@@ -15,6 +16,7 @@ const promptLabels:Record<string,string>={'original-contract-v1':'Исходны
 export function ManagedLaunchSection({projectId,context,actions,diagnosis,onExecution}:{projectId:number;
   context:ObservationContext|null;actions:ActionState|null;diagnosis:Diagnosis|null;
   onExecution:(execution:string)=>void}) {
+  const t = useT("orch-extra");
   const [options,setOptions]=useState<ManagedLaunchOptions|null>(null);
   const [nodes,setNodes]=useState<string[]>([]);
   const [strategies,setStrategies]=useState<string[]>([]);
@@ -87,7 +89,7 @@ export function ManagedLaunchSection({projectId,context,actions,diagnosis,onExec
     const request:ManagedLaunchRequest={workflow_run_id:options.workflow_run_id,graph_version:options.graph_version,
       node_keys:[...nodes],strategies:[...strategies],request_limit:limit,
       profile_ids:[...profiles],profile_catalog_hash:strategies.includes('retry_profile') ? options.profile_catalog_hash : undefined,
-      rationale:'Пользователь разрешил выбранную область, стратегии и общий лимит через единый запуск.',
+      rationale:t('Пользователь разрешил выбранную область, стратегии и общий лимит через единый запуск.'),
       idempotency_key:crypto.randomUUID()};
     try {localStorage.setItem(storageKey,JSON.stringify(request));}
     catch {setMessage('Не удалось сохранить идентификатор отправки. Запуск не отправлен.');return;}
@@ -112,11 +114,11 @@ export function ManagedLaunchSection({projectId,context,actions,diagnosis,onExec
   const failure=managedLaunchError(options,{node_keys:nodes,strategies,request_limit:limit,
     profile_ids:profiles,profile_catalog_hash:strategies.includes('retry_profile') ? options?.profile_catalog_hash : undefined});
   return <section data-testid="managed-launch-panel" className="space-y-3 rounded border border-emerald-400/25 bg-emerald-400/5 p-3">
-    <strong>Автономный запуск выбранной области</strong>
-    <p className="text-white/60">Выберите ноды, разрешённые стратегии и общий лимит. Система запускает цепочку и проверяет разрешения перед дальнейшими действиями.</p>
+    <strong>{t('Автономный запуск выбранной области')}</strong>
+    <p className="text-white/60">{t('Выберите ноды, разрешённые стратегии и общий лимит. Система запускает цепочку и проверяет разрешения перед дальнейшими действиями.')}</p>
     {!launch && <>
       <fieldset disabled={busy || !!pending} className="space-y-2">
-        <legend>Область текущего графа</legend>
+        <legend>{t('Область текущего графа')}</legend>
         <div className="max-h-44 space-y-1 overflow-y-auto">
           {options?.nodes.map(node=><label key={node.node_key} className="flex items-start gap-2">
             <input type="checkbox" checked={nodes.includes(node.node_key)} disabled={!node.supported || node.status!=='pending'}
@@ -129,40 +131,43 @@ export function ManagedLaunchSection({projectId,context,actions,diagnosis,onExec
             setStrategies(previous=>event.target.checked ? [...previous,strategy] : previous.filter(value=>value!==strategy));
             if(strategy==='retry_profile' && !event.target.checked)setProfiles([]);
           }}/>
-          {strategyLabels[strategy] ?? strategy}
+          {t(strategyLabels[strategy] ?? strategy)}
         </label>)}</div>
         {strategies.includes('retry_profile') && <fieldset className="space-y-1">
-          <legend>Заранее разрешённые профили</legend>
+          <legend>{t('Заранее разрешённые профили')}</legend>
           {options?.profiles.map(profile=><label key={profile.profile_id} className="flex items-start gap-2">
-            <input type="checkbox" aria-label={`Разрешить профиль ${profile.profile_id}`} checked={profiles.includes(profile.profile_id)}
+            <input type="checkbox" aria-label={t('Разрешить профиль {id}', {id: profile.profile_id})} checked={profiles.includes(profile.profile_id)}
               onChange={event=>setProfiles(previous=>event.target.checked ? [...previous,profile.profile_id] : previous.filter(id=>id!==profile.profile_id))}/>
-            <span>{promptLabels[profile.prompt_variant ?? ''] ?? profile.profile_id} · {profile.model_id} · {profile.reasoning_effort} · до {profile.max_output_tokens} выходных токенов</span>
+            <span>{t(promptLabels[profile.prompt_variant ?? ''] ?? profile.profile_id)} · {profile.model_id} · {profile.reasoning_effort} · {t('до {n} выходных токенов', {n: profile.max_output_tokens})}</span>
           </label>)}
-          <p className="text-white/50">Система выбирает только из отмеченного списка. Повтор с другим профилем использует ту же единственную recovery-попытку.</p>
+          <p className="text-white/50">{t('Система выбирает только из отмеченного списка. Повтор с другим профилем использует ту же единственную recovery-попытку.')}</p>
         </fieldset>}
-        <label className="flex items-center gap-2">Общий лимит запросов
-          <input aria-label="Лимит единого запуска" type="number" min={1} max={options?.request_limit_max ?? 100}
+        <label className="flex items-center gap-2">{t('Общий лимит запросов')}
+          <input aria-label={t('Лимит единого запуска')} type="number" min={1} max={options?.request_limit_max ?? 100}
             value={Number.isNaN(limit) ? '' : limit} onChange={event=>setLimit(Number(event.target.value))}
             className="w-20 rounded border border-white/15 bg-[#161616] p-1.5"/>
         </label>
       </fieldset>
-      <p className="text-white/50">В лимит входят цикл решений, исполнитель и медиа-операции. Цена неизвестна; лимит запросов не гарантирует денежный потолок.</p>
+      <p className="text-white/50">{t('В лимит входят цикл решений, исполнитель и медиа-операции. Цена неизвестна; лимит запросов не гарантирует денежный потолок.')}</p>
       {failure && <p className="text-amber-200">{failure}</p>}
-      <Button size="sm" disabled={busy || !!pending || !!failure || !storageReady} onClick={()=>void start()}>Запустить выбранную область</Button>
+      <Button size="sm" disabled={busy || !!pending || !!failure || !storageReady} onClick={()=>void start()}>{t('Запустить выбранную область')}</Button>
     </>}
     {launch && <div data-testid="managed-launch-progress" className="space-y-1">
-      <p>Разрешённая область: {launch.policy.node_keys.map(key=>options?.nodes.find(node=>node.node_key===key)?.title ?? key).join(' → ')}</p>
-      {!!launch.policy.profile_ids?.length && <p>Разрешённые профили: {launch.policy.profile_ids.join(', ')}</p>}
-      <p>Запуск: {launch.status==='submitted' ? 'передан конвейеру' : 'удержан · нужен человек'} · выполнено {current ? `${done}/${selected.length}` : 'не подтверждено'}</p>
-      <p>Сейчас: {current?.current_nodes.map(key=>options?.nodes.find(node=>node.node_key===key)?.title ?? key).join(', ') || 'нет подтверждённой активной ноды'}</p>
-      {actionState && <p>{!actionState.enabled ? 'Управление завершено' : actionState.held ? 'Управление удержано' : 'Управление включено'} · запросы {actionState.requests_used}/{actionState.request_limit}</p>}
-      {current?.wait_reasons && Object.entries(current.wait_reasons).map(([node,wait])=><p key={node}>Ожидание: {wait.reason}</p>)}
+      <p>{t('Разрешённая область: {nodes}', {nodes: launch.policy.node_keys.map(key=>options?.nodes.find(node=>node.node_key===key)?.title ?? key).join(' → ')})}</p>
+      {!!launch.policy.profile_ids?.length && <p>{t('Разрешённые профили: {profiles}', {profiles: launch.policy.profile_ids.join(', ')})}</p>}
+      <p>{t('Запуск: {status} · выполнено {progress}', {
+        status: launch.status==='submitted' ? t('передан конвейеру') : t('удержан · нужен человек'),
+        progress: current ? `${done}/${selected.length}` : t('не подтверждено'),
+      })}</p>
+      <p>{t('Сейчас: {nodes}', {nodes: current?.current_nodes.map(key=>options?.nodes.find(node=>node.node_key===key)?.title ?? key).join(', ') || t('нет подтверждённой активной ноды')})}</p>
+      {actionState && <p>{t(!actionState.enabled ? 'Управление завершено' : actionState.held ? 'Управление удержано' : 'Управление включено')} · {t('запросы {used}/{limit}', {used: actionState.requests_used, limit: actionState.request_limit})}</p>}
+      {current?.wait_reasons && Object.entries(current.wait_reasons).map(([node,wait])=><p key={node}>{t('Ожидание: {reason}', {reason: wait.reason})}</p>)}
       {incidents.map(incident=><p key={incident.incident_id} className="text-amber-200">{incident.node_title}: {incident.fact} · {incident.recommendation.title}</p>)}
       {actionState?.records.slice(0,3).map(action=><p key={action.action_id}>{actionStatus(action.status)} · {action.rationale}</p>)}
-      {launch.status!=='submitted' && <p className="text-amber-200">Подготовка или передача запуска не завершилась. Обычное возобновление запрещено; подробности сохранены в истории.</p>}
-      {current?.business_group_outcome==='done' && <p>Выбранная область выполнена. Это не означает завершение всего проекта или проверку художественного качества.</p>}
+      {launch.status!=='submitted' && <p className="text-amber-200">{t('Подготовка или передача запуска не завершилась. Обычное возобновление запрещено; подробности сохранены в истории.')}</p>}
+      {current?.business_group_outcome==='done' && <p>{t('Выбранная область выполнена. Это не означает завершение всего проекта или проверку художественного качества.')}</p>}
     </div>}
-    <Button size="sm" variant="outline" disabled={busy} onClick={()=>void refresh()}>Проверить сохранённое состояние</Button>
-    {message && <p role="status" className="text-amber-100">{message}</p>}
+    <Button size="sm" variant="outline" disabled={busy} onClick={()=>void refresh()}>{t('Проверить сохранённое состояние')}</Button>
+    {message && <p role="status" className="text-amber-100">{t(message)}</p>}
   </section>;
 }

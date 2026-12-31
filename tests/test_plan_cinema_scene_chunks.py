@@ -18,7 +18,7 @@ def scene(number=1, refs=None, place="каюта, ночь, лампа", **extra
         "персонажи": ["Иван"], "предметы": ["ключ"],
         "событие": "Иван запирает дверь", "примечание": "Ключ у Ивана",
         "сцена": "Иван запирает дверь.", "сцена_вставка": False,
-        "возврат_к_сцене": 0, "продолжение_фона": False, "кадров_макс": 0,
+        "возврат_к_сцене": 0, "продолжение_фона": False,
         **extra,
     }
 
@@ -77,7 +77,7 @@ def test_global_points_scene_numbering_return_mapping_and_no_mutation():
         ([("P1", "Раз")], [scene(1), scene(2, place="двор, день")]),
         ([("P1", "Два"), ("P2", "Три")], [
             scene(1, place="трюм, ночь"),
-            scene(2, ["P2"], place="палуба, ночь", сцена_вставка=True, кадров_макс=2),
+            scene(2, ["P2"], place="палуба, ночь", сцена_вставка=True),
             scene(3, ["P2"], place="трюм, ночь", возврат_к_сцене=1, продолжение_фона=True),
         ]),
     ]
@@ -143,17 +143,17 @@ def test_full_card_parser_compatible():
     assert parsed_scenes[0]["персонажи"] == ["Иван"]
 
 
-def test_local_budgets_reset_when_merged_and_scene_numbers_have_no_gaps():
+def test_scene_numbers_have_no_gaps_after_chunk_merge():
     points, scenes = merge_chunk_replies([
-        ([("P1", "А")], [scene(7, кадров_макс=8), scene(9, place="палуба, ночь")]),
+        ([("P1", "А")], [scene(7), scene(9, place="палуба, ночь")]),
         ([("P1", "Б"), ("P2", "В")], [
-            scene(12, place="палуба, ночь", кадров_макс=9),
+            scene(12, place="палуба, ночь"),
             scene(22, ["P2"], place="сгоревшая каюта, ночь"),
         ]),
     ])
     assert [s["номер"] for s in scenes] == [1, 2, 3]
     assert [code for code, _ in points] == ["P1", "P2", "P3"]
-    assert scenes[1]["кадров_макс"] == 0
+    assert "кадров_макс" not in scenes[1]
     assert scenes[1]["id_плана"] == ["P1", "P2"]
     assert len(set(code for code, _ in points)) == len(points)
 

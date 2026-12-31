@@ -1410,3 +1410,52 @@ class CouponRedemption(Base):
     amount_micro: Mapped[int] = mapped_column(BigInteger)
     redeemed_at: Mapped[datetime] = mapped_column(default=_now, index=True)
 
+
+class CryptoInvoice(Base):
+    """Счёт на пополнение криптой. Наша запись о чужом счёте.
+
+    Правда о платеже живёт в Bitcart, а здесь — её тень и след: что клиент
+    попросил, что ответил шлюз и начислены ли кредиты. Без этой таблицы
+    вебхук (у Bitcart он без подписи и без ретраев) нечем проверить, а
+    потерянное уведомление означало бы оплаченные и не зачисленные деньги.
+
+    Строка заводится ДО вызова шлюза, с ``status='new'`` и пустым
+    ``external_id``. Поэтому ``external_id`` обнуляемый: шлюз мог не ответить
+    вовсе, и у двух таких счетов не может быть одного «пустого» идентификатора.
+
+    Начисление идёт только через ``status='credited'``: переход в него — один
+    условный UPDATE, поэтому двойной вебхук и сверка не начислят дважды
+    (`app/services/crypto_payments.py::apply_settlement`).
+    """
+
+    __tablename__ = "crypto_invoices"
+    __table_args__ = (
+        UniqueConstraint("provider", "external_id", name="uq_crypto_invoices_ext"),
+        Index("ix_crypto_invoices_tenant_status", "tenant_id", "status"),
+        Index("ix_crypto_invoices_status_updated", "status", "updated_at"),
+    )
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), index=True)
+    provider: Mapped[str] = mapped_column(String(16), default="bitcart")
+    external_id: Mapped[str | None] = mapped_column(String(64), default=None, index=True)
+    amount_usd_micro: Mapped[int] = mapped_column(BigInteger)
+    credits_micro: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(16), default="new", index=True)
+    invoice_status: Mapped[str] = mapped_column(String(16), default="")
+    exception_status: Mapped[str] = mapped_column(String(16), default="")
+    asset: Mapped[str] = mapped_column(String(16), default="")
+    network: Mapped[str] = mapped_column(String(32), default="")
+    expected_amount: Mapped[str] = mapped_column(String(64), default="")
+    address: Mapped[str] = mapped_column(String(128), default="")
+    payment_url: Mapped[str] = mapped_column(String(512), default="")
+    rate_usd: Mapped[str] = mapped_column(String(64), default="")
+    tx_hashes: Mapped[list] = mapped_column(JSON, default=list)
+    methods: Mapped[list] = mapped_column(JSON, default=list)
+    raw: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(default=_now, index=True)
+    updated_at: Mapped[datetime] = mapped_column(default=_now, onupdate=_now)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    credited_entry_id: Mapped[str | None] = mapped_column(Uuid(as_uuid=False), default=None)
+    last_error: Mapped[str] = mapped_column(String(255), default="")

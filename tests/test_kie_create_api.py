@@ -250,6 +250,124 @@ def test_generate_auto_uploads_data_urls(tmp_path: Path, monkeypatch: pytest.Mon
     assert len(uploaded_files) == 2
 
 
+def test_generate_rejects_arbitrary_local_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.settings import settings
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    secret = tmp_path / ".env"
+    secret.write_text("SECRET=local-file-secret\n", encoding="utf-8")
+    readme = tmp_path / "README.md"
+    readme.write_text("# repo\n", encoding="utf-8")
+    (data_dir / "library").mkdir()
+    library = data_dir / "library" / "prompt.txt"
+    library.write_text("private prompt", encoding="utf-8")
+
+    monkeypatch.setattr(settings, "data_dir", data_dir)
+    monkeypatch.setattr(kie_create.kie_http, "kie_configured", lambda: True)
+    uploaded: list[str] = []
+
+    async def fake_upload_file(content: bytes, filename: str, **kw):
+        uploaded.append(filename)
+        return f"https://tempfile.redpandaai.co/{filename}"
+
+    monkeypatch.setattr(kie_create.kie_http, "upload_file", fake_upload_file)
+
+    c = TestClient(_app())
+    for raw in [str(secret), str(readme), str(library), "../.env", "..\\..\\README.md"]:
+        r = c.post(
+            "/api/kie-create/generate",
+            json={
+                "model_id": "seedance-2-5",
+                "values": {"prompt": "x", "resolution": "720p", "duration": 5, "first_frame_url": raw},
+            },
+        )
+        assert r.status_code in {400, 404}, (raw, r.text)
+    assert uploaded == []
+
+
+def test_generate_rejects_ssrf_urls(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(kie_create.kie_http, "kie_configured", lambda: True)
+    uploaded: list[str] = []
+
+    async def fake_upload_file(content: bytes, filename: str, **kw):
+        uploaded.append(filename)
+        return f"https://tempfile.redpandaai.co/{filename}"
+
+    monkeypatch.setattr(kie_create.kie_http, "upload_file", fake_upload_file)
+
+    c = TestClient(_app())
+    for raw in [
+        "http://127.0.0.1:8765/api/health",
+        "http://localhost/x.png",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.1/x.png",
+        "http://[::1]/x.png",
+        "http://user:pass@example.com/x.png",
+        "file:///C:/Windows/win.ini",
+    ]:
+        r = c.post(
+            "/api/kie-create/generate",
+            json={
+                "model_id": "seedance-2-5",
+                "values": {"prompt": "x", "resolution": "720p", "duration": 5, "first_frame_url": raw},
+            },
+        )
+        assert r.status_code == 400, (raw, r.text)
+    assert uploaded == []
+
+
+def test_generate_uploads_safe_local_generation_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services import create_jobs as cj
+    from app.settings import settings
+
+    data_dir = tmp_path / "data"
+    ref = data_dir / "generations" / "tenants" / "t1" / "ref.png"
+    ref.parent.mkdir(parents=True)
+    ref.write_bytes(b"\x89PNG\r\n\x1a\n" + b"reference")
+
+    monkeypatch.setattr(settings, "data_dir", data_dir)
+    monkeypatch.setattr(kie_create.kie_http, "kie_configured", lambda: True)
+    cj._JOBS.clear()
+    cj._SEMS.clear()
+    cj._SEM_SIZES.clear()
+    cj._RECENT_FP.clear()
+
+    uploaded: list[str] = []
+
+    async def fake_upload_file(content: bytes, filename: str, **kw):
+        uploaded.append(filename)
+        assert content.startswith(b"\x89PNG")
+        return f"https://tempfile.redpandaai.co/{filename}"
+
+    async def fake_run(spec, payload, out_path: Path):
+        assert payload["input"]["first_frame_url"] == f"https://tempfile.redpandaai.co/{uploaded[0]}"
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(b"\x00" * 64)
+        from app.bots.outsee import GenerationResult
+
+        return GenerationResult(file_path=out_path, gen_id="task-local-1", raw_url=None)
+
+    monkeypatch.setattr(kie_create.kie_http, "upload_file", fake_upload_file)
+    monkeypatch.setattr(kie_create.kie_http, "run_generation", fake_run)
+
+    c = TestClient(_app())
+    r = c.post(
+        "/api/kie-create/generate",
+        json={
+            "model_id": "seedance-2-5",
+            "values": {
+                "prompt": "x",
+                "resolution": "720p",
+                "duration": 5,
+                "first_frame_url": "/api/generations/tenants/t1/ref.png",
+            },
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert len(uploaded) == 1
+
+
 @pytest.mark.asyncio
 async def test_video_frames_and_refs_mutually_exclusive(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.services import kie_catalog

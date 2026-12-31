@@ -14,7 +14,7 @@ def v2_project(frames: list[Any]) -> bool:
         for card in (frame.attrs or {}).get("кадры", [])
         if isinstance(card, dict) and card.get("активен") is not False
     ]
-    selected = [card for card in cards if "image_prompt_v2" in card]
+    selected = [card for card in cards if "image_prompt" in card]
     if selected and len(selected) != len(cards):
         raise RuntimeError("Смешаны старые и новые промпты шотов; повтори полную сборку v2")
     return bool(selected)
@@ -45,21 +45,27 @@ async def render_v2_project(session: Any, project: Any, frames: list[Any]) -> No
     blocked = [
         str(card.get("id"))
         for card in active
-        if (card.get("image_prompt_v2") or {}).get("status") not in {"ready", "skipped_unsupported_layout"}
+        if (card.get("image_prompt") or {}).get("status") not in {"ready", "skipped_unsupported_layout"}
     ]
     if blocked:
         raise RuntimeError(f"Промпты v2 заблокированы: {blocked}; платная генерация не запущена")
-    await shots_render.render_missing(session, project, frames)
+    await shots_render.render_v2_ordered(session, project, frames)
     await session.commit()
     raise_if_cancelled(project.id)
     failures = (project.meta or {}).get("shot_render_failures") or {}
     failed_codes = set(failures.get("codes") or []) | set(failures.get("errors") or {})
-    required = [card for card in active if (card.get("image_prompt_v2") or {}).get("status") == "ready"]
+    required = [card for card in active if (card.get("image_prompt") or {}).get("status") == "ready"]
     missing = [
         str(card["id"])
         for card in required
         if str(card["id"]) in failed_codes or not shots_render.shot_path(project, str(card["id"])).is_file()
     ]
+    for card in required:
+        if not isinstance((card.get("image_prompt") or {}).get("end"), dict):
+            continue
+        end_id = shots_render.end_shot_id(str(card["id"]))
+        if end_id in failed_codes or not shots_render.shot_path(project, end_id).is_file():
+            missing.append(end_id)
     if missing:
         raise RuntimeError(f"Изображения v2 не готовы: {missing}; legacy очередь запрещена")
     await session.refresh(project)

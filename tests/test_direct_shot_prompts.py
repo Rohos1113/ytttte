@@ -26,7 +26,7 @@ def test_no_bg_plan_compiles_independent_world_camera_appearance_without_mutatio
     args = data()
     original = copy.deepcopy(args)
     card = direct.build_card(*args, TEMPLATE)
-    value = card["image_prompt_v2"]
+    value = card["image_prompt"]
     assert value["status"] == "ready", value["reasons"]
     assert value["version"] == 2 and value["source_mode"] == "shots_direct_v1"
     assert value["location"] == args[3] == value["start"]["location"]
@@ -56,8 +56,8 @@ def test_missing_or_unproved_sources_block_and_clear_old_output(fault):
         shot["anchor"] = False
         shot["съемка"]["стык"].update(следующий=None, тип="конец сцены")
     result = direct.build_card(shot, attrs, chars, location, TEMPLATE + ("X" * 5000 if fault == "oversize" else ""))
-    assert result["image_prompt_v2"]["status"] == "blocked"
-    assert result["image_prompt_v2"]["reasons"] and result["image_prompt_v2"]["end"] is None
+    assert result["image_prompt"]["status"] == "blocked"
+    assert result["image_prompt"]["reasons"] and result["image_prompt"]["end"] is None
     assert result["промт_картинки"] == ""
 
 
@@ -88,14 +88,29 @@ def test_final_static_world_allows_own_end_camera():
     final = copy.deepcopy(attrs["кадры"][1])
     attrs["кадры"] = [final]
     final["съемка"]["конец"]["точка"] = "У другой стены"
-    value = direct.build_card(final, attrs, chars, location, TEMPLATE)["image_prompt_v2"]
+    value = direct.build_card(final, attrs, chars, location, TEMPLATE)["image_prompt"]
     assert value["status"] == "ready", value["reasons"]
     assert "У другой стены" in value["end"]["prompt"] and "У другой стены" not in value["start"]["prompt"]
 
 
+def test_prompt_collection_allows_unproven_terminal_end():
+    """Prompt collection must not drop a scene because its last END is not provable."""
+    _, attrs, chars, location = data()
+    final = copy.deepcopy(attrs["кадры"][1])
+    attrs["кадры"] = [final]
+    final["реплика"] = "New words"
+    strict = direct.build_card(final, attrs, chars, location, TEMPLATE)
+    assert strict["image_prompt"]["status"] == "blocked"
+    value = direct.build_card(final, attrs, chars, location, TEMPLATE, allow_unproven_end=True)
+    contract = value["image_prompt"]
+    assert contract["status"] == "ready", contract["reasons"]
+    assert contract["start"] and contract["end"]
+    assert value["промт_картинки"] and value["промт_картинки_конец"]
+
+
 def test_unknown_template_person_cannot_become_visible():
     args = data()
-    assert direct.build_card(*args, TEMPLATE + " c99")["image_prompt_v2"]["status"] == "blocked"
+    assert direct.build_card(*args, TEMPLATE + " c99")["image_prompt"]["status"] == "blocked"
 
 
 def test_actual_default_template_does_not_require_a_preselected_background_view():
@@ -103,12 +118,12 @@ def test_actual_default_template_does_not_require_a_preselected_background_view(
 
     template = Path("templates/node_groups/plan_cinema/image_prompts_camera_v2_ru.md").read_text(encoding="utf-8")
     args = data()
-    value = direct.build_card(*args, template)["image_prompt_v2"]
+    value = direct.build_card(*args, template)["image_prompt"]
     assert value["status"] == "ready", value["reasons"]
     for endpoint in (value["start"], value["end"]):
         assert "один выбранный вид фона" not in endpoint["prompt"]
         assert "Полный референс — геометрия декорации" in endpoint["prompt"]
         assert "Не добавляй подписи, номера" in endpoint["prompt"]
         assert len(endpoint["prompt"]) <= 4877
-    oversize = direct.build_card(*args, template + "X" * 4877)["image_prompt_v2"]
+    oversize = direct.build_card(*args, template + "X" * 4877)["image_prompt"]
     assert oversize["status"] == "blocked" and oversize["start"] is None and oversize["end"] is None

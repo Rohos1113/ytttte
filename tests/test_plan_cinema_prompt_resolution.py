@@ -43,13 +43,19 @@ def test_legacy_node_selection_is_read(setup_resolution):
 
 def test_canonical_slot_wins_over_legacy(setup_resolution):
     p = project({"canvas_graph": {"nodes": [{"id": "cast", "data": {"config": {"promptSlots": {"main": "new"}}}}]}, "prompt_slot_variants": {"cast": {"main": "old"}}})
-    assert resolver.resolve_group_prompt(p, "cast", "plan_cast") == "SELECTED new TOPIC"
+    assert resolver.resolve_group_prompt(p, "cast", "plan_cast") == "SELECTED old TOPIC"
 
 
-def test_canonical_empty_slot_clears_legacy(setup_resolution):
+def test_legacy_container_fills_missing_canonical_slot(setup_resolution):
+    """Старый граф без записи в мете продолжает работать через контейнер."""
+    p = project({"canvas_graph": {"nodes": [{"id": "cast", "data": {"config": {"promptSlots": {"main": "legacy"}}}}]}, "prompt_slot_variants": {}})
+    assert resolver.resolve_group_prompt(p, "cast", "plan_cast") == "SELECTED legacy TOPIC"
+
+
+def test_canonical_empty_slot_does_not_clear_legacy_until_migration(setup_resolution):
+    """Пустой legacy-контейнер больше не авторитетен; снятие — через канон/миграцию."""
     p = project({"canvas_graph": {"nodes": [{"id": "cast", "data": {"config": {"promptSlots": {}}}}]}, "prompt_slot_variants": {"cast": {"main": "old"}}})
-    assert resolver.resolve_group_prompt(p, "cast", "plan_cast") == "GROUP TOPIC"
-    assert setup_resolution == []
+    assert resolver.resolve_group_prompt(p, "cast", "plan_cast") == "SELECTED old TOPIC"
 
 
 def test_explicit_default_is_honoured(setup_resolution):

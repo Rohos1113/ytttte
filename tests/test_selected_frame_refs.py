@@ -11,7 +11,7 @@ from tests.test_direct_shot_refs import world  # noqa: F401
 
 
 def selected_frame(world):
-    payload = world.card["image_prompt_v2"]
+    payload = world.card["image_prompt"]
     payload["start"] = copy.deepcopy(payload["end"])
     payload["end"] = None
     payload["image_selection"] = {
@@ -25,7 +25,7 @@ async def test_frame_selection_uses_one_verified_endpoint_without_a_pair(world):
     selected_frame(world)
     result = await resolver.resolve_card_refs(None, world.project, world.card)
     assert result.refs[0] == world.path
-    assert result.prompt == world.card["image_prompt_v2"]["start"]["prompt"]
+    assert result.prompt == world.card["image_prompt"]["start"]["prompt"]
 
 
 async def test_frame_selection_rejects_cast_from_another_moment(world):

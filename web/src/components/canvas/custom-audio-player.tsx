@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Download, Mic, Music2, Pause, Play, RotateCcw, RotateCw, Volume2, VolumeX } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 function formatTime(sec: number): string {
   if (!isFinite(sec) || isNaN(sec) || sec < 0) return "0:00";
@@ -33,6 +34,7 @@ export function NodeAudioMiniPlayer({
   className?: string;
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const t = useT("canvas");
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -125,7 +127,7 @@ export function NodeAudioMiniPlayer({
           onClick={togglePlay}
           style={{ backgroundColor: "#22d3ee", color: "#000000" }}
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full shadow-[0_0_12px_rgba(34,211,238,0.4)] transition hover:brightness-110 active:scale-95"
-          title={isPlaying ? "Пауза" : "Воспроизвести"}
+          title={isPlaying ? t("Пауза") : t("Воспроизвести")}
         >
           {isPlaying ? (
             <Pause className="h-3.5 w-3.5 fill-black text-black" />
@@ -155,7 +157,7 @@ export function NodeAudioMiniPlayer({
         data-keep-bg="true"
         className="relative h-1.5 w-full cursor-pointer rounded-full bg-white/15 overflow-hidden group/track"
         onClick={handleSeek}
-        title="Перемотать"
+        title={t("Перемотать")}
       >
         <div
           data-keep-bg="true"
@@ -183,6 +185,7 @@ export function ResultAudioCard({
   className?: string;
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const t = useT("canvas");
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -257,7 +260,7 @@ export function ResultAudioCard({
             console.error("Audio playback failed:", err);
             setIsPlaying(false);
             const msg = err instanceof Error ? err.message : String(err);
-            toast.error(`Не удалось воспроизвести аудио: ${msg}`);
+            toast.error(t("Не удалось воспроизвести аудио: {error}", { error: msg }));
           });
       }
     }
@@ -322,14 +325,14 @@ export function ResultAudioCard({
 
   const displayTitle =
     label === "audio"
-      ? "Озвучка (диктор)"
+      ? t("Озвучка (диктор)")
       : label === "music"
-      ? "Фоновая музыка"
-      : label || "Сгенерированная дорожка";
+      ? t("Фоновая музыка")
+      : label || t("Сгенерированная дорожка");
 
   const displaySub = isMusic
-    ? "Сгенерированная музыкальная композиция для видеомонтажа"
-    : "Полная аудиодорожка диктора с естественными интонациями";
+    ? t("Сгенерированная музыкальная композиция для видеомонтажа")
+    : t("Полная аудиодорожка диктора с естественными интонациями");
 
   return (
     <div
@@ -391,7 +394,7 @@ export function ResultAudioCard({
             className="inline-flex h-9 items-center gap-2 rounded-xl border px-3 text-xs font-medium text-white shadow-sm transition hover:border-cyan-400/50 hover:bg-cyan-500/10 hover:text-cyan-300 shrink-0"
           >
             <Download className="h-3.5 w-3.5" />
-            Скачать MP3
+            {t("Скачать MP3")}
           </a>
         ) : null}
       </div>
@@ -401,7 +404,7 @@ export function ResultAudioCard({
         data-keep-bg="true"
         onClick={handleSeek}
         className="group/wave relative flex h-14 w-full cursor-pointer items-end justify-between gap-[3px] rounded-xl border border-white/[0.06] bg-black/40 px-3 py-2 transition hover:border-cyan-500/30"
-        title="Кликните в любое место волны для перемотки"
+        title={t("Кликните в любое место волны для перемотки")}
       >
         {WAVE_BARS.map((heightPercent, idx) => {
           const barProgress = (idx / WAVE_BARS.length) * 100;
@@ -431,7 +434,7 @@ export function ResultAudioCard({
           data-keep-bg="true"
           onClick={handleSeek}
           className="group/seek relative flex h-4 w-full cursor-pointer items-center"
-          title="Перемотать"
+          title={t("Перемотать")}
         >
           {/* Фоновая линия */}
           <div
@@ -490,7 +493,7 @@ export function ResultAudioCard({
                 : "0 0 16px rgba(34, 211, 238, 0.4)",
             }}
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-transform hover:scale-105 hover:brightness-110 active:scale-95 cursor-pointer"
-            title={isPlaying ? "Пауза" : "Воспроизвести"}
+            title={isPlaying ? t("Пауза") : t("Воспроизвести")}
           >
             {isPlaying ? (
               <Pause className="h-5 w-5 fill-black text-black" />
@@ -507,7 +510,7 @@ export function ResultAudioCard({
             className="flex items-center gap-2 text-left cursor-pointer transition hover:opacity-90"
           >
             <span className={cn("text-xs font-medium transition", isPlaying ? "text-cyan-300 font-semibold" : "text-white/80")}>
-              {isPlaying ? "Воспроизведение..." : "Слушать запись"}
+              {isPlaying ? t("Воспроизведение...") : t("Слушать запись")}
             </span>
 
             {isPlaying && (
@@ -529,10 +532,10 @@ export function ResultAudioCard({
             onClick={(e) => skipSeconds(-5, e)}
             style={{ backgroundColor: "rgba(255, 255, 255, 0.05)" }}
             className="flex h-8 items-center gap-1 rounded-lg border border-white/10 px-2 text-[11px] font-mono text-white/70 transition hover:border-cyan-500/40 hover:text-white"
-            title="Назад на 5 секунд"
+            title={t("Назад на 5 секунд")}
           >
             <RotateCcw className="h-3 w-3" />
-            -5с
+            {t("-5с")}
           </button>
 
           {/* +5 сек */}
@@ -542,10 +545,10 @@ export function ResultAudioCard({
             onClick={(e) => skipSeconds(5, e)}
             style={{ backgroundColor: "rgba(255, 255, 255, 0.05)" }}
             className="flex h-8 items-center gap-1 rounded-lg border border-white/10 px-2 text-[11px] font-mono text-white/70 transition hover:border-cyan-500/40 hover:text-white"
-            title="Вперёд на 5 секунд"
+            title={t("Вперёд на 5 секунд")}
           >
             <RotateCw className="h-3 w-3" />
-            +5с
+            {t("+5с")}
           </button>
 
           {/* Скорость */}
@@ -555,7 +558,7 @@ export function ResultAudioCard({
             onClick={toggleSpeed}
             style={{ backgroundColor: "rgba(255, 255, 255, 0.05)" }}
             className="flex h-8 w-11 items-center justify-center rounded-lg border border-white/10 text-[11px] font-mono text-cyan-300 transition hover:border-cyan-400/50 hover:bg-cyan-500/10"
-            title="Скорость воспроизведения"
+            title={t("Скорость воспроизведения")}
           >
             {playbackRate}x
           </button>
@@ -567,7 +570,7 @@ export function ResultAudioCard({
               data-keep-bg="true"
               onClick={toggleMute}
               className="flex h-8 w-8 items-center justify-center rounded-lg text-white/65 transition hover:bg-white/10 hover:text-white"
-              title={isMuted ? "Включить звук" : "Без звука"}
+              title={isMuted ? t("Включить звук") : t("Без звука")}
             >
               {isMuted ? (
                 <VolumeX className="h-4 w-4 text-rose-400" />
@@ -584,7 +587,7 @@ export function ResultAudioCard({
               value={isMuted ? 0 : volume}
               onChange={handleVolumeChange}
               className="h-1.5 w-16 cursor-pointer appearance-none rounded-full bg-white/20 accent-cyan-400"
-              title={`Громкость: ${Math.round((isMuted ? 0 : volume) * 100)}%`}
+              title={t("Громкость: {n}%", { n: Math.round((isMuted ? 0 : volume) * 100) })}
             />
           </div>
         </div>

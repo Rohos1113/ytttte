@@ -24,6 +24,19 @@ def test_finalize_adds_location_then_appearance_refs_no_style_and_lock_once():
     assert result.count("Image 1 — локация целиком, не камера/кадрирование.") == 1
 
 
+def test_finalize_marks_opposite_side_reference_without_background_copy():
+    s = state()
+    s["shot_data"] = {"reference_chain": {
+        "side": "south",
+        "start_fixed": False,
+        "relation": "opposite",
+        "previous": {"name": "S1-K1 END", "shot_id": "S1-K1", "phase": "end"},
+    }}
+    result = finalize("BODY", s, {"id": "S1-K2", "предметы": []}, "STYLE")
+    assert ("референс S1-K1 END (прошлый кадр той же сцены с обратной стороны оси "
+            "(±180°), фон не копировать).") in result
+
+
 def test_finalize_preserves_body_exactly_and_does_not_trim():
     body = "BODY with exact placement, height and world state"
     result = finalize(body, state(), {}, "STYLE")
@@ -73,7 +86,7 @@ async def test_actual_llm_branch_only_four_selected_preserves_raw_and_other_card
     frame = SimpleNamespace(id=374, uuid="scene", number=1, attrs={"кадры": raw}, image_prompt="old")
     selected = copy.deepcopy(raw[:4])
     for card in selected:
-        card["image_prompt_v2"] = {"source_fingerprint": "fresh", "start": {**state(), "prompt": "source START"}, "end": {**state(), "prompt": "source END"}}
+        card["image_prompt"] = {"source_fingerprint": "fresh", "start": {**state(), "prompt": "source START"}, "end": {**state(), "prompt": "source END"}}
     monkeypatch.setenv("PLAN_CINEMA_SCENES", "1")
     monkeypatch.setenv("PLAN_CINEMA_SHOT_IDS", ",".join(ids))
     monkeypatch.setattr(apply, "load_scenes", AsyncMock(return_value=[frame]))
@@ -94,7 +107,7 @@ async def test_actual_llm_branch_only_four_selected_preserves_raw_and_other_card
     ask = AsyncMock(return_value={"кадры": [{"id": sid, "промт_картинки": "LLM START", "промт_картинки_конец": "LLM END"} for sid in ids]})
     monkeypatch.setattr(nodes, "_ask_json", ask)
     session = SimpleNamespace(execute=AsyncMock(), commit=AsyncMock())
-    await module.run_prompts(session, SimpleNamespace(), node_key="actual-prompts-node")
+    await module.run_prompts(session, SimpleNamespace(data_dir=tmp_path, meta={}), node_key="actual-prompts-node")
     ask.assert_awaited_once()
     assert compiler.call_args.args[-1] == ids
     merged = write.await_args.args[3]["кадры"]
@@ -102,8 +115,8 @@ async def test_actual_llm_branch_only_four_selected_preserves_raw_and_other_card
     for old_card, new in zip(before[:4], merged[:4], strict=True):
         for key in ("действие", "съемка", "пространство"):
             assert new[key] == old_card[key]
-        assert new["image_prompt_v2"]["source_mode"] == module.SOURCE_MODE
-        assert new["image_prompt_v2"]["prompt_node"] == "actual-prompts-node"
+        assert new["image_prompt"]["source_mode"] == module.SOURCE_MODE
+        assert new["image_prompt"]["prompt_node"] == "actual-prompts-node"
         assert "STYLE" not in new["промт_картинки"]
         assert new["промт_картинки"].startswith("LLM START")
     session.commit.assert_awaited_once()

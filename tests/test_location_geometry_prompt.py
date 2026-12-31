@@ -12,7 +12,7 @@ def test_final_basis_omits_passport_and_instruction_but_keeps_location_image_for
     instruction = "ИНСТРУКЦИЯ_НЕ_ПЕРЕНОСИТЬ: деревянные стены тёмно-коричневые; рамы белые."
     attrs["паспорт_локации"]["description"] = description
     location["instruction"] = instruction
-    value = compiler.build_card(shot, attrs, characters, location, TEMPLATE, metadata_only=True)["image_prompt_v2"]
+    value = compiler.build_card(shot, attrs, characters, location, TEMPLATE, metadata_only=True)["image_prompt"]
     assert value["status"] == "ready", value["reasons"]
     for phase in ("start", "end"):
         state = value[phase]
@@ -29,10 +29,10 @@ def test_final_basis_omits_passport_and_instruction_but_keeps_location_image_for
 def test_passport_description_is_not_required_and_never_consumes_final_budget():
     shot, attrs, characters, location = data()
     attrs["паспорт_локации"]["description"] = "G" * 5000
-    value = compiler.build_card(shot, attrs, characters, location, TEMPLATE, metadata_only=True)["image_prompt_v2"]
+    value = compiler.build_card(shot, attrs, characters, location, TEMPLATE, metadata_only=True)["image_prompt"]
     assert value["status"] == "ready", value["reasons"]
     state = value["start"]
     assert attrs["паспорт_локации"]["description"] not in node._prompt_basis(state, "frame")
     assert len(node.finalize(node._prompt_basis(state, "frame"), state, {}, "")) <= 4900
     attrs["паспорт_локации"].pop("description")
-    assert compiler.build_card(shot, attrs, characters, location, TEMPLATE, metadata_only=True)["image_prompt_v2"]["status"] == "ready"
+    assert compiler.build_card(shot, attrs, characters, location, TEMPLATE, metadata_only=True)["image_prompt"]["status"] == "ready"

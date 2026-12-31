@@ -2,6 +2,7 @@
 
 import { AlertTriangle, CheckCircle2, MinusCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 /**
  * Бейдж вердикта проверки картинки кадра (docs/MONTAGE-IMAGE-CHECK.md §11).
@@ -18,16 +19,20 @@ export function MontageImageCheckBadge({
   /** Если передан — бейдж становится кнопкой (только тогда ловит клики). */
   onClick?: () => void;
 }) {
+  const t = useT("canvas-results");
   const list = problems ?? [];
   const n = list.length;
   const title =
     verdict === "pass"
-      ? "Проверка: ок"
+      ? t("Проверка: ок")
       : verdict === "skip"
-        ? "Проверка: пропущен (нет картинки или мало кадров)"
+        ? t("Проверка: пропущен (нет картинки или мало кадров)")
         : n > 0
-          ? `Проверка: проблемы (${n})\n${list.map((p) => `· ${p}`).join("\n")}`
-          : "Проверка: проблемы";
+          ? t("Проверка: проблемы ({n})\n{list}", {
+              n,
+              list: list.map((p) => `· ${p}`).join("\n"),
+            })
+          : t("Проверка: проблемы");
 
   const tone =
     verdict === "pass"

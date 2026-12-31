@@ -8,13 +8,21 @@ import re
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse, Response
 from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Artifact, ArtifactKind, Frame, Project
+from app.services.local_file_access import (
+    LocalFileAccessError,
+    LocalFileNotFound,
+    assert_local_readable,
+    resolve_existing_local_file,
+    resolve_internal_media_url,
+)
+from app.services.net_guard import PublicFetchError, UnsafeUrl, fetch_public_bytes
 from app.settings import settings
 from app.web.deps import get_session
 
@@ -303,18 +311,17 @@ async def sync_outsee_create_storage() -> dict[str, Any]:
 
 @router.get("/download")
 async def download_media(
-    request: Request,
     path: str | None = Query(None),
     url: str | None = Query(None),
     format: str = Query("png"),
     filename: str | None = Query(None),
+    session: AsyncSession = Depends(get_session),
 ):
     """Скачивание медиафайла с конвертацией формата (PNG, JPG, WEBP) и корректным Content-Disposition."""
     import io
     import re
-    from urllib.parse import parse_qs, quote, urlparse
+    from urllib.parse import quote, urlsplit
 
-    import httpx
     from PIL import Image
 
     def _make_content_disposition(name: str) -> str:
@@ -334,65 +341,40 @@ async def download_media(
     clean_base = re.sub(r"\.(png|jpg|jpeg|webp|mp4|mp3|wav)$", "", clean_base, flags=re.IGNORECASE)
     out_filename = f"{clean_base}.{target_format}"
 
-    def _resolve_candidate(cand: str | None) -> Path | None:
-        if not cand or not str(cand).strip():
-            return None
-        s = str(cand).strip()
-        p = Path(s)
-        if p.is_file():
-            return p
+    # S-02: только разрешённые data-корни + проверка владельца (file_scope).
+    # Наружу за whitelist — 400, чужой/отсутствующий файл — 404.
+    local_path: Path | None = None
+    remote_url: str | None = None
+    if path and str(path).strip():
         try:
-            p_data = (Path(settings.data_dir) / s).resolve()
-            if p_data.is_file():
-                return p_data
-        except Exception:
-            pass
-        try:
-            p_gen = (Path("data/generations") / Path(s).name).resolve()
-            if p_gen.is_file():
-                return p_gen
-        except Exception:
-            pass
-        return None
-
-    local_path: Path | None = _resolve_candidate(path)
-
-    if not local_path and url:
-        if url.startswith("/api/generations/"):
-            rel = url.replace("/api/generations/", "")
-            p = Path("data/generations") / rel
-            if p.is_file():
-                local_path = p
-            else:
-                p_data = Path(settings.data_dir) / "generations" / rel
-                if p_data.is_file():
-                    local_path = p_data
-        elif "/api/files?path=" in url:
+            local_path = resolve_existing_local_file(str(path).strip())
+        except LocalFileNotFound:
+            local_path = None  # протухший path — пробуем url
+        except LocalFileAccessError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        if local_path is not None:
             try:
-                parsed = urlparse(url)
-                qp = parse_qs(parsed.query).get("path")
-                if qp and qp[0]:
-                    local_path = _resolve_candidate(qp[0])
-            except Exception:
-                pass
-        elif "/api/artifacts/" in url and "/file" in url:
-            m = re.search(r"/api/artifacts/([a-zA-Z0-9_-]+)/file", url)
-            if m:
-                art_uuid = m.group(1)
-                try:
-                    from sqlalchemy import select
+                await assert_local_readable(session, local_path)
+            except LocalFileNotFound as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-                    from app.db import session_scope
-                    from app.models import Artifact
-
-                    async with session_scope() as session:
-                        art = (
-                            await session.execute(select(Artifact).where(Artifact.uuid == art_uuid))
-                        ).scalar_one_or_none()
-                        if art and art.path:
-                            local_path = _resolve_candidate(art.path)
-                except Exception:
-                    pass
+    if local_path is None and url and str(url).strip():
+        u = str(url).strip()
+        try:
+            parts = urlsplit(u)
+            own_api_host = (parts.hostname or "").lower() in {"127.0.0.1", "localhost", "::1"} or not parts.netloc
+            if own_api_host and parts.path.startswith(("/api/files", "/api/generations/", "/api/artifacts/")):
+                internal_path = await resolve_internal_media_url(session, u)
+                await assert_local_readable(session, internal_path)
+                local_path = internal_path
+            elif parts.scheme.lower() in {"http", "https"}:
+                remote_url = u
+            else:
+                raise LocalFileAccessError("неподдерживаемая ссылка для скачивания")
+        except LocalFileNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except LocalFileAccessError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
     # Если найден локальный файл и целевой формат видео/аудио — прямая отдача через FileResponse
     if local_path and (
@@ -417,53 +399,20 @@ async def download_media(
     img_bytes: bytes | None = None
     if local_path and local_path.is_file():
         img_bytes = local_path.read_bytes()
-    elif url:
-        target_url = url
-        if target_url.startswith("/"):
-            if request is not None:
-                base = str(request.base_url).rstrip("/")
-                target_url = f"{base}{target_url}"
-            else:
-                port = getattr(settings, "port", 8000)
-                target_url = f"http://127.0.0.1:{port}{target_url}"
-
-        if target_format in {"mp3", "wav", "mp4", "webm", "mov"}:
-            try:
-                client = httpx.AsyncClient(timeout=120.0, follow_redirects=True)
-                req = client.build_request("GET", target_url)
-                resp = await client.send(req, stream=True)
-                if resp.status_code == 200:
-                    media_type = (
-                        "video/mp4"
-                        if target_format in {"mp4", "webm", "mov"}
-                        else ("audio/mpeg" if target_format == "mp3" else "application/octet-stream")
-                    )
-
-                    async def _stream_chunks():
-                        try:
-                            async for chunk in resp.aiter_bytes():
-                                yield chunk
-                        finally:
-                            await resp.aclose()
-                            await client.aclose()
-
-                    return StreamingResponse(
-                        _stream_chunks(),
-                        media_type=media_type,
-                        headers={"Content-Disposition": _make_content_disposition(out_filename)},
-                    )
-                await resp.aclose()
-                await client.aclose()
-            except Exception as e:
-                logger.warning("download stream fetch error: {}", e)
-        else:
-            try:
-                async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
-                    resp = await client.get(target_url)
-                    if resp.status_code == 200:
-                        img_bytes = resp.content
-            except Exception as e:
-                logger.warning("download proxy fetch error: {}", e)
+    elif remote_url:
+        # Только публичный http(s): DNS-проверка, ручные редиректы, лимит размера.
+        is_media = target_format in {"mp3", "wav", "mp4", "webm", "mov"}
+        try:
+            img_bytes, _final_url, _ctype = await fetch_public_bytes(
+                remote_url,
+                max_bytes=1024 * 1024 * 1024 if is_media else 60 * 1024 * 1024,
+                timeout=120.0 if is_media else 30.0,
+            )
+        except UnsafeUrl as exc:
+            raise HTTPException(status_code=400, detail=f"URL запрещён: {exc}") from exc
+        except PublicFetchError as exc:
+            logger.warning("download public fetch error: {}", exc)
+            raise HTTPException(status_code=502, detail=f"Не удалось скачать файл: {exc}") from exc
 
     if not img_bytes:
         raise HTTPException(status_code=404, detail="Файл не найден для скачивания")

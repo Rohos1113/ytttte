@@ -801,7 +801,7 @@ async def run(session: AsyncSession, project: Project, bot: Any = None) -> None:
         await render_v2_project(session, project, frames)
         return
     if scene_numbers is not None:
-        raise RuntimeError("Частичный запуск картинок требует готовых image_prompt_v2 выбранных сцен")
+        raise RuntimeError("Частичный запуск картинок требует готовых image_prompt выбранных сцен")
 
     try:
         from app.services.anim_pr_sidecar import ensure_anim_pr_sidecar

@@ -11,6 +11,24 @@
  */
 
 import type { KieField } from "./api";
+import { readUserPrefs } from "./user-prefs.ts";
+
+function labelLang(): "ru" | "en" {
+  try {
+    return readUserPrefs().lang === "en" ? "en" : "ru";
+  } catch {
+    return "ru";
+  }
+}
+
+function pickMap<T extends Record<string, unknown>>(ru: T, en: T): T {
+  return new Proxy(ru, {
+    get(target, prop, receiver) {
+      if (labelLang() === "en" && typeof prop === "string" && Object.prototype.hasOwnProperty.call(en, prop)) return en[prop];
+      return Reflect.get(target, prop, receiver);
+    },
+  }) as T;
+}
 
 /** Как рисовать контрол в панели «Параметры». */
 export type ModelSettingKind =
@@ -88,10 +106,13 @@ export function formatSettingChip(
   values: ModelSettingValues,
 ): string {
   const value = modelSettingValue(descriptor, values);
+  const en = labelLang() === "en";
   if (descriptor.kind === "toggle") {
     const on = settingIsOn(value);
-    if (descriptor.icon === "sound") return on ? "Звук вкл" : "Звук выкл";
-    return `${descriptor.label}: ${on ? "вкл" : "выкл"}`;
+    if (descriptor.icon === "sound") {
+      return en ? (on ? "Sound on" : "Sound off") : (on ? "Звук вкл" : "Звук выкл");
+    }
+    return `${descriptor.label}: ${en ? (on ? "on" : "off") : (on ? "вкл" : "выкл")}`;
   }
   if (descriptor.kind === "duration") {
     const num = Number(value);
@@ -103,7 +124,7 @@ export function formatSettingChip(
     return hit ? hit.label : id || "—";
   }
   if (descriptor.kind === "voice") {
-    return String(value ?? "") || "Голос";
+    return String(value ?? "") || (en ? "Voice" : "Голос");
   }
   if (descriptor.kind === "range") {
     const num = Number(value);
@@ -161,12 +182,21 @@ const KIE_CHIP_ALIAS: Record<string, string> = {
   generate_audio: "sound",
 };
 
-const KIE_SECTION: Record<string, string> = {
+const KIE_SECTION_RU: Record<string, string> = {
   aspect_ratio: "Соотношение сторон",
   resolution: "Разрешение",
   duration: "Длительность",
   generate_audio: "Звук",
 };
+
+const KIE_SECTION_EN: Record<string, string> = {
+  aspect_ratio: "Aspect ratio",
+  resolution: "Resolution",
+  duration: "Duration",
+  generate_audio: "Sound",
+};
+
+const KIE_SECTION: Record<string, string> = pickMap(KIE_SECTION_RU, KIE_SECTION_EN);
 
 /** Видимость поля по show_if: то же сравнение, что было в чипах KIE. */
 export function isKieFieldVisible(
@@ -191,16 +221,17 @@ export function kieOptionMeta(
 ): { label: string; hint?: string } {
   const name = fieldName.toLowerCase();
   const opt = option.toLowerCase();
+  const en = labelLang() === "en";
   if (name === "quality") {
-    if (opt === "basic") return { label: "1K", hint: "Базовое" };
-    if (opt === "high") return { label: "2K", hint: "Высокое" };
+    if (opt === "basic") return { label: "1K", hint: en ? "Basic" : "Базовое" };
+    if (opt === "high") return { label: "2K", hint: en ? "High" : "Высокое" };
     if (opt === "std" || opt === "standard") return { label: "Standard", hint: "720p" };
     if (opt === "pro") return { label: "Pro", hint: "1080p" };
   }
   if (name === "vocalgender") {
-    if (opt === "m") return { label: "Мужской вокал", hint: "Мужской тембр" };
-    if (opt === "f") return { label: "Женский вокал", hint: "Женский тембр" };
-    return { label: "Вокал: Любой", hint: "Без предпочтений" };
+    if (opt === "m") return { label: en ? "Male vocal" : "Мужской вокал", hint: en ? "Male timbre" : "Мужской тембр" };
+    if (opt === "f") return { label: en ? "Female vocal" : "Женский вокал", hint: en ? "Female timbre" : "Женский тембр" };
+    return { label: en ? "Vocal: Any" : "Вокал: Любой", hint: en ? "No preference" : "Без предпочтений" };
   }
   if (name === "output_format" || name === "format") {
     return { label: option.toUpperCase() };
@@ -222,7 +253,7 @@ function kieFieldDescriptor(field: KieField): ModelSettingDescriptor | null {
   };
 
   if (KIE_VOICE_FIELDS.has(name)) {
-    return { ...base, kind: "voice", icon: "voice", label: field.label || "Голос" };
+    return { ...base, kind: "voice", icon: "voice", label: field.label || (labelLang() === "en" ? "Voice" : "Голос") };
   }
 
   if (name === "stability" || name === "similarity") {
@@ -335,6 +366,7 @@ export function outseeSettingDescriptors(
   const chips = new Set(input.chips);
   const defaults = input.defaults ?? {};
   const out: ModelSettingDescriptor[] = [];
+  const en = labelLang() === "en";
 
   if (chips.has("aspect")) {
     const options = input.options.aspect ?? [];
@@ -342,8 +374,8 @@ export function outseeSettingDescriptors(
       out.push({
         name: "aspect",
         chip: "aspect",
-        label: "Соотношение сторон",
-        section: "Соотношение сторон",
+        label: en ? "Aspect ratio" : "Соотношение сторон",
+        section: en ? "Aspect ratio" : "Соотношение сторон",
         kind: "select",
         icon: "aspect",
         options,
@@ -359,8 +391,8 @@ export function outseeSettingDescriptors(
       out.push({
         name: "resolution",
         chip: "resolution",
-        label: "Разрешение",
-        section: "Разрешение",
+        label: en ? "Resolution" : "Разрешение",
+        section: en ? "Resolution" : "Разрешение",
         kind: "select",
         icon: "resolution",
         options,
@@ -376,8 +408,8 @@ export function outseeSettingDescriptors(
       out.push({
         name: "detail",
         chip: "detail",
-        label: "Детализация",
-        section: "Детализация",
+        label: en ? "Detail" : "Детализация",
+        section: en ? "Detail" : "Детализация",
         kind: "select",
         icon: "select",
         options,
@@ -397,15 +429,15 @@ export function outseeSettingDescriptors(
       out.push({
         name: "duration",
         chip: "duration",
-        label: "Длительность",
-        section: "Длительность",
+        label: en ? "Duration" : "Длительность",
+        section: en ? "Duration" : "Длительность",
         kind: "duration",
         icon: "duration",
-        suffix: "с",
+        suffix: en ? "s" : "с",
         valueType: "string",
         min: nums[0],
         max: nums[nums.length - 1],
-        options: nums.map((n) => ({ id: String(n), label: `${n}с` })),
+        options: nums.map((n) => ({ id: String(n), label: en ? `${n}s` : `${n}с` })),
         defaultValue: defaults.duration,
       });
     }
@@ -415,8 +447,8 @@ export function outseeSettingDescriptors(
     out.push({
       name: "audio",
       chip: "audio",
-      label: "Звук",
-      section: "Звук",
+      label: en ? "Sound" : "Звук",
+      section: en ? "Sound" : "Звук",
       kind: "toggle",
       icon: "sound",
       valueType: "boolean",

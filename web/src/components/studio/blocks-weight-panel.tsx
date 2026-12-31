@@ -13,6 +13,7 @@ import {
   blockWeight,
   makeBlockSelection,
 } from "@/lib/prompt-styles";
+import { useT } from "@/i18n/provider";
 
 /**
  * Редактор категорий `{{BLOCK:cat}}` для мастер-промта одного шага (steps/v2).
@@ -31,6 +32,7 @@ export function BlocksWeightPanel({
   stepId: string;
   promptOverrides: Record<string, unknown>;
 }) {
+  const t = useT("studio");
   const qc = useQueryClient();
   const catalog = useQuery({
     queryKey: ["prompt-studio-catalog"],
@@ -49,7 +51,7 @@ export function BlocksWeightPanel({
     mutationFn: (next: Record<string, BlockSelection>) =>
       api.patchProjectPromptConfig(projectId, { blocks: next }),
     onSuccess: () => {
-      toast.success("Блоки промта обновлены");
+      toast.success(t("Блоки промта обновлены"));
       setDraft(null);
       qc.invalidateQueries({ queryKey: ["project", projectId] });
     },
@@ -81,7 +83,7 @@ export function BlocksWeightPanel({
     <div className="flex flex-col gap-3 rounded-xl border border-white/10 bg-white/[0.03] p-4">
       <div className="flex items-center justify-between gap-2">
         <h4 className="text-xs font-medium uppercase tracking-wider text-amber-400/90">
-          Блоки промта — вес и содержимое
+          {t("Блоки промта — вес и содержимое")}
         </h4>
         {draft && (
           <button
@@ -90,16 +92,14 @@ export function BlocksWeightPanel({
             onClick={() => draft && save.mutate(draft)}
             disabled={save.isPending}
           >
-            {save.isPending ? "Сохраняю…" : "Сохранить"}
+            {save.isPending ? t("Сохраняю…") : t("Сохранить")}
           </button>
         )}
       </div>
       <p className="text-[10px] text-muted-foreground">
-        Для каждой категории — готовый блок из библиотеки или свой текст (можно
-        использовать <span className="font-mono">{"{{VAR:ИМЯ}}"}</span>), плюс вес
-        приоритета (1 = по умолчанию, без пометки). Сохраняется в
-        <span className="font-mono"> prompt_overrides.blocks</span> — том самом поле,
-        которое использует сборка промта.
+        {t("Для каждой категории — готовый блок из библиотеки или свой текст (можно использовать")}{" "}
+        <span className="font-mono">{t("{{VAR:ИМЯ}}")}</span>{"), "}{t("плюс вес приоритета (1 = по умолчанию, без пометки). Сохраняется в")}{" "}
+        <span className="font-mono">prompt_overrides.blocks</span>{" — "}{t("том самом поле, которое использует сборка промта.")}
       </p>
       <div className="flex flex-col gap-3">
         {categories.map((cat) => {
@@ -119,14 +119,14 @@ export function BlocksWeightPanel({
                     checked={isCustom}
                     onChange={(e) => updateCategory(cat, { customText: e.target.checked })}
                   />
-                  свой текст
+                  {t("свой текст")}
                 </label>
               </div>
               {isCustom ? (
                 <textarea
                   className="mt-1 h-16 w-full rounded-md border border-input bg-background px-2 py-1 text-xs"
                   value={blockText(sel)}
-                  placeholder="Свой текст блока, можно использовать {{VAR:ИМЯ}}"
+                  placeholder={t("Свой текст блока, можно использовать {{VAR:ИМЯ}}")}
                   onChange={(e) => updateCategory(cat, { text: e.target.value, customText: true })}
                 />
               ) : (
@@ -135,7 +135,7 @@ export function BlocksWeightPanel({
                   value={blockName(sel)}
                   onChange={(e) => updateCategory(cat, { name: e.target.value, customText: false })}
                 >
-                  <option value="">— по умолчанию —</option>
+                  <option value="">{"— "}{t("по умолчанию")}{" —"}</option>
                   {names.map((n) => (
                     <option key={n} value={n}>
                       {humanizeSlug(n)}

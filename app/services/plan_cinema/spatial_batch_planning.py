@@ -75,7 +75,7 @@ async def load_batched_spatial_plan(
     groups: dict[str, list[Mapping[str, Any]]] = {}
     for scene in scenes:
         groups.setdefault(mapping["scenes"][str(scene["номер"])], []).append(scene)
-    semaphore = asyncio.Semaphore(2)
+    semaphore = asyncio.Semaphore(4)
 
     async def group_plan(location: str, group: list[Mapping[str, Any]]) -> tuple[str, dict]:
         async def ask_group(prompt: str) -> Any:

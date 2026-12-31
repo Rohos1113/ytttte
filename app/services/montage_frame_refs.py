@@ -118,6 +118,48 @@ def hidden_ref_ids(frame: Any) -> list[str]:
     return _parse_ref_ids(src.get(_HIDDEN_KEY) or "")
 
 
+def set_ref_hidden(
+    frame: Any,
+    frames: list[Any],
+    *,
+    code: str,
+    hidden: bool,
+) -> list[str]:
+    """Включить/снять один реф кадра, не удаляя его из attrs.
+
+    В отличие от ``unlink_scene_ref`` (он вычищает id из Excel/attrs), здесь
+    только флаг ``ref_hidden``. Поэтому выбор обратим: снятый реф можно
+    вернуть тем же чекбоксом. Флаг пишем на всю VO-ячейку, чтобы он действовал
+    на все её шоты и пережил пересборку доски.
+    """
+    from app.orchestrator.steps.generate_images import _parse_ref_ids
+    from app.services.montage_board import _vo_parent_and_members
+    from app.services.vo_shot_expand import _flag_attrs
+
+    wanted = (code or "").strip()
+    if not wanted:
+        return hidden_ref_ids(frame)
+    needle = wanted.lower()
+    parent, members = _vo_parent_and_members(frames, frame)
+    for member in members:
+        attrs = dict(getattr(member, "attrs", None) or {})
+        current = [
+            x for x in _parse_ref_ids(attrs.get(_HIDDEN_KEY) or "") if x.lower() != needle
+        ]
+        if hidden:
+            current.append(wanted)
+        attrs[_HIDDEN_KEY] = ", ".join(dict.fromkeys(current))
+        member.attrs = attrs
+        _flag_attrs(member)
+    logger.info(
+        "montage refs: кадр {} {} {}",
+        int(getattr(frame, "number", 0) or 0),
+        "+" if hidden else "−",
+        wanted,
+    )
+    return hidden_ref_ids(frame)
+
+
 def unlink_scene_ref(
     frame: Any,
     frames: list[Any],

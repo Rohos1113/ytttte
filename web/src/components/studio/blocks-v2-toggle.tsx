@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 /**
  * Переключатель "блочные промты v2" на уровне проекта.
@@ -24,12 +25,13 @@ export function BlocksV2Toggle({
   projectId: number;
   enabled: boolean;
 }) {
+  const t = useT("studio");
   const qc = useQueryClient();
   const toggle = useMutation({
     mutationFn: (next: boolean) =>
       api.patchProjectPromptConfig(projectId, { use_blocks_v2: next }),
     onSuccess: (_, next) => {
-      toast.success(next ? "Блочные промты v2 включены для проекта" : "Возврат к старым файлам-промтам");
+      toast.success(next ? t("Блочные промты v2 включены для проекта") : t("Возврат к старым файлам-промтам"));
       qc.invalidateQueries({ queryKey: ["project", projectId] });
     },
     onError: (e) => toast.error(String(e)),
@@ -50,12 +52,12 @@ export function BlocksV2Toggle({
         )}
         <div>
           <p className="font-medium text-foreground/90">
-            Блочные промты v2: {enabled ? "включены" : "выключены"}
+            {t("Блочные промты v2:")} {enabled ? t("включены") : t("выключены")}
           </p>
           <p className="text-[10px] text-muted-foreground">
             {enabled
-              ? "Генерация использует steps/<шаг>/template.md (блоки ниже)."
-              : "Генерация использует старый файл prompts/<шаг>/*.md — блоки ниже пока ни на что не влияют."}
+              ? t("Генерация использует steps/<шаг>/template.md (блоки ниже).")
+              : t("Генерация использует старый файл prompts/<шаг>/*.md — блоки ниже пока ни на что не влияют.")}
           </p>
         </div>
       </div>
@@ -67,7 +69,7 @@ export function BlocksV2Toggle({
         disabled={toggle.isPending}
       >
         {toggle.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
-        {enabled ? "Выключить" : "Включить"}
+        {enabled ? t("Выключить") : t("Включить")}
       </Button>
     </div>
   );

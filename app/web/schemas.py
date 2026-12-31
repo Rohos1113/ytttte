@@ -102,6 +102,8 @@ class CreateProjectRequest(BaseModel):
     auto_mode: bool = False
     # Механика нового проекта. Назначается один раз, дальше immutable.
     pipeline_mode: str = "v1"  # v1 | v2
+    # Стартовая группа нод, вшиваемая при создании (совместима с pipeline_mode).
+    start_group_id: str | None = None
     sidebar_folder_id: str | None = None
     aspect_ratio: str | None = None
     image_resolution: str | None = None
@@ -127,6 +129,10 @@ class CreateProjectRequest(BaseModel):
                 data["auto_mode"] = data.pop("autoMode")
             if "pipelineMode" in data and "pipeline_mode" not in data:
                 data["pipeline_mode"] = data.pop("pipelineMode")
+            if "startGroupId" in data and "start_group_id" not in data:
+                data["start_group_id"] = data.pop("startGroupId")
+            if "startGroupID" in data and "start_group_id" not in data:
+                data["start_group_id"] = data.pop("startGroupID")
         return data
 
     @field_validator("pipeline_mode")

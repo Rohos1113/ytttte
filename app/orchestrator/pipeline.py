@@ -104,6 +104,7 @@ async def advance_project(session: AsyncSession, project: Project, bot: Any = No
     from app.services.step_cancel import (
         abort_if_cancelled,
         clear_stop,
+        is_advance_active,
         register_advance_task,
         unregister_advance_task,
     )
@@ -116,7 +117,9 @@ async def advance_project(session: AsyncSession, project: Project, bot: Any = No
     # протухал, поэтому они молчали.
     pid = project.id
     task = asyncio.current_task()
-    if task is not None:
+    # Воркер держит слот до конца post-processing, включая кассу и commit.
+    owns_registration = task is not None and not is_advance_active(pid)
+    if owns_registration and task is not None:
         register_advance_task(pid, task)
     ran_status: ProjectStatus | None = None
     _step_lock_cm = None
@@ -128,6 +131,19 @@ async def advance_project(session: AsyncSession, project: Project, bot: Any = No
         status = project.status
         ran_status = status
         logger.debug("advance #{} status={}", pid, status.value)
+
+        # A parallel step-node job (img/video/…) already runs this handler and
+        # owns the status. Running it here too produced two paid generations of
+        # every shot. Let the owner finish; the worker reconciles on next tick.
+        from app.services import node_jobs
+        owner = node_jobs.live_step_owner(pid, status)
+        if owner:
+            logger.info(
+                "[#{}] advance: {} уже выполняет параллельная нода {} — шаг не дублирую",
+                pid, status.value, owner,
+            )
+            ran_status = None
+            return
 
         from app.services.llm_override import bind_project_llm
 
@@ -316,5 +332,6 @@ async def advance_project(session: AsyncSession, project: Project, bot: Any = No
                 await asyncio.shield(_step_lock_cm.release(session=None if _step_failed else session))
             except BaseException:  # noqa: BLE001 — перехватываем в том числе CancelledError
                 pass
-        unregister_advance_task(pid)
+        if owns_registration:
+            unregister_advance_task(pid, task)
         clear_stop(pid)

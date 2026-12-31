@@ -23,7 +23,7 @@ PLACEHOLDERS = frozenset(
 )
 _GENERATED = frozenset(
     {
-        "image_prompt_v2",
+        "image_prompt",
         "промт_картинки",
         "промт_картинки_конец",
         "панель_фона",
@@ -544,7 +544,7 @@ def build_card(
             contract["status"] = "ready"
     except SourceError as exc:
         contract.update(status="blocked", reasons=[str(exc)], start=None, end=None)
-    card["image_prompt_v2"] = contract
+    card["image_prompt"] = contract
     if contract["status"] == "ready":
         card["промт_картинки"] = contract["start"]["prompt"]
         card["промт_картинки_конец"] = contract["end"]["prompt"]
@@ -588,7 +588,7 @@ def build_project(
                 shot, attrs, characters, backgrounds, template, scene_uuid=uuid, scene_number=number
             )
             if not uuid or str(shot.get("id") or "") in duplicates:
-                card["image_prompt_v2"].update(
+                card["image_prompt"].update(
                     status="blocked",
                     reasons=["пустой scene_uuid или повтор shot_id в проекте"],
                     start=None,
@@ -597,7 +597,7 @@ def build_project(
                 for key in ("промт_картинки", "промт_картинки_конец", "промт_старт", "промт_конец", "промт"):
                     card[key] = ""
                 card["панель_фона"] = 0
-            status = card["image_prompt_v2"]["status"]
+            status = card["image_prompt"]["status"]
             counts["skipped" if status == "skipped_unsupported_layout" else status] += 1
             cards.append(card)
         entries.append({"scene_uuid": uuid, "scene_number": number, "cards": cards})

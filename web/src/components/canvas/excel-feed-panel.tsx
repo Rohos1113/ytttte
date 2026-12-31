@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { errorMessageFromUnknown } from "@/lib/error-message";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
+import { useT } from "@/i18n/provider";
 
 type OptimisticExcel = {
   fileName: string;
@@ -20,6 +21,7 @@ export function ExcelFeedPanel({
   projectId: number;
   nodeKey: string;
 }) {
+  const t = useT("canvas");
   const fileRef = useRef<HTMLInputElement>(null);
   const qc = useQueryClient();
   const [optimistic, setOptimistic] = useState<OptimisticExcel | null>(null);
@@ -61,7 +63,9 @@ export function ExcelFeedPanel({
         }),
       );
       window.dispatchEvent(new CustomEvent("canvas-save-workflow"));
-      toast.success(`Excel: ${r.count} тем — проведите связи к нодам «План»`);
+      toast.success(
+        t("Excel: {n} тем — проведите связи к нодам «План»", { n: r.count }),
+      );
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
   });
@@ -98,7 +102,7 @@ export function ExcelFeedPanel({
           {upload.isPending ? (
             <Loader2 className="h-3 w-3 animate-spin" />
           ) : (
-            "Загрузить"
+            t("Загрузить")
           )}
         </Button>
       </div>

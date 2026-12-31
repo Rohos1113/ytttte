@@ -76,8 +76,9 @@ def register_advance_task(project_id: int, task: asyncio.Task) -> None:
     _advance_tasks[project_id] = task
 
 
-def unregister_advance_task(project_id: int) -> None:
-    _advance_tasks.pop(project_id, None)
+def unregister_advance_task(project_id: int, task: asyncio.Task | None = None) -> None:
+    if task is None or _advance_tasks.get(project_id) is task:
+        _advance_tasks.pop(project_id, None)
 
 
 def is_advance_active(project_id: int) -> bool:
@@ -255,6 +256,24 @@ def request_stop(
     _write_stop_flag(project_id, token)
     cancelled_adv = cancel_advance_task(project_id)
     cancelled_xlsx = cancel_xlsx_flow_tasks(project_id)
+    # Параллельные ноды проекта — та же работа: ⏹ проекта гасит и их,
+    # иначе «остановлено» оставляет живые генерации в фоне.
+    try:
+        from app.services.node_jobs import cancel_project_node_jobs
+
+        stopped_nodes = cancel_project_node_jobs(project_id)
+    except Exception:  # noqa: BLE001 — стоп не должен падать из-за планировщика нод
+        stopped_nodes = []
+    try:
+        from app.services.plan_cinema.light_jobs import cancel_project_light_jobs
+
+        stopped_nodes.extend(cancel_project_light_jobs(project_id))
+    except Exception:  # noqa: BLE001 — тот же стоп, другой планировщик
+        logger.debug("step_cancel.request_stop: light_jobs cancel failed", exc_info=True)
+    if stopped_nodes:
+        logger.info(
+            "step_cancel.request_stop: #{} остановлены ноды {}", project_id, stopped_nodes
+        )
     if cancelled_adv or cancelled_xlsx:
         logger.info(
             "step_cancel.request_stop: #{} reason={} (advance_cancel={}, xlsx_cancel={}, file=ok)",

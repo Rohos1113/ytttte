@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback } from "react";
+import { useT } from "@/i18n/provider";
 import { cn } from "@/lib/utils";
 
 export function SidebarResizeHandle({
@@ -14,6 +15,7 @@ export function SidebarResizeHandle({
   minWidth: number;
   maxWidth: number;
 }) {
+  const t = useT("sidebar");
   const onMouseDown = useCallback(
     (event: React.MouseEvent) => {
       event.preventDefault();
@@ -46,7 +48,7 @@ export function SidebarResizeHandle({
       role="separator"
       aria-orientation="vertical"
       aria-valuenow={width}
-      title="Потяните, чтобы изменить ширину панели"
+      title={t("Потяните, чтобы изменить ширину панели")}
       onMouseDown={onMouseDown}
       className={cn(
         "absolute right-0 top-0 z-30 h-full w-2 translate-x-1/2 cursor-col-resize",

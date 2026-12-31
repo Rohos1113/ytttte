@@ -4,6 +4,7 @@
  * Один файл-источник правды для типов и запросов: и страница /admin, и все
  * вкладки используют только эти функции. Бэкенд — app/web/routers/admin.py.
  */
+import type { AdminLedgerLike } from "./ledger";
 
 const TOKEN_KEY = "vp-auth-token";
 
@@ -165,15 +166,13 @@ export type AdminSubscription = {
   created_by: string;
 };
 
-export type AdminLedgerEntry = {
-  id: number;
-  ts: string;
-  kind: string;
-  amount: number;
-  reason: string;
-  admin: string;
-  balance_after: number;
-};
+/**
+ * Проводка в истории пользователя. Бэкенд отдаёт и старый формат (kind/amount/
+ * reason/admin/balance_after), и новый ledger-формат (delta_micro/delta_credits,
+ * memo, project/step, balance_after_micro, source, status). Читать — только через
+ * helper'ы из ./ledger, чтобы не терять старые записи.
+ */
+export type AdminLedgerEntry = AdminLedgerLike;
 
 export type AdminUserRow = AdminUserBrief & {
   balance_credits: number;
@@ -348,6 +347,11 @@ export type AdminCostTotals = {
   unpriced_calls: number;
   /** Доля вызовов, у которых есть цена, в процентах (0–100). */
   price_coverage_pct: number;
+  /** Расширения контракта: списания леджера, подтверждаемые фактом / неподтверждаемые. */
+  charged_linked_usd?: number;
+  charged_unlinked_usd?: number;
+  /** Старые LLM-вызовы с нулевой ценой: входят в unpriced_calls, здесь — их число отдельно. */
+  legacy_zero_calls?: number;
 };
 
 export type AdminCostByKind = {
@@ -364,6 +368,10 @@ export type AdminCostOverview = {
   to: string;
   totals: AdminCostTotals;
   by_kind: AdminCostByKind[];
+  /** false — касса не ведётся (owner/admin): новые списания в леджере не проводятся. */
+  ledger_enabled?: boolean;
+  mode?: "owner" | "admin" | "tenant" | string;
+  note?: string;
 };
 
 export type AdminCostDay = {
@@ -420,17 +428,51 @@ export type AdminCostRecount = {
 
 export type AdminCostReconcileRow = {
   ref_table: string;
+  /** Списания в price-basis: кредиты × $0.01. */
   charged_usd: number;
   entries: number;
   actual_usd: number;
+  charged_linked_usd?: number;
+  charged_unlinked_usd?: number;
+  expected_unlinked_usd?: number;
+  /** Списания, пересчитанные в себестоимость: charged / margin. */
+  charged_cost_equivalent_usd?: number;
+  /** Дельта в cost-basis: charged_cost_equivalent_usd − actual_usd. */
+  delta_usd?: number;
 };
 
 export type AdminCostReconcile = {
   actual_usd: number;
+  /** Списания в price-basis: кредиты × $0.01 (не себестоимость). */
   charged_usd: number;
+  /**
+   * Дельта в cost-basis: charged/margin − actual. При полном корректном
+   * списании ≈ 0. В старом контракте (без margin/charged_cost_equivalent_usd)
+   * это было charged − actual — UI различает форматы по наличию новых полей.
+   */
   delta_usd: number;
+  /** charged_usd / actual_usd: при марже ×3 норма ≈ 3. */
   ratio: number;
   by_ref_table: AdminCostReconcileRow[];
+  charged_linked_usd?: number;
+  charged_unlinked_usd?: number;
+  /** Ожидаемая себестоимость проводок без ссылок (charged / margin). */
+  expected_unlinked_usd?: number;
+  /** false — касса не ведётся (owner/admin): новые списания в леджере не проводятся. */
+  ledger_enabled?: boolean;
+  mode?: "owner" | "admin" | "tenant" | string;
+  note?: string;
+  /** Маржа кредитов (обычно 3): 1 $ себестоимости = margin $ списаний. */
+  margin?: number;
+  /** charged_usd / margin — те же списания, но в себестоимости. */
+  charged_cost_equivalent_usd?: number;
+  /** actual_usd × margin — сколько должно было быть списано по тарифу. */
+  expected_charged_usd?: number;
+  /** Недосписание/пересписание в кредитах (знак — как у дельты). */
+  delta_credits_micro?: number;
+  delta_credits?: string;
+  /** ratio / margin: 1 — списано ровно по марже. */
+  ratio_to_margin?: number;
 };
 
 /* ──────────────────────────── запросы ──────────────────────────── */
@@ -601,11 +643,5 @@ export const GENERATION_KINDS: { id: string; label: string }[] = [
   { id: "final_video", label: "Финалы" },
 ];
 
-export const LEDGER_KIND_RU: Record<string, string> = {
-  accrual: "Начисление",
-  debit: "Списание",
-  subscription: "Подписка",
-  refund: "Возврат",
-  adjustment: "Корректировка",
-  reset: "Обнуление",
-};
+/** Подписи kind — единый источник в ./ledger (реальные topup/settle/release/refund/promo/adjust + legacy). */
+export { LEDGER_KIND_RU } from "./ledger";

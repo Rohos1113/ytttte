@@ -114,21 +114,81 @@ async def _optional_browser_session(
         yield bs
 
 
+#: Сколько символов стиля проекта отдаём в запрос на сборку промта героя.
+#: Полный стиль «Персонажей» P7 — 146k (энциклопедия для текстовой ноды);
+#: для картинки достаточно визуального лока, остальное не влезает в 4900.
+_IMAGE_STYLE_MAX_CHARS = 4000
+
+
+def _project_hero_style(project: Project, *, log: bool = True) -> tuple[str, str]:
+    """(имя, текст) выбранного в меню «Видео-стиль» промта «Персонажи».
+
+    Это тот стиль, который пользователь видит в проекте; он должен попадать в
+    сборку промта картинки, а не подменяться дефолтным ``warhamer`` из
+    ``04_hero_style``. Если стиль проекта не выбран — ("", ""), работает
+    прежний путь через слот ``hero_style`` / фоллбэк.
+    """
+    try:
+        from app.services.video_style_prompts import image_style_prompt
+
+        name, text, source = image_style_prompt(project, "characters")
+    except Exception as e:  # noqa: BLE001 — стиль не должен валить генерацию
+        if log:
+            logger.warning("[#{}] hero: стиль проекта не прочитан ({})", getattr(project, "id", "?"), e)
+        return "", ""
+    text = (text or "").strip()
+    if not text:
+        return "", ""
+    if len(text) > _IMAGE_STYLE_MAX_CHARS:
+        cut = text[:_IMAGE_STYLE_MAX_CHARS]
+        cut = cut[: cut.rfind(" ") + 1].rstrip() if " " in cut else cut
+        if log:
+            logger.warning(
+                "[#{}] hero: стиль проекта {} обрезан {} → {} симв для промта картинки",
+                getattr(project, "id", "?"),
+                name,
+                len(text),
+                len(cut),
+            )
+        text = cut
+    if log:
+        logger.info(
+            "[#{}] hero: стиль картинки из проекта — {} ({}), {} симв",
+            getattr(project, "id", "?"),
+            name,
+            source,
+            len(text),
+        )
+    return name, text
+
+
+def _hero_style_name(project: Project) -> str:
+    """Имя стиля для логов/меты: выбранный стиль проекта важнее слота."""
+    name, text = _project_hero_style(project, log=False)
+    if text and name:
+        return name
+    return (getattr(project, "prompt_overrides", None) or {}).get("hero_style") or "default"
+
+
 def _read_hero_style(project: Project) -> str | None:
     """Стиль персонажей для проекта. None — стиль не задан.
 
+    Сначала — выбранный промт стиля «Персонажи» из меню «Видео-стиль»
+    (P7-совместимо: выбранный стиль применяется к картинкам). Если он не
+    выбран — прежний путь: слот ``hero_style`` / дефолтный лок персонажа.
     Читается той же дорогой, что и любой промт, — `read_prompt`, «база,
-    потом диск». Первая редакция читала только файл: на сервере диск только
-    для чтения, и стиль, сохранённый через редактор, шаг бы не увидел —
-    предупреждал «не найден на диске» про промт, который лежит в базе.
+    потом диск».
     """
+    project_name, project_text = _project_hero_style(project)
+    if project_text:
+        return project_text
     overrides = getattr(project, "prompt_overrides", None) or {}
     meta = getattr(project, "meta", None) or {}
     name = resolve_project_prompt_name(overrides, "hero_style", meta=meta)
     try:
         from app.services.prompt_library import read_prompt
 
-        text = read_prompt("hero_style", name, project=project)
+        text = read_prompt("hero_style", name)
     except (FileNotFoundError, ValueError):
         return None
     except Exception as e:  # noqa: BLE001
@@ -714,7 +774,7 @@ async def run(session: AsyncSession, project: Project, bot: Any = None) -> None:
     # обязательно подмешивается к ChatGPT-промту, чтобы итоговое
     # изображение было в нужном визуале (фото-реализм / аниме / 3D / etc).
     hero_style_content = _read_hero_style(project)
-    style_chosen = (getattr(project, "prompt_overrides", None) or {}).get("hero_style") or "default"
+    style_chosen = _hero_style_name(project)
     if not hero_style_content:
         # Hard fallback: текст-плейсхолдер. Не падаем — но логируем.
         logger.warning(
@@ -905,8 +965,9 @@ async def run(session: AsyncSession, project: Project, bot: Any = None) -> None:
         media = resolve_node_media_settings(project, node_type="hero")
         img_gid = media["image_generator_id"]
         img_gen = IMAGE_GENERATORS_BY_ID.get(img_gid)
-        # Aspect ratio и Relax для hero жёстко захардкожены: 16:9 + Relax=ON.
-        # См. HERO_ASPECT_RATIO / HERO_RELAX в верху файла.
+        # Aspect ratio берём с ноды hero (как у остальных картинок); если нода
+        # не задала — остаётся HERO_ASPECT_RATIO. Relax по-прежнему HERO_RELAX.
+        hero_aspect = media.get("aspect_slug") or HERO_ASPECT_RATIO
         ir = IMAGE_RESOLUTIONS_BY_ID.get(media["resolution_id"])
         quality_slug = media["quality_slug"]
 
@@ -955,7 +1016,7 @@ async def run(session: AsyncSession, project: Project, bot: Any = None) -> None:
                     out_path=out_path,
                     max_attempts_per_prompt=3,
                     gpt_rewrite=True,
-                    aspect_ratio=HERO_ASPECT_RATIO,
+                    aspect_ratio=hero_aspect,
                     model_slug=img_gen.outsee_slug if img_gen else None,
                     resolution=ir.outsee_slug if ir else None,
                     quality=quality_slug,
@@ -1284,7 +1345,18 @@ async def _run_excel(
                         await asyncio.sleep(0.15 * attempt)
                 return ch.id
 
-        results = await asyncio.gather(*(_one(ch) for ch in batch), return_exceptions=True)
+        # Не отправлять параллельную волну одним залпом: провайдер отдаёт
+        # 503, когда несколько LLM-запросов уходят в одну и ту же секунду.
+        # Потоки стартуют с интервалом 1 секунда: 0, 1, 2, 3...
+        async def _staggered(idx: int, ch: ExcelCharacter) -> str:  # noqa: B023
+            if idx:
+                await asyncio.sleep(float(idx))
+            return await _one(ch)
+
+        results = await asyncio.gather(
+            *(_staggered(i, ch) for i, ch in enumerate(batch)),
+            return_exceptions=True,
+        )
         errors = [r for r in results if isinstance(r, BaseException)]
         ok_ids = [r for r in results if isinstance(r, str)]
         for err in errors:
@@ -1379,17 +1451,28 @@ async def _generate_one_excel_character(
                     logger.warning("[#{}] не удалось отправить TG", project.id)
             return
 
-    # Стиль (общий для проекта — выбирается в обычном hero-flow).
+    # Стиль: выбранный в меню «Видео-стиль» промт «Персонажи» важнее слота.
     hero_style_content = _read_hero_style(project) or ""
-    style_chosen = (getattr(project, "prompt_overrides", None) or {}).get("hero_style") or "default"
+    style_chosen = _hero_style_name(project)
 
     out_dir = project.data_dir / "characters"
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / f"{ch.id}.png"
+    final_path = out_dir / f"{ch.id}.png"
+    out_path = out_dir / f".{ch.id}.{uuid.uuid4().hex}.part.png"
     short_uuid = uuid.uuid4().hex[:8]
     prompt_id_prefix = f"[ID: P{project.id}-EXCEL-{ch.id}-{short_uuid}]"
 
     http_primary = _excel_hero_http_primary()
+    from app.services.image_history import archive_current
+
+    await archive_current(
+        session,
+        project,
+        "heroes",
+        f"hero:{ch.id}",
+        final_path,
+        archived_reason="before_regenerate",
+    )
     async with _optional_browser_session(need_cdp=not http_primary) as bs:
         gpt = get_gpt_client()
         outsee = OutseeBot(bs) if bs is not None else None
@@ -1418,68 +1501,48 @@ async def _generate_one_excel_character(
                 ch.name,
             )
 
-        if used_refs:
-            # Реф = картинка (CDP attach) + короткий текст. Без длинного style:
-            # иначе Outsee/модель игнорит reference. Changes — по-английски,
-            # без кириллических подписей (иначе текст рисуется на листе).
-            from app.services.excel_characters import build_ref_variation_sheet_prompt
+        # Bases and reference variations use the same selected sheet template.
+        from app.services.character_sheet_prompt import variation_brief
 
-            prompt_text = build_ref_variation_sheet_prompt(ch, style="")
-            # Дополнительно усиливаем identity lock.
-            prompt_text = (
-                "CRITICAL: The attached reference image is the SAME person. "
-                "Copy face, skull, mustache/hair, age, body proportions exactly. "
-                "Only apply the listed Changes; do not invent a new character.\n\n" + prompt_text
-            )
+        gtb.assert_hero_master_is_sheet(project)
+        hero_template = gtb.get_effective_text(project, "hero")
+        brief = variation_brief(ch, chars) if used_refs else ch.brief_for_gpt()
+        hero_ask = gtb.render_hero_text(
+            hero_template,
+            brief=brief,
+            hero_style=hero_style_content,
+        )
+        last_reply = ""
+        prompt_text = ""
+        for attempt in range(1, 4):
+            ask = hero_ask
+            if attempt > 1 and last_reply and len(last_reply) > OUTSEE_PROMPT_MAX_CHARS:
+                ask = (
+                    f"Прошлый ответ был {len(last_reply)} символов — "
+                    f"больше лимита {OUTSEE_PROMPT_MAX_CHARS}. Сожми до "
+                    f"≤{OUTSEE_PROMPT_MAX_CHARS} символов: убери повторы, "
+                    "оставь самое важное. Структуру сохрани. Верни "
+                    "ТОЛЬКО новый текст промта.\n\n"
+                    "Прошлый промт:\n\n" + last_reply
+                )
+            reply = await gpt.ask_fresh(ask, timeout=600, project_id=project.id)
+            last_reply = reply or ""
             logger.info(
-                "[#{}] excel_hero {}: REF mode refs={} files={} prompt_len={}",
+                "[#{}] excel_hero {} GPT attempt {}: {} симв",
                 project.id,
                 ch.id,
-                ch.ref_ids,
-                [str(p) for p in ref_paths],
-                len(prompt_text),
+                attempt,
+                len(last_reply),
             )
-        else:
-            # Base-персонаж: слот hero = turnaround sheet (не агент реестра).
-            gtb.assert_hero_master_is_sheet(project)
-            hero_template = gtb.get_effective_text(project, "hero")
-            brief = ch.brief_for_gpt()
-            hero_ask = gtb.render_hero_text(
-                hero_template,
-                brief=brief,
-                hero_style=hero_style_content,
+            if not last_reply or len(last_reply) < 100:
+                continue
+            prompt_text = last_reply.strip()
+            if len(prompt_text) <= OUTSEE_PROMPT_MAX_CHARS:
+                break
+        if not prompt_text:
+            raise RuntimeError(
+                f"ChatGPT не вернул заполненный промт для excel персонажа {ch.id} после 3 попыток"
             )
-            last_reply = ""
-            prompt_text = ""
-            for attempt in range(1, 4):
-                ask = hero_ask
-                if attempt > 1 and last_reply and len(last_reply) > OUTSEE_PROMPT_MAX_CHARS:
-                    ask = (
-                        f"Прошлый ответ был {len(last_reply)} символов — "
-                        f"больше лимита {OUTSEE_PROMPT_MAX_CHARS}. Сожми до "
-                        f"≤{OUTSEE_PROMPT_MAX_CHARS} символов: убери повторы, "
-                        "оставь самое важное. Структуру сохрани. Верни "
-                        "ТОЛЬКО новый текст промта.\n\n"
-                        "Прошлый промт:\n\n" + last_reply
-                    )
-                reply = await gpt.ask_fresh(ask, timeout=600, project_id=project.id)
-                last_reply = reply or ""
-                logger.info(
-                    "[#{}] excel_hero {} GPT attempt {}: {} симв",
-                    project.id,
-                    ch.id,
-                    attempt,
-                    len(last_reply),
-                )
-                if not last_reply or len(last_reply) < 100:
-                    continue
-                prompt_text = last_reply.strip()
-                if len(prompt_text) <= OUTSEE_PROMPT_MAX_CHARS:
-                    break
-            if not prompt_text:
-                raise RuntimeError(
-                    f"ChatGPT не вернул заполненный промт для excel персонажа {ch.id} после 3 попыток"
-                )
 
         # Этап 4 (B.4): фикс vision-вердикта для этого cid — в начало
         # промпта (карточка персонажа не мутируется, фикс живёт в meta).
@@ -1503,6 +1566,7 @@ async def _generate_one_excel_character(
         img_gen = IMAGE_GENERATORS_BY_ID.get(img_gid)
         ir = IMAGE_RESOLUTIONS_BY_ID.get(media["resolution_id"])
         quality_slug = media["quality_slug"]
+        hero_aspect = media.get("aspect_slug") or HERO_ASPECT_RATIO
 
         from app.services.img_streams import acquire_image_slot
 
@@ -1533,7 +1597,7 @@ async def _generate_one_excel_character(
                         out_path=out_path,
                         max_attempts_per_prompt=3,
                         gpt_rewrite=not used_refs,
-                        aspect_ratio=HERO_ASPECT_RATIO,
+                        aspect_ratio=hero_aspect,
                         model_slug=img_gen.outsee_slug if img_gen else None,
                         resolution=ir.outsee_slug if ir else None,
                         quality=quality_slug,
@@ -1579,15 +1643,29 @@ async def _generate_one_excel_character(
                         logger.warning("[#{}] не удалось отправить TG-ошибку", project.id)
                 return
 
-    file_path = Path(result.file_path)
+    source_file = Path(result.file_path)
+    if not source_file.is_file():
+        source_file = out_path
+    from app.services.image_history import unit_lock
+
+    async with unit_lock(project.id, "heroes", f"hero:{ch.id}"):
+        await archive_current(
+            session,
+            project,
+            "heroes",
+            f"hero:{ch.id}",
+            final_path,
+            archived_reason="before_overwrite",
+        )
+        source_file.replace(final_path)
+    file_path = final_path
     art_meta: dict = {
         "excel_id": ch.id,
         "excel_ref_ids": list(ch.ref_ids),
         "excel_prompt_name": ch.prompt_name,
         "excel_used_refs": used_refs,
     }
-    if not used_refs:
-        art_meta["hero_prompt"] = prompt_text
+    art_meta["hero_prompt"] = prompt_text
     art = Artifact(
         project_id=project.id,
         kind=ArtifactKind.hero_reference,

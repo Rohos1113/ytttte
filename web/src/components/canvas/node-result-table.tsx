@@ -14,7 +14,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDown,
   ArrowUp,
@@ -37,6 +37,8 @@ import {
   type NodeTableResponse,
 } from "@/lib/node-tables";
 import { cn } from "@/lib/utils";
+import { nodeLlmJson } from "@/lib/node-llm-json";
+import { useT } from "@/i18n/provider";
 
 /** Сколько строк показываем сразу и сколько добавляет «Показать ещё». */
 const PAGE_SIZE = 200;
@@ -74,15 +76,16 @@ export function NodeResultTable({
    */
   onState?: (state: NodeTableState) => void;
 }) {
+  const t = useT("canvas-results");
   const query = useQuery({
     // Префикс ключа — ["node-tables", projectId, nodeKey], по нему можно
     // инвалидировать кэш снаружи.
     queryKey: ["node-tables", projectId, nodeKey],
     queryFn: () => nodeTables.get(projectId, nodeKey!),
     enabled: active && Boolean(nodeKey) && projectId > 0,
-    staleTime: 15_000,
+    staleTime: 0,
+    refetchOnMount: "always",
     retry: false,
-    placeholderData: keepPreviousData,
     // Пока нода работает — опрашиваем: файл результата появляется в конце прогона,
     // без опроса панель так и осталась бы на данных до перезапуска.
     refetchInterval: active && busy ? 2_500 : false,
@@ -101,7 +104,7 @@ export function NodeResultTable({
     setDownloading(true);
     try {
       await nodeTables.downloadXlsx(projectId, nodeKey!, undefined);
-      toast.success("xlsx скачан");
+      toast.success(t("xlsx скачан"));
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
     } finally {
@@ -110,12 +113,34 @@ export function NodeResultTable({
   };
 
   // Загруженный файл сервер сверяет с таблицей и пишет правки в документ ноды.
+  // JSON-файл — это полный результат ноды, а не набор правок: он заменяет
+  // документ целиком (иначе слияние по ключам оставляло старые значения).
+  const jsonSource = (data?.sources ?? []).find((item) => item.kind === "json");
   const onUploadFile = async (file: File) => {
     if (uploading) return;
     setUploading(true);
     try {
+      if (/\.(json|jsonl)$/i.test(file.name)) {
+        if (!jsonSource) {
+          toast.error(t("У этой ноды нет JSON-документа результата: файл не применён"));
+          return;
+        }
+        const body = await file.text();
+        const saved = await nodeLlmJson.save(projectId, nodeKey!, jsonSource.id, body);
+        await qc.invalidateQueries({ queryKey: ["node-tables", projectId, nodeKey] });
+        await qc.invalidateQueries({ queryKey: ["node-llm-docs", projectId, nodeKey] });
+        await qc.invalidateQueries({ queryKey: ["gpt-operator-resolve", projectId, nodeKey] });
+        await qc.invalidateQueries({ queryKey: ["project", projectId] });
+        toast.success(t("Файл заменён целиком: {name}", { name: saved.name }));
+        return;
+      }
       const result = await nodeTables.uploadTable(projectId, nodeKey!, undefined, file);
-      toast.success(`Обновлено строк: ${result.updatedRows}, ячеек: ${result.updatedCells}`);
+      toast.success(
+        t("Обновлено строк: {rows}, ячеек: {cells}", {
+          rows: result.updatedRows,
+          cells: result.updatedCells,
+        }),
+      );
       for (const warning of result.warnings.slice(0, 3)) toast.message(warning);
       // Перечитываем таблицу тем же ключом, что у useQuery.
       await qc.invalidateQueries({ queryKey: ["node-tables", projectId, nodeKey] });
@@ -128,6 +153,8 @@ export function NodeResultTable({
   const tables = useMemo(() => (data?.tables ?? []).filter((t) => t.columns.length > 0), [data]);
   const shownTables = useMemo(() => tables.filter((t) => t.rows.length > 0), [tables]);
   const isEmpty = !hasNodeTableContent(data);
+  // Не показываем кэш, пока проверяем актуальность или нода меняет результат.
+  const isLoading = query.isLoading || query.isFetching || ((Boolean(busy) || wasBusy.current) && !query.isError);
 
   // Нода закончила: забираем результат сразу, а не ждём истечения staleTime —
   // иначе в панели остаются строки прогона, который перезапустили.
@@ -142,20 +169,20 @@ export function NodeResultTable({
   // Сообщаем панели, можно ли показать таблицу вместо прежнего вида результата.
   useEffect(() => {
     if (!onState) return;
-    if (query.isLoading) onState("loading");
+    if (isLoading) onState("loading");
     else if (query.isError) onState("error");
     else if (isEmpty) onState("empty");
     else onState("data");
-  }, [onState, query.isLoading, query.isError, isEmpty]);
+  }, [onState, isLoading, query.isError, isEmpty]);
 
-  if (query.isLoading) {
+  if (isLoading) {
     return (
       <div className="flex min-h-0 flex-1 flex-col gap-2" aria-busy="true" aria-live="polite">
         <div className="h-6 w-40 animate-pulse rounded bg-white/[0.07]" />
         <div className="h-7 w-full animate-pulse rounded bg-white/[0.05]" />
         <div className="h-24 w-full animate-pulse rounded bg-white/[0.04]" />
         <div className="h-24 w-full animate-pulse rounded bg-white/[0.04]" />
-        <span className="sr-only">Загрузка таблиц ответа</span>
+        <span className="sr-only">{t("Загрузка таблиц ответа")}</span>
       </div>
     );
   }
@@ -165,7 +192,9 @@ export function NodeResultTable({
       <div className="flex min-h-0 flex-1 flex-col gap-2">
         <div className="flex shrink-0 items-start gap-2 rounded-[10px] border border-rose-400/25 bg-rose-500/[0.06] px-2.5 py-2 text-[11px] text-rose-200/90">
           <span className="min-w-0 flex-1 break-words">
-            Не удалось получить таблицы: {errorMessageFromUnknown(query.error)}
+            {t("Не удалось получить таблицы: {error}", {
+              error: errorMessageFromUnknown(query.error),
+            })}
           </span>
           <button
             type="button"
@@ -173,7 +202,7 @@ export function NodeResultTable({
             className="flex shrink-0 items-center gap-1 rounded border border-rose-300/30 px-2 py-0.5 text-[10px] transition hover:border-rose-200/60"
           >
             <RotateCcw className="h-3 w-3" />
-            Повторить
+            {t("Повторить")}
           </button>
         </div>
         {fallback ? (
@@ -190,9 +219,11 @@ export function NodeResultTable({
     return (
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1 py-10 text-center">
         <Table2 className="h-5 w-5 text-zinc-600" />
-        <p className="text-[12px] text-zinc-400">Нет структурированных данных</p>
+        <p className="text-[12px] text-zinc-400">{t("Нет структурированных данных")}</p>
         <p className="text-[10px] text-zinc-600">
-          {nodeType ? `Ответ ноды «${nodeType}» пуст или без массивов объектов.` : "Ответ ноды пуст или без массивов объектов."}
+          {nodeType
+            ? t("Ответ ноды «{type}» пуст или без массивов объектов.", { type: nodeType })
+            : t("Ответ ноды пуст или без массивов объектов.")}
         </p>
       </div>
     );
@@ -205,7 +236,7 @@ export function NodeResultTable({
           type="button"
           onClick={() => void onDownloadXlsx()}
           disabled={downloading}
-          title="Скачать текущую таблицу в xlsx"
+          title={t("Скачать текущую таблицу в xlsx")}
           className="flex h-7 items-center gap-1.5 rounded border border-white/10 bg-white/[0.04] px-2.5 text-[11px] text-white/85 transition hover:border-white/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
         >
           {downloading ? (
@@ -213,13 +244,13 @@ export function NodeResultTable({
           ) : (
             <Download className="h-3.5 w-3.5" />
           )}
-          Скачать xlsx
+          {t("Скачать xlsx")}
         </button>
         <button
           type="button"
           onClick={() => fileRef.current?.click()}
           disabled={uploading}
-          title="Загрузить xlsx/json/csv с правками"
+          title={t("JSON заменяет документ целиком; xlsx/csv обновляют значения ячеек")}
           className="flex h-7 items-center gap-1.5 rounded border border-white/10 bg-white/[0.04] px-2.5 text-[11px] text-white/85 transition hover:border-white/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
         >
           {uploading ? (
@@ -227,7 +258,7 @@ export function NodeResultTable({
           ) : (
             <Upload className="h-3.5 w-3.5" />
           )}
-          Загрузить
+          {t("Загрузить")}
         </button>
         <input
           ref={fileRef}
@@ -268,6 +299,7 @@ function TableView({
   nodeKey: string;
   showTitle?: boolean;
 }) {
+  const t = useT("canvas-results");
   const qc = useQueryClient();
   const [sortKey, setSortKey] = useState<string | null>(null);
   const [sortDir, setSortDir] = useState<SortDir | null>(null);
@@ -338,7 +370,7 @@ function TableView({
         column: edit.key,
         value: draft,
       });
-      toast.success(result.changed ? "Ячейка сохранена" : "Значение не изменилось");
+      toast.success(result.changed ? t("Ячейка сохранена") : t("Значение не изменилось"));
       cancelEdit();
       await qc.invalidateQueries({ queryKey: ["node-tables", projectId, nodeKey] });
     } catch (e) {
@@ -373,13 +405,13 @@ function TableView({
                     <button
                       type="button"
                       onClick={() => toggleSort(c.key)}
-                      title={`Сортировать: ${humanizeColumnLabel(c.label, c.key)}`}
+                      title={t("Сортировать: {name}", { name: c.label || c.key })}
                       className={cn(
                         "flex items-center gap-1 text-left text-[10px] tracking-wide transition",
                         activeSort ? "text-white" : "text-zinc-400 hover:text-white",
                       )}
                     >
-                      <span className="max-w-[220px] truncate">{humanizeColumnLabel(c.label, c.key)}</span>
+                      <span className="max-w-[220px] truncate">{(c.label || c.key)}</span>
                       {activeSort && sortDir === "asc" ? (
                         <ArrowUp className="h-3 w-3 shrink-0" />
                       ) : activeSort && sortDir === "desc" ? (
@@ -404,7 +436,7 @@ function TableView({
                       key={c.key}
                       className="px-2 py-1 align-top text-white/80"
                       onDoubleClick={() => beginEdit(index, c.key, row[c.key])}
-                      title={editing ? undefined : "Двойной клик — правка"}
+                      title={editing ? undefined : t("Двойной клик — правка")}
                     >
                       {editing ? (
                         <CellEditor
@@ -441,12 +473,15 @@ function TableView({
               className="flex items-center gap-1 rounded border border-white/10 bg-white/[0.03] px-2 py-0.5 text-[10px] text-zinc-300 transition hover:border-white/30 hover:text-white"
             >
               <ChevronDown className="h-3 w-3" />
-              Показать ещё {Math.min(PAGE_SIZE, filtered.length - visible)}
+              {t("Показать ещё {n}", { n: Math.min(PAGE_SIZE, filtered.length - visible) })}
             </button>
           ) : null}
           {table.truncated ? (
             <span className="text-[10px] text-amber-200/50">
-              сервер отдал {table.rows.length} из {table.total} строк
+              {t("сервер отдал {n} из {total} строк", {
+                n: table.rows.length,
+                total: table.total,
+              })}
             </span>
           ) : null}
         </div>
@@ -511,6 +546,7 @@ function CellValue({
   expanded: boolean;
   onToggle: () => void;
 }) {
+  const t = useT("canvas-results");
   const text = cellText(value);
   if (!text) return <span className="text-zinc-600">—</span>;
 
@@ -540,7 +576,7 @@ function CellValue({
     <button
       type="button"
       onClick={onToggle}
-      title={expanded ? "Свернуть" : "Показать целиком"}
+      title={expanded ? t("Свернуть") : t("Показать целиком")}
       className="block w-full max-w-[420px] cursor-pointer text-left"
     >
       {expanded ? (

@@ -101,6 +101,25 @@ def test_kie_image_models_in_catalog() -> None:
     assert "nano-banana-pro" not in by_id
 
 
+def test_pay52_new_image_models_are_available(monkeypatch) -> None:
+    from app.settings import settings
+
+    monkeypatch.setattr(settings, "pay52_seedream_key", "test-seedream")
+    monkeypatch.setattr(settings, "pay52_banana_key", "test-banana")
+    monkeypatch.setattr(settings, "image_provider", "outsee")
+    by_id = {m["id"]: m for m in grouped_catalog()["models"]}
+    for mid, generator in (
+        ("seedream-5.5", "seedream_5_5"),
+        ("gemini-nano-banana-3", "gemini_nano_banana_3"),
+    ):
+        model = by_id[mid]
+        assert model["kind"] == "image"
+        assert model["provider"] == "pay52"
+        assert model["image_generator"] == generator
+    assert find_model("seedream-5-5")["id"] == "seedream-5.5"
+    assert find_model("nano-banana-3")["id"] == "gemini-nano-banana-3"
+
+
 def test_default_model_by_node_type() -> None:
     assert default_model_id_for_node_type("plan") == DEFAULT_TEXT_MODEL_ID
     assert default_model_id_for_node_type("images") == DEFAULT_IMAGE_MODEL_ID

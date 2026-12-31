@@ -5,6 +5,8 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
+from loguru import logger
+
 PINS_KEY = "canvas_pins"
 HISTORY_KEY = "node_edit_history"
 SERVER_OWNED_META_KEYS = (PINS_KEY, HISTORY_KEY)
@@ -33,7 +35,9 @@ TEXT_MODEL_NODE_TYPES = frozenset(
         "animation_prompts",
     }
 )
-IMAGE_MODEL_NODE_TYPES = frozenset({"images", "hero", "items"})
+IMAGE_MODEL_NODE_TYPES = frozenset(
+    {"images", "hero", "items", "locations", "backgrounds", "locations_light", "images_light"}
+)
 VIDEO_MODEL_NODE_TYPES = frozenset({"videos"})
 PER_NODE_TEXT_TYPES = frozenset({"excel_gpt", "enrich_1", "enrich_2", "enrich_3", "enrich_4", "enrich_5"})
 FREE_NODE_TYPES = frozenset(
@@ -50,7 +54,9 @@ FREE_NODE_TYPES = frozenset(
         "hitl_final",
     }
 )
-NO_PROMPT_VARIANT_TYPES = frozenset({"scene_design", "sd_agent", "sd_assemble", "hero"})
+NO_PROMPT_VARIANT_TYPES = frozenset(
+    {"scene_design", "sd_agent", "sd_assemble", "hero", "locations_light", "images_light"}
+)
 
 CHECK_CFG_KEYS = ("checkMode", "checkFix", "emitKinds", "outputMode", "checkPromptSource")
 RETRY_PROFILES = ("safe", "fast")
@@ -91,6 +97,8 @@ TYPE_RU = {
     "videos": "Видео",
     "hero": "Персонажи",
     "items": "Предметы",
+    "locations": "Локации",
+    "backgrounds": "Фоны",
     "audio": "Озвучка",
     "music": "Музыка",
     "assemble": "Монтаж",
@@ -268,6 +276,82 @@ def resolve_model_ref(kind: str, ref: str | None) -> dict | None:
         if " ".join(str(m.get("label") or "").lower().split()) == want:
             return m
     return None
+
+
+def sanitize_media_node_models(nodes: list[dict[str, Any]]) -> int:
+    """Keep image/video nodes on a model of their own kind.
+
+    The canvas picker ``data.modelId`` is local state and older UI bundles did
+    not know new custom media node types, so they could offer text models for
+    them.  The canvas PATCH path saves that value directly, bypassing
+    ``plan_model_change``.  Repair it here: prefer the valid model from the
+    other storage place (``data.config.modelId``), otherwise the default for
+    the node type.  A valid top-level choice is also copied into the config,
+    because the backend executes ``config.modelId`` first.
+
+    Returns the number of nodes whose data changed.
+    """
+    from app.services.vibecode_catalog import default_model_id_for_node_type
+
+    changed = 0
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        typ = str(node.get("type") or "").strip()
+        kind = model_kind_for_type(typ)
+        if kind not in (KIND_IMAGE, KIND_VIDEO):
+            continue
+        data = node.get("data")
+        if not isinstance(data, dict):
+            continue
+        cfg = data.get("config")
+        cfg = cfg if isinstance(cfg, dict) else None
+        top_raw = str(data.get("modelId") or "").strip()
+        cfg_raw = str(cfg.get("modelId") or "").strip() if cfg is not None else ""
+        fallback = default_model_id_for_node_type(typ)
+
+        def known(model_id: str) -> dict | None:
+            return find_catalog_model(model_id) if model_id else None
+
+        def valid_for_kind(model_id: str) -> str | None:
+            found = known(model_id)
+            return model_id if found is not None and found.get("kind") == kind else None
+
+        top_found = known(top_raw)
+        cfg_found = known(cfg_raw)
+        replacement = valid_for_kind(cfg_raw) or valid_for_kind(top_raw) or fallback
+        node_changed = False
+
+        if top_raw and top_found is not None and top_found.get("kind") != kind:
+            data["modelId"] = replacement
+            data.pop("modelPinned", None)
+            node_changed = True
+            logger.warning(
+                "node model guard: {} {}: {} → {} (неподходящая модель {})",
+                typ,
+                node.get("id"),
+                top_raw,
+                replacement,
+                kind,
+            )
+
+        top_after = str(data.get("modelId") or "").strip()
+        top_after_valid = valid_for_kind(top_after)
+        if cfg is not None:
+            if cfg_raw and (cfg_found is None or cfg_found.get("kind") != kind):
+                if cfg.get("modelId") != replacement:
+                    cfg["modelId"] = replacement
+                    node_changed = True
+            elif top_after_valid and (not cfg_raw or cfg_raw != top_after):
+                cfg["modelId"] = top_after
+                node_changed = True
+            elif not cfg_raw and top_after_valid:
+                cfg["modelId"] = top_after
+                node_changed = True
+
+        if node_changed:
+            changed += 1
+    return changed
 
 
 _PRICE_KEYS = {

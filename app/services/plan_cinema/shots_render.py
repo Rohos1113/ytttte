@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ from app.models import Artifact, ArtifactKind
 
 SHOTS_SUBDIR = "shots"
 _FAILURES_KEY = "shot_render_failures"
+END_SHOT_SUFFIX = "-END"
 
 
 def shots_dir(project: Any) -> Path:
@@ -37,6 +39,10 @@ def shots_dir(project: Any) -> Path:
 
 def shot_path(project: Any, shot_id: str) -> Path:
     return shots_dir(project) / f"{shot_id}.png"
+
+
+def end_shot_id(shot_id: str) -> str:
+    return f"{shot_id}{END_SHOT_SUFFIX}"
 
 
 def iter_shot_cards(frames: list[Any]) -> list[tuple[int, dict[str, Any]]]:
@@ -49,7 +55,7 @@ def iter_shot_cards(frames: list[Any]) -> list[tuple[int, dict[str, Any]]]:
                 continue
             shot_id = str(card.get("id") or "").strip()
             prompt = str(card.get("промт_картинки") or "").strip()
-            if not shot_id or ("image_prompt_v2" not in card and not prompt):
+            if not shot_id or ("image_prompt" not in card and not prompt):
                 continue
             if card.get("активен") is False:
                 continue
@@ -59,10 +65,10 @@ def iter_shot_cards(frames: list[Any]) -> list[tuple[int, dict[str, Any]]]:
 
 def _ref_files(project: Any, card: dict[str, Any]) -> list[Path]:
     """Референсы кадра: персонажи из «кто» + фон из ``фон_код`` (максимум 2)."""
-    if "image_prompt_v2" in card:
+    if "image_prompt" in card:
         from app.services.plan_cinema.image_prompt_refs_v2 import ImagePromptV2Error
 
-        raise ImagePromptV2Error("image_prompt_v2 requires async resolve_card_refs; legacy refs forbidden")
+        raise ImagePromptV2Error("image_prompt requires async resolve_card_refs; legacy refs forbidden")
     base = Path(project.data_dir)
     refs: list[Path] = []
     import re
@@ -117,20 +123,11 @@ async def _record(
         "description": shot_id,
         "source": "plan_cinema.shots",
         "prompt_chars": len(prompt),
+        "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
         "fingerprint": fingerprint,
         "mtime": int(path.stat().st_mtime),
         "refs": [str(r.name) for r in refs],
     }
-    # Проверка картинок по нодам (scope frames) собирает единицы по
-    # Artifact.frame_id: без него кадры-шоты выпадают из проверки.
-    from app.models import Frame
-
-    frame_id = (
-        await session.execute(
-            select(Frame.id).where(Frame.project_id == project.id, Frame.number == frame_number)
-        )
-    ).scalars().first()
-    frame_id = int(frame_id) if frame_id is not None else None
     if source_fingerprint is not None:
         meta.update(image_prompt_version=2, source_fingerprint=source_fingerprint)
     rows = (
@@ -149,8 +146,6 @@ async def _record(
         if (art.meta or {}).get("shot_id") == shot_id:
             art.path = str(path)
             art.meta = {**(art.meta or {}), **meta}
-            if frame_id is not None:
-                art.frame_id = frame_id
             return
     import uuid
 
@@ -158,7 +153,6 @@ async def _record(
         Artifact(
             project_id=project.id,
             kind=ArtifactKind.scene_image,
-            frame_id=frame_id,
             uuid=uuid.uuid4().hex,
             path=str(path),
             storage_key="",
@@ -222,9 +216,10 @@ async def render_one(
 
         validate_reference_transport(project, refs, model_slug=cfg.get("model_slug"))
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".part")
+    tmp = path.with_name(f"{path.name}.{os.urandom(4).hex()}.part")
     if tmp.exists():
         tmp.unlink()
+    from app.services.img_streams import acquire_image_slot
     from app.services.outsee_retry import generate_image_with_retries
 
     logger.info(
@@ -234,21 +229,22 @@ async def render_one(
         cfg["aspect_slug"],
     )
     try:
-        await generate_image_with_retries(
-            None,
-            gpt if gpt_rewrite else None,
-            prompt=text,
-            out_path=tmp,
-            max_attempts_per_prompt=1 if preserve_prompt else 2,
-            gpt_rewrite=bool(gpt_rewrite and gpt is not None and not preserve_prompt),
-            **({"preserve_prompt": True} if preserve_prompt else {}),
-            aspect_ratio=cfg["aspect_slug"],
-            model_slug=cfg["model_slug"],
-            resolution=cfg["resolution_slug"],
-            quality=cfg["quality_slug"],
-            reference_image=refs or None,
-            project_id=getattr(project, "id", None),
-        )
+        async with acquire_image_slot():
+            await generate_image_with_retries(
+                None,
+                gpt if gpt_rewrite else None,
+                prompt=text,
+                out_path=tmp,
+                max_attempts_per_prompt=1 if preserve_prompt else 2,
+                gpt_rewrite=bool(gpt_rewrite and gpt is not None and not preserve_prompt),
+                **({"preserve_prompt": True} if preserve_prompt else {}),
+                aspect_ratio=cfg["aspect_slug"],
+                model_slug=cfg["model_slug"],
+                resolution=cfg["resolution_slug"],
+                quality=cfg["quality_slug"],
+                reference_image=refs or None,
+                project_id=getattr(project, "id", None),
+            )
     except Exception:
         if tmp.exists():
             tmp.unlink(missing_ok=True)
@@ -257,20 +253,135 @@ async def render_one(
         if tmp.exists():
             tmp.unlink(missing_ok=True)
         raise RuntimeError("провайдер не вернул файл картинки")
-    os.replace(tmp, path)
-    if record:
-        await _record(
-            session,
-            project,
-            shot_id=shot_id,
-            frame_number=frame_number,
-            path=path,
-            prompt=prompt,
-            refs=refs,
-            fingerprint=fingerprint,
-            source_fingerprint=source_fingerprint,
-        )
+    from app.services.image_history import archive_current, unit_lock
+
+    unit_key = f"frame:{frame_number}-{shot_id}"
+    try:
+        async with unit_lock(project.id, "frames", unit_key):
+            await archive_current(
+                session,
+                project,
+                "frames",
+                unit_key,
+                path,
+                archived_reason="before_overwrite",
+            )
+            os.replace(tmp, path)
+            if record:
+                await _record(
+                    session,
+                    project,
+                    shot_id=shot_id,
+                    frame_number=frame_number,
+                    path=path,
+                    prompt=prompt,
+                    refs=refs,
+                    fingerprint=fingerprint,
+                    source_fingerprint=source_fingerprint,
+                )
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return path
+
+
+_SHOT_ID_RE = re.compile(r"^s(\d+)-k(\d+)$", re.IGNORECASE)
+
+
+class ShotTargetError(LookupError):
+    """Кадр или карточка шота не найдены."""
+
+
+class ShotReferenceError(RuntimeError):
+    """Референсы шота не разрешились."""
+
+
+def normalize_shot_phase(shot_id: str) -> tuple[str, bool]:
+    """``S1-K1``/``S1-K1-END`` → канонический id карточки и фазу end."""
+    text = str(shot_id or "").strip()
+    is_end = text.upper().endswith(END_SHOT_SUFFIX)
+    base = text[: -len(END_SHOT_SUFFIX)] if is_end else text
+    matched = _SHOT_ID_RE.match(base)
+    if not matched:
+        raise ValueError(f"неверный id шота: {shot_id!r}")
+    return f"S{int(matched.group(1))}-K{int(matched.group(2))}", is_end
+
+
+async def regenerate_shot_image(
+    session: Any,
+    project: Any,
+    *,
+    frame_number: int,
+    shot_id: str,
+    reference_snapshot: Any = None,
+) -> tuple[str, Path]:
+    """Перерисовать картинку шота по его промту — общий путь ручки и очереди."""
+    from sqlalchemy import select
+
+    from app.models import Frame
+
+    card_id, is_end = normalize_shot_phase(shot_id)
+    target_id = end_shot_id(card_id) if is_end else card_id
+    frame = (
+        await session.execute(
+            select(Frame).where(
+                Frame.project_id == project.id,
+                Frame.number == int(frame_number),
+            )
+        )
+    ).scalar_one_or_none()
+    if frame is None:
+        raise ShotTargetError(f"кадр {frame_number} не найден")
+    attrs = frame.attrs if isinstance(frame.attrs, dict) else {}
+    cards = [dict(c) for c in (attrs.get("кадры") or []) if isinstance(c, dict)]
+    card = next((c for c in cards if str(c.get("id") or "") == card_id), None)
+    if card is None:
+        raise ShotTargetError(f"шот {card_id} не найден в кадре")
+    prompt = str(
+        card.get("промт_картинки_конец" if is_end else "промт_картинки") or ""
+    ).strip()
+    render_options: dict[str, Any] = {}
+    if "image_prompt" in card:
+        from app.services.plan_cinema.image_prompt_refs_v2 import resolve_card_refs
+
+        try:
+            resolved = await resolve_card_refs(
+                session, project, card, phase="end" if is_end else "start"
+            )
+        except ValueError as exc:
+            raise ShotReferenceError(str(exc)) from exc
+        prompt = resolved.prompt
+        refs = resolved.refs
+        render_options = {
+            "preserve_prompt": True,
+            "fingerprint": resolved.fingerprint,
+            "source_fingerprint": resolved.source_fingerprint,
+        }
+    else:
+        if not prompt:
+            raise ValueError("у шота нет промта картинки")
+        refs = _ref_files(project, card)
+    if reference_snapshot is not None:
+        from app.services.montage_prompt_change_refs import resolve_shot_change_inputs
+
+        _current_prompt, effective_refs = await resolve_shot_change_inputs(
+            session, project, card, is_end=is_end,
+        )
+        reference_snapshot.assert_current(effective_refs)
+        refs = reference_snapshot.files
+    path = await render_one(
+        session,
+        project,
+        shot_id=target_id,
+        frame_number=frame_number,
+        prompt=prompt,
+        refs=refs,
+        force=True,
+        **render_options,
+    )
+    if path is None:
+        raise RuntimeError("провайдер не вернул картинку")
+    return target_id, path
 
 
 async def _commit_progress(session: Any) -> None:
@@ -310,7 +421,9 @@ async def render_missing(
     cards = iter_shot_cards(frames)
     if not cards:
         return 0, 0
-    limit = concurrency or int(os.getenv("SHOTS_CONCURRENCY", "3") or "3")
+    from app.services.img_streams import clamp_img_streams, get_img_streams
+
+    limit = get_img_streams(project) if concurrency is None else clamp_img_streams(concurrency)
     sem = asyncio.Semaphore(max(1, limit))
     lock = asyncio.Lock()
     drawn = 0
@@ -320,7 +433,7 @@ async def render_missing(
     async def one(frame_number: int, card: dict[str, Any]) -> None:
         nonlocal drawn, skipped
         shot_id = str(card.get("id") or "").strip()
-        is_v2 = "image_prompt_v2" in card
+        is_v2 = "image_prompt" in card
         path = shot_path(project, shot_id)
         async with sem:
             try:
@@ -352,6 +465,8 @@ async def render_missing(
                         await _commit_progress(session)
                         skipped += 1
                     return
+                if limit == 0:
+                    raise RuntimeError("Генерация картинок отключена: outsee_streams=0")
                 await render_one(
                     session,
                     project,
@@ -386,7 +501,7 @@ async def render_missing(
                 )
                 failures[shot_id] = str(exc)[:300]
 
-    await asyncio.gather(*(one(fn, card) for fn, card in cards))
+    await asyncio.gather(*(one(frame_number, card) for frame_number, card in cards))
 
     meta = dict(project.meta or {})
     if failures:
@@ -402,6 +517,315 @@ async def render_missing(
     logger.info(
         "[#{}] generate_images: кадры-шоты — нарисовано {}, готовых {}, провалов {}",
         getattr(project, "id", "?"),
+        drawn,
+        skipped,
+        len(failures),
+    )
+    return drawn, skipped
+
+
+async def render_end_missing(
+    session: Any,
+    project: Any,
+    frames: list[Any],
+    *,
+    force: bool = False,
+    concurrency: int | None = None,
+) -> tuple[int, int]:
+    """Дорисовать END-кадры пар ``старт/конец`` в ``shots/<S1-K1>-END.png``."""
+    cards = [
+        (frame_number, card)
+        for frame_number, card in iter_shot_cards(frames)
+        if (card.get("image_prompt") or {}).get("status") == "ready"
+        and isinstance((card.get("image_prompt") or {}).get("end"), dict)
+    ]
+    if not cards:
+        return 0, 0
+    from app.services.img_streams import clamp_img_streams, get_img_streams
+
+    limit = get_img_streams(project) if concurrency is None else clamp_img_streams(concurrency)
+    sem = asyncio.Semaphore(max(1, limit))
+    lock = asyncio.Lock()
+    drawn = 0
+    skipped = 0
+    failures: dict[str, str] = {}
+
+    async def one(frame_number: int, card: dict[str, Any]) -> None:
+        nonlocal drawn, skipped
+        shot_id = str(card.get("id") or "").strip()
+        end_id = end_shot_id(shot_id)
+        path = shot_path(project, end_id)
+        async with sem:
+            try:
+                from app.services.plan_cinema.image_prompt_refs_v2 import resolve_card_refs
+
+                async with lock:
+                    resolved = await resolve_card_refs(session, project, card, phase="end")
+                    prompt, refs = resolved.prompt, resolved.refs
+                    fingerprint = resolved.fingerprint
+                    source_fingerprint = resolved.source_fingerprint
+                    current = (
+                        path.is_file()
+                        and path.stat().st_size > 32
+                        and not force
+                        and await _has_current_artifact(session, project, end_id, path, fingerprint)
+                    )
+                if current:
+                    async with lock:
+                        await _record(
+                            session, project, shot_id=end_id, frame_number=frame_number,
+                            path=path, prompt=prompt, refs=refs,
+                            fingerprint=fingerprint, source_fingerprint=source_fingerprint,
+                        )
+                        await _commit_progress(session)
+                        skipped += 1
+                    return
+                if limit == 0:
+                    raise RuntimeError("Генерация картинок отключена: outsee_streams=0")
+                await render_one(
+                    session,
+                    project,
+                    shot_id=end_id,
+                    frame_number=frame_number,
+                    prompt=prompt,
+                    refs=refs,
+                    force=True,
+                    record=False,
+                    preserve_prompt=True,
+                )
+                async with lock:
+                    await _record(
+                        session, project, shot_id=end_id, frame_number=frame_number,
+                        path=path, prompt=prompt, refs=refs,
+                        fingerprint=fingerprint, source_fingerprint=source_fingerprint,
+                    )
+                    await _commit_progress(session)
+                    drawn += 1
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "[#{}] кадр {} (конец): не нарисован — {}",
+                    getattr(project, "id", "?"),
+                    end_id,
+                    exc,
+                )
+                failures[end_id] = str(exc)[:300]
+
+    await asyncio.gather(*(one(frame_number, card) for frame_number, card in cards))
+
+    meta = dict(project.meta or {})
+    existing = meta.get(_FAILURES_KEY) or {}
+    merged = {
+        code: message
+        for code, message in dict(existing.get("errors") or {}).items()
+        if not code.endswith(END_SHOT_SUFFIX)
+    }
+    merged.update(failures)
+    if merged:
+        meta[_FAILURES_KEY] = {
+            "codes": sorted(merged),
+            "errors": merged,
+            "at": datetime.utcnow().isoformat(timespec="seconds"),
+        }
+    else:
+        meta.pop(_FAILURES_KEY, None)
+    project.meta = meta
+    await session.flush()
+    logger.info(
+        "[#{}] generate_images: END-кадры — нарисовано {}, готовых {}, провалов {}",
+        getattr(project, "id", "?"),
+        drawn,
+        skipped,
+        len(failures),
+    )
+    return drawn, skipped
+
+
+_V2_PHASE_ATTEMPTS = 3
+
+
+def _v2_phase_units(cards: list[tuple[int, dict[str, Any]]], frames: list[Any]) -> tuple[list[dict[str, Any]], dict[tuple[str, str], set[tuple[str, str]]]]:
+    """Phases to draw and their hard dependencies (reference chain + own START)."""
+    from app.services.plan_cinema.reference_chain import build_scene_chain
+
+    units: list[dict[str, Any]] = []
+    by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    for frame_number, card in cards:
+        shot_id = str(card.get("id") or "").strip()
+        if not shot_id:
+            continue
+        contract = card.get("image_prompt") or {}
+        phases = ["start"]
+        if contract.get("status") == "ready" and isinstance(contract.get("end"), dict):
+            phases.append("end")
+        for phase in phases:
+            unit_id = end_shot_id(shot_id) if phase == "end" else shot_id
+            unit = {
+                "frame_number": frame_number,
+                "card": card,
+                "shot_id": shot_id,
+                "phase": phase,
+                "unit_id": unit_id,
+            }
+            units.append(unit)
+            by_key[(shot_id, phase)] = unit
+    deps: dict[tuple[str, str], set[tuple[str, str]]] = {key: set() for key in by_key}
+    by_frame: dict[int, list[dict[str, Any]]] = {}
+    for unit in units:
+        by_frame.setdefault(unit["frame_number"], []).append(unit)
+    for frame in frames:
+        frame_units = by_frame.get(getattr(frame, "number", None), [])
+        if not frame_units:
+            continue
+        scene_cards = [
+            card for card in (getattr(frame, "attrs", None) or {}).get("кадры", [])
+            if isinstance(card, dict) and card.get("активен") is not False
+        ]
+        if not scene_cards:
+            continue
+        chain = build_scene_chain(scene_cards)
+        for unit in frame_units:
+            key = (unit["shot_id"], unit["phase"])
+            entry = chain.get(key) or {}
+            previous = entry.get("previous")
+            if isinstance(previous, dict):
+                dep = (str(previous.get("shot_id") or ""), str(previous.get("phase") or ""))
+                if dep != key and dep in by_key:
+                    deps[key].add(dep)
+            if unit["phase"] == "end":
+                own_start = (unit["shot_id"], "start")
+                if own_start in by_key:
+                    deps[key].add(own_start)
+    return units, deps
+
+
+async def render_v2_ordered(
+    session: Any,
+    project: Any,
+    frames: list[Any],
+    *,
+    force: bool = False,
+) -> tuple[int, int]:
+    """V2-кадры параллельно до ``img_streams`` с ожиданием референсов.
+
+    Независимые кадры уходят провайдеру одновременно (до лимита проекта),
+    но кадр ждёт предыдущий кадр своей цепочки референсов и START своего шота.
+    Операции с БД (resolve/record/commit) сериализованы одним lock, поэтому
+    общая AsyncSession не используется конкурентно. Возврат: (нарисовано, уже было).
+    """
+    cards = list(iter_shot_cards(frames))
+    if not cards:
+        return 0, 0
+    from app.services.img_streams import get_img_streams
+    from app.services.plan_cinema.image_prompt_refs_v2 import resolve_card_refs
+
+    limit = get_img_streams(project)
+    units, deps = _v2_phase_units(cards, frames)
+    if not units:
+        return 0, 0
+    sem = asyncio.Semaphore(max(1, limit))
+    db_lock = asyncio.Lock()
+    events = {key: asyncio.Event() for key in deps}
+    drawn = 0
+    skipped = 0
+    failures: dict[str, str] = {}
+
+    async def run_unit(unit: dict[str, Any]) -> None:
+        nonlocal drawn, skipped
+        key = (unit["shot_id"], unit["phase"])
+        unit_id = unit["unit_id"]
+        path = shot_path(project, unit_id)
+        for dep in deps.get(key, ()):
+            event = events.get(dep)
+            if event is not None:
+                await event.wait()
+        label = f"{unit_id} (конец)" if unit["phase"] == "end" else unit_id
+        last_exc: Exception | None = None
+        for attempt in range(1, _V2_PHASE_ATTEMPTS + 1):
+            try:
+                async with db_lock:
+                    resolved = await resolve_card_refs(session, project, unit["card"], phase=unit["phase"])
+                    prompt, refs = resolved.prompt, resolved.refs
+                    fingerprint = resolved.fingerprint
+                    source_fingerprint = resolved.source_fingerprint
+                    current = (
+                        path.is_file()
+                        and path.stat().st_size > 32
+                        and not force
+                        and await _has_current_artifact(session, project, unit_id, path, fingerprint)
+                    )
+                    if current:
+                        await _record(
+                            session, project, shot_id=unit_id, frame_number=unit["frame_number"],
+                            path=path, prompt=prompt, refs=refs,
+                            fingerprint=fingerprint, source_fingerprint=source_fingerprint,
+                        )
+                        await _commit_progress(session)
+                        skipped += 1
+                        events[key].set()
+                        return
+                if limit == 0:
+                    raise RuntimeError("Генерация картинок отключена: outsee_streams=0")
+                async with sem:
+                    await render_one(
+                        session,
+                        project,
+                        shot_id=unit_id,
+                        frame_number=unit["frame_number"],
+                        prompt=prompt,
+                        refs=refs,
+                        force=True,
+                        record=False,
+                        preserve_prompt=True,
+                    )
+                async with db_lock:
+                    await _record(
+                        session, project, shot_id=unit_id, frame_number=unit["frame_number"],
+                        path=path, prompt=prompt, refs=refs,
+                        fingerprint=fingerprint, source_fingerprint=source_fingerprint,
+                    )
+                    await _commit_progress(session)
+                    drawn += 1
+                events[key].set()
+                return
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                if attempt >= _V2_PHASE_ATTEMPTS:
+                    break
+                logger.warning(
+                    "[#{}] кадр {}: попытка {}/{} не удалась — {}; повторяю",
+                    getattr(project, "id", "?"),
+                    label,
+                    attempt,
+                    _V2_PHASE_ATTEMPTS,
+                    exc,
+                )
+                await asyncio.sleep(min(2.0, 0.5 * attempt))
+        logger.warning(
+            "[#{}] кадр {}: не нарисован после {} попыток — {}",
+            getattr(project, "id", "?"),
+            label,
+            _V2_PHASE_ATTEMPTS,
+            last_exc,
+        )
+        failures[unit_id] = str(last_exc)[:300]
+        events[key].set()
+
+    await asyncio.gather(*(run_unit(unit) for unit in units))
+    meta = dict(project.meta or {})
+    if failures:
+        meta[_FAILURES_KEY] = {
+            "codes": sorted(failures),
+            "errors": failures,
+            "at": datetime.utcnow().isoformat(timespec="seconds"),
+        }
+    else:
+        meta.pop(_FAILURES_KEY, None)
+    project.meta = meta
+    await session.flush()
+    logger.info(
+        "[#{}] generate_images: кадры-шоты (параллельно до {}, с ожиданием референсов) — нарисовано {}, готовых {}, провалов {}",
+        getattr(project, "id", "?"),
+        limit,
         drawn,
         skipped,
         len(failures),

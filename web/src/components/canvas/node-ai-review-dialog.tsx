@@ -25,6 +25,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 export function NodeAiReviewDialog({
   open,
@@ -46,6 +47,7 @@ export function NodeAiReviewDialog({
   onOpenGptText: (nodeKey: string, nodeType: string) => void;
 }) {
   const qc = useQueryClient();
+  const t = useT("canvas");
   const label = getNodeSpec(nodeType).label;
   const stepCode = verdictStepForNode(nodeType);
   const showVerdict = stepCode && nodeSupportsGptVerdict(nodeType);
@@ -71,7 +73,7 @@ export function NodeAiReviewDialog({
     if (next.has(kind)) next.delete(kind);
     else next.add(kind);
     persist({ auto_review_kinds: [...next] });
-    toast.message(next.has(kind) ? `GPT-проверка: ${kind}` : `Авто-апрув: ${kind}`);
+    toast.message(next.has(kind) ? t("GPT-проверка: {kind}", { kind }) : t("Авто-апрув: {kind}", { kind }));
   };
 
   return (
@@ -80,10 +82,10 @@ export function NodeAiReviewDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-violet-400" />
-            ИИ-проверка — {label}
+            {t("ИИ-проверка — {label}", { label })}
           </DialogTitle>
           <DialogDescription>
-            Шаблоны проверки GPT, текст промта и настройки авто-одобрения для этой ноды.
+            {t("Шаблоны проверки GPT, текст промта и настройки авто-одобрения для этой ноды.")}
           </DialogDescription>
         </DialogHeader>
 
@@ -96,11 +98,11 @@ export function NodeAiReviewDialog({
           />
         ) : (
           <p className="text-sm text-muted-foreground">
-            Для этой ноды нет GPT-проверки «Вердикт».
+            {t("Для этой ноды нет GPT-проверки «Вердикт».")}
           </p>
         )}
 
-        <Section title="Промты ноды">
+        <Section title={t("Промты ноды")}>
           <div className="flex flex-wrap gap-2">
             <Button
               type="button"
@@ -109,7 +111,7 @@ export function NodeAiReviewDialog({
               className="text-xs"
               onClick={() => onOpenPrompt(nodeKey, nodeType)}
             >
-              Открыть промты…
+              {t("Открыть промты…")}
             </Button>
             {nodeSupportsGptText(nodeType) && (
               <Button
@@ -120,15 +122,15 @@ export function NodeAiReviewDialog({
                 onClick={() => onOpenGptText(nodeKey, nodeType)}
               >
                 <MessageSquareText className="h-3.5 w-3.5" />
-                Текст для GPT
+                {t("Текст для GPT")}
               </Button>
             )}
           </div>
         </Section>
 
-        <Section title="GPT-проверка шага">
+        <Section title={t("GPT-проверка шага")}>
           <p className="mb-2 text-[10px] text-muted-foreground">
-            Включено — GPT проверяет перед авто-одобрением. Выключено — шаг одобряется без проверки.
+            {t("Включено — GPT проверяет перед авто-одобрением. Выключено — шаг одобряется без проверки.")}
           </p>
           <div className="flex flex-col gap-1">
             {(targetKind
@@ -151,7 +153,7 @@ export function NodeAiReviewDialog({
                 >
                   <span>{kindLabel}</span>
                   <span className="text-[10px] text-muted-foreground">
-                    {on ? "GPT проверяет" : "авто-апрув"}
+                    {on ? t("GPT проверяет") : t("авто-апрув")}
                   </span>
                 </button>
               );
@@ -159,13 +161,13 @@ export function NodeAiReviewDialog({
           </div>
         </Section>
 
-        <Section title="Окно браузера">
+        <Section title={t("Окно браузера")}>
           <button
             type="button"
             disabled={patch.isPending}
             onClick={() => {
               persist({ ai_new_window_per_check: !newWindow });
-              toast.success(!newWindow ? "Новое окно на проверку" : "Одно окно на все проверки");
+              toast.success(!newWindow ? t("Новое окно на проверку") : t("Одно окно на все проверки"));
             }}
             className={cn(
               "flex w-full items-start justify-between gap-2 rounded-lg border px-2.5 py-2 text-left",
@@ -173,8 +175,8 @@ export function NodeAiReviewDialog({
             )}
           >
             <span className="flex flex-col">
-              <span className="text-xs font-medium">Каждая проверка — новое окно</span>
-              <span className="text-[10px] text-muted-foreground">Отдельная CDP-сессия для HITL</span>
+              <span className="text-xs font-medium">{t("Каждая проверка — новое окно")}</span>
+              <span className="text-[10px] text-muted-foreground">{t("Отдельная CDP-сессия для HITL")}</span>
             </span>
             <span
               className={cn(
@@ -194,12 +196,12 @@ export function NodeAiReviewDialog({
 
         <DialogFooter>
           <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
-            Закрыть
+            {t("Закрыть")}
           </Button>
           {patch.isPending && (
             <span className="flex items-center gap-1 text-[10px] text-muted-foreground">
               <Loader2 className="h-3 w-3 animate-spin" />
-              Сохранение…
+              {t("Сохранение…")}
             </span>
           )}
         </DialogFooter>

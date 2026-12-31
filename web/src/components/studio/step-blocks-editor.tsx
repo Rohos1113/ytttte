@@ -8,6 +8,7 @@ import { api, type StepTemplateBlock } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 const isTechnicalBlock = (title: string) => title.trim().toUpperCase().includes("ТЕХНИЧЕСКАЯ ЧАСТЬ");
 
@@ -23,6 +24,7 @@ const isTechnicalBlock = (title: string) => title.trim().toUpperCase().includes(
  * настраивается отдельно в панели ниже (`BlocksWeightPanel`).
  */
 export function StepBlocksEditor({ stepId }: { stepId: string }) {
+  const t = useT("studio");
   const qc = useQueryClient();
   const template = useQuery({
     queryKey: ["step-template", stepId],
@@ -40,7 +42,7 @@ export function StepBlocksEditor({ stepId }: { stepId: string }) {
   const save = useMutation({
     mutationFn: (blocks: StepTemplateBlock[]) => api.saveStepTemplate(stepId, blocks),
     onSuccess: (data) => {
-      toast.success(`Шаблон «${stepId}» сохранён`);
+      toast.success(t("Шаблон «{step}» сохранён", { step: stepId }));
       setDirty(false);
       setDraft(data.blocks);
       qc.invalidateQueries({ queryKey: ["step-template", stepId] });
@@ -64,7 +66,7 @@ export function StepBlocksEditor({ stepId }: { stepId: string }) {
   if (template.isError || !draft) {
     return (
       <p className="text-xs text-muted-foreground">
-        Для этого шага нет блочного шаблона (steps/{stepId}/template.md).
+        {t("Для этого шага нет блочного шаблона (steps/{step}/template.md).", { step: stepId })}
       </p>
     );
   }
@@ -74,7 +76,7 @@ export function StepBlocksEditor({ stepId }: { stepId: string }) {
       <div className="flex items-center justify-between gap-2">
         <div>
           <h3 className="text-xs font-medium uppercase tracking-wider text-amber-400/90">
-            Блочный промт ({draft.length} блок{draft.length === 1 ? "" : "ов"})
+            {t("Блочный промт ({n} {unit})", { n: draft.length, unit: draft.length === 1 ? t("блок") : t("блоков") })}
           </h3>
           <p className="mt-0.5 font-mono text-[10px] text-muted-foreground/70">
             prompts/steps/{stepId}/template.md
@@ -92,7 +94,7 @@ export function StepBlocksEditor({ stepId }: { stepId: string }) {
           ) : (
             <Save className="h-3 w-3" />
           )}
-          Сохранить все блоки
+          {t("Сохранить все блоки")}
         </Button>
       </div>
 
@@ -124,7 +126,7 @@ export function StepBlocksEditor({ stepId }: { stepId: string }) {
                 {technical && (
                   <span className="ml-auto flex items-center gap-1 text-[9px] text-amber-300/80">
                     <ShieldAlert className="h-3 w-3" />
-                    технический — меняет протокол ввода/вывода шага
+                    {t("технический — меняет протокол ввода/вывода шага")}
                   </span>
                 )}
               </div>
@@ -139,10 +141,9 @@ export function StepBlocksEditor({ stepId }: { stepId: string }) {
         })}
       </div>
       <p className="text-[10px] text-muted-foreground">
-        Плейсхолдеры <span className="font-mono">{"{{BLOCK:категория}}"}</span> и{" "}
-        <span className="font-mono">{"{{VAR:ИМЯ}}"}</span> подставляются автоматически при сборке
-        промта. Что подставится в <span className="font-mono">{"{{BLOCK:...}}"}</span> — настраивается
-        в панели «Блоки промта — вес и содержимое» ниже.
+        {t("Плейсхолдеры")} <span className="font-mono">{t("{{BLOCK:категория}}")}</span> {t("и")}{" "}
+        <span className="font-mono">{t("{{VAR:ИМЯ}}")}</span> {t("подставляются автоматически при сборке промта. Что подставится в")}{" "}
+        <span className="font-mono">{"{{BLOCK:...}}"}</span>{" — "}{t("настраивается в панели «Блоки промта — вес и содержимое» ниже.")}
       </p>
     </section>
   );

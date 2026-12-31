@@ -22,6 +22,24 @@ test("two image edits on one frame do not share a key", () => {
   assert.match(b, /parent/);
 });
 
+test("reasoning edit and plain AI change keep separate keys", () => {
+  const plain = montageOpSelectKey({
+    type: "image_ai_change",
+    frame_number: 4,
+    shot: 1,
+    instruction: "светлее",
+  });
+  const reasoning = montageOpSelectKey({
+    type: "image_ai_change",
+    frame_number: 4,
+    shot: 1,
+    instruction: "светлее",
+    reasoning: true,
+  });
+  assert.notEqual(plain, reasoning);
+  assert.match(reasoning, /reasoning/);
+});
+
 test("shorter server queue replaces local only when it is the remaining suffix", () => {
   const key = (op: { id: string }) => op.id;
   const local = [{ id: "done" }, { id: "left" }];

@@ -55,7 +55,8 @@ def test_writeable_ops_drop_no_data_even_when_long() -> None:
 
 
 @pytest.mark.asyncio
-async def test_runner_does_not_split_or_reask_no_source_reply(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("mode", ["no_source", "json", "partial"])
+async def test_runner_does_not_split_or_reask_no_source_reply(tmp_path, monkeypatch, mode) -> None:
     from app.services import chatgpt_xlsx as cx
     from app.services import xlsx_gpt_flow as xgf
     from app.services import xlsx_step_runners as xsr
@@ -74,12 +75,18 @@ async def test_runner_does_not_split_or_reask_no_source_reply(tmp_path, monkeypa
             return None
 
         async def ask_with_files(self, msg, attach, **_kw):
-            uuids = [line.split(" = ")[1] for line in msg.splitlines() if " = " in line]
+            uuids = [line.split(" = ")[1] for line in msg.splitlines() if line.startswith("кадр ") and " = " in line]
             calls.append(uuids)
+            if mode == "json" and len(uuids) > 1:
+                return "invalid JSON"
+            if mode == "partial" and len(uuids) > 1:
+                uuids = uuids[:1]
             return json.dumps(
                 {
                     "ops": [
-                        {"frame_uuid": u, "fields": {"промт_картинки": "Нет исходных данных для заполнения"}}
+                        {"frame_uuid": u, "fields": {"промт_картинки": (
+                            "Нет исходных данных для заполнения" if mode == "no_source" else REAL
+                        )}}
                         for u in uuids
                     ]
                 },
@@ -108,6 +115,16 @@ async def test_runner_does_not_split_or_reask_no_source_reply(tmp_path, monkeypa
     monkeypatch.setattr(xsr, "img_pr_live_streams", lambda p: 8)
     monkeypatch.setattr("app.services.gpt_client.ApiGptClient", FakeGpt)
     monkeypatch.setattr(xgf, "run_under_xlsx_lock", _under_lock)
+
+    if mode != "no_source":
+        result = await xsr.run_img_pr_xlsx(project, n_frames=5, project_id=14)
+        assert len(result.apply_ops) == 5
+        if mode == "json":
+            assert sorted(map(len, calls)) == [1, 1, 1, 1, 1, 2, 2, 3, 5]
+        else:
+            assert calls[0][0] not in [uid for part in calls[1:] for uid in part]
+            assert max(map(len, calls[1:])) == 2
+        return
 
     with pytest.raises(ipb.ImgPrNoSourceData) as err:
         await xsr.run_img_pr_xlsx(project, n_frames=5, project_id=14)

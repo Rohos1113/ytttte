@@ -1,5 +1,6 @@
-import { isCanonicalLocationArtifact } from "@/lib/locations-contract";
 import { api, type ProjectAsset } from "@/lib/api";
+import { composeItemText, itemText, resolveItemAttrs } from "@/lib/item-characteristics";
+import type { LitFrameGallery, LitLocationGallery } from "@/lib/light-types";
 import type { ArtifactDTO, FrameDTO, NodeRunStatus, ProjectDetail } from "@/lib/types";
 import { MIN_GENERAL_PLAN_CHARS } from "@/lib/node-run-status";
 import { isEnrichNode } from "@/lib/node-prompts";
@@ -8,6 +9,15 @@ import {
   ROW_VOICEOVER_V8,
   SHEET_PLAN_V8,
 } from "@/lib/xlsx-sheets";
+import { readUserPrefs } from "./user-prefs.ts";
+
+function labelLang(): "ru" | "en" {
+  try {
+    return readUserPrefs().lang === "en" ? "en" : "ru";
+  } catch {
+    return "ru";
+  }
+}
 
 export type NodeResultItemKind =
   | "text"
@@ -72,6 +82,9 @@ export interface NodeResultContext {
   frames: FrameDTO[];
   mediaImages: ProjectAsset[];
   mediaVideos: ProjectAsset[];
+  /** Готовые изображения световых нод — для компактного превью в карточке. */
+  lightLocations?: LitLocationGallery | null;
+  lightFrames?: LitFrameGallery | null;
 }
 
 function meaningfulGeneralPlan(project: ProjectDetail | null | undefined): string | null {
@@ -179,7 +192,9 @@ function artifactItems(arts: ArtifactDTO[]): NodeResultItem[] {
       downloadUrl: fileUrl,
       filePath: path || null,
       content: metaDesc,
-      frameNumber: typeof metaIdx === "number" ? metaIdx : undefined,
+      frameNumber: shotId && typeof meta.frame_number === "number"
+        ? meta.frame_number
+        : (typeof metaIdx === "number" ? metaIdx : undefined),
     };
   });
 }
@@ -222,7 +237,7 @@ export function gateNodeResultVisibility(
       return {
         ...snapshot,
         hasResult: true,
-        summary: snapshot.summary || "Шаг завершён",
+        summary: snapshot.summary || (labelLang() === "en" ? "Step completed" : "Шаг завершён"),
       };
     }
     return snapshot;
@@ -263,6 +278,7 @@ function computeNodeResult(
   nodeKey?: string | null,
   nodeStatus?: NodeRunStatus,
 ): NodeResultSnapshot {
+  const en = labelLang() === "en";
   const empty = (
     summary: string,
     replaceMode: NodeResultReplaceMode = "none",
@@ -295,17 +311,78 @@ function computeNodeResult(
   const project = ctx.project;
   const arts = filterArtifacts(ctx.artifacts, nodeType);
 
+  // Текстовая нода света показывает свою галерею профилей; резолверу нужен
+  // только признак открываемого результата.
+  if (/^n_excel_gpt_pk_light(?:_\d+)?$/.test(nodeKey ?? "")) {
+    return ready(
+      [{ id: "light_node_results", label: en ? "Light and effects" : "Свет и эффекты", kind: "text", content: "" }],
+      en ? "Light and effects" : "Свет и эффекты",
+      "none",
+      "default",
+    );
+  }
+
+  if (nodeType === "locations_light" || nodeType === "images_light") {
+    const isLocations = nodeType === "locations_light";
+    const gallery = isLocations ? ctx.lightLocations : ctx.lightFrames;
+    const items: NodeResultItem[] = (gallery?.items ?? [])
+      .filter((item) => Boolean(item.preview_url))
+      .map((item) => {
+        const isFrame = "shot_id" in item;
+        const id = isFrame ? item.shot_id : item.code;
+        const label = item.name || (isFrame ? item.shot_id : item.location_id);
+        return {
+          id,
+          label,
+          kind: "image",
+          previewUrl: item.preview_url,
+          downloadUrl: item.preview_url,
+          filePath: item.image_path ?? null,
+        };
+      });
+    const noun = isLocations ? (en ? "locations" : "локаций") : (en ? "frames" : "кадров");
+    const summary = gallery
+      ? en
+        ? `${gallery.ready} lit · ${gallery.total} ${noun}${gallery.stale ? ` · ${gallery.stale} stale` : ""}`
+        : `${gallery.ready} со светом · ${gallery.total} ${noun}${gallery.stale ? ` · ${gallery.stale} устарело` : ""}`
+      : isLocations
+        ? en
+          ? "Locations with light"
+          : "Локации со светом"
+        : en
+          ? "Frames with light"
+          : "Кадры со светом";
+    if (items.length) return ready(items, summary, "none", "default");
+    return empty(
+      isLocations
+        ? en
+          ? "Locations with light have not been generated yet"
+          : "Локации со светом ещё не сгенерированы"
+        : en
+          ? "Frames with light have not been generated yet"
+          : "Кадры со светом ещё не сгенерированы",
+      "none",
+      "default",
+    );
+  }
+
   switch (nodeType) {
     case "topic": {
       const text = project?.topic?.trim() ?? "";
       return {
         hasResult: Boolean(text),
         itemCount: 1,
-        summary: text ? "Тема ролика задана" : "Укажите тему ролика",
+        summary: text
+          ? en
+            ? "Video topic is set"
+            : "Тема ролика задана"
+          : en
+            ? "Enter the video topic"
+            : "Укажите тему ролика",
         items: [
           {
             id: "topic",
-            label: "Тема ролика",
+            label: en ? "Video topic" : "Тема ролика",
             kind: "text",
             content: text,
           },
@@ -322,24 +399,26 @@ function computeNodeResult(
         return {
           hasResult: true,
           itemCount: 1,
-          summary: `Режиссёрский сценарий готов (${planText.length.toLocaleString("ru-RU")} симв.)`,
+          summary: en
+            ? `Director's script is ready (${planText.length.toLocaleString("en-US")} chars)`
+            : `Режиссёрский сценарий готов (${planText.length.toLocaleString("ru-RU")} симв.)`,
           items: [
-            { id: "general_plan", label: "Режиссёрский сценарий", kind: "text", content: planText },
+            { id: "general_plan", label: en ? "Director's script" : "Режиссёрский сценарий", kind: "text", content: planText },
           ],
           replaceMode: "text",
           viewMode: "director_plan",
           textField: "general_plan",
         };
       }
-      return empty("Сценарий ещё не сгенерирован", "text", "director_plan");
+      return empty(en ? "Script has not been generated yet" : "Сценарий ещё не сгенерирован", "text", "director_plan");
     }
 
     case "script": {
       const text = project?.script_text?.trim();
       if (text) {
         return ready(
-          [{ id: "script_text", label: "Закадровый текст", kind: "text", content: text }],
-          "Закадровый текст готов",
+          [{ id: "script_text", label: en ? "Voiceover script" : "Закадровый текст", kind: "text", content: text }],
+          en ? "Voiceover script is ready" : "Закадровый текст готов",
           "text",
           "voiceover_wide",
           "script_text",
@@ -367,8 +446,8 @@ function computeNodeResult(
       return {
         hasResult: true,
         itemCount: 0,
-        summary: "Закадровый текст ещё не задан",
-        items: [{ id: "script_text", label: "Закадровый текст", kind: "text", content: "" }],
+        summary: en ? "Voiceover script is not set yet" : "Закадровый текст ещё не задан",
+        items: [{ id: "script_text", label: en ? "Voiceover script" : "Закадровый текст", kind: "text", content: "" }],
         replaceMode: "text",
         viewMode: "voiceover_wide",
         textField: "script_text",
@@ -380,13 +459,15 @@ function computeNodeResult(
         return {
           hasResult: true,
           itemCount: ctx.frames.length,
-          summary: `Раскадровка готова (${ctx.frames.length} кадров)`,
-          items: [{ id: "split_row", label: "Разбивка", kind: "frames" }],
+          summary: en
+            ? `Storyboard is ready (${ctx.frames.length} frames)`
+            : `Раскадровка готова (${ctx.frames.length} кадров)`,
+          items: [{ id: "split_row", label: en ? "Breakdown" : "Разбивка", kind: "frames" }],
           replaceMode: "studio",
           viewMode: "xlsx_split_row",
         };
       }
-      return empty("Раскадровка ещё не создана", "studio", "xlsx_split_row");
+      return empty(en ? "Storyboard has not been created yet" : "Раскадровка ещё не создана", "studio", "xlsx_split_row");
     }
 
     case "scene_design":
@@ -395,13 +476,13 @@ function computeNodeResult(
         return {
           hasResult: true,
           itemCount: ctx.frames.length,
-          summary: "Сцены и атрибуты кадров (лист «план»)",
-          items: [{ id: "scene_design_row", label: "Сцены", kind: "frames" }],
+          summary: en ? "Scenes and frame attributes (sheet “plan”)" : "Сцены и атрибуты кадров (лист «план»)",
+          items: [{ id: "scene_design_row", label: en ? "Scenes" : "Сцены", kind: "frames" }],
           replaceMode: "studio",
           viewMode: "xlsx_split_row",
         };
       }
-      return empty("Сцены ещё не собраны", "studio", "xlsx_split_row");
+      return empty(en ? "Scenes have not been assembled yet" : "Сцены ещё не собраны", "studio", "xlsx_split_row");
     }
 
     case "sd_agent": {
@@ -409,13 +490,15 @@ function computeNodeResult(
         return {
           hasResult: true,
           itemCount: ctx.frames.length,
-          summary: "Срез агента лёг в staging-ячейки; кадры — после сборки",
-          items: [{ id: "sd_agent_row", label: "Агент сцен", kind: "frames" }],
+          summary: en
+            ? "Agent slice is in staging cells; frames will follow after assembly"
+            : "Срез агента лёг в staging-ячейки; кадры — после сборки",
+          items: [{ id: "sd_agent_row", label: en ? "Scene agent" : "Агент сцен", kind: "frames" }],
           replaceMode: "studio",
           viewMode: "xlsx_split_row",
         };
       }
-      return empty("Агент ещё не отработал", "studio", "xlsx_split_row");
+      return empty(en ? "Agent has not run yet" : "Агент ещё не отработал", "studio", "xlsx_split_row");
     }
 
     case "hero":
@@ -433,17 +516,22 @@ function computeNodeResult(
           ...item,
           content: item.content?.trim() || descriptions[i] || descriptions[0] || item.label,
         }));
-        return ready(enriched, `${items.length} reference персонажей`, "assets", "frame_images");
+        return ready(
+          enriched,
+          en ? `${items.length} character references` : `${items.length} reference персонажей`,
+          "assets",
+          "frame_images",
+        );
       }
       if ((project?.hero_descriptions?.length ?? 0) > 0) {
         return ready(
           (project?.hero_descriptions ?? []).map((d, i) => ({
             id: `hero_desc_${i}`,
-            label: `Персонаж ${i + 1}`,
+            label: en ? `Character ${i + 1}` : `Персонаж ${i + 1}`,
             kind: "text" as const,
             content: d,
           })),
-          "Описания персонажей без картинок",
+          en ? "Character descriptions without images" : "Описания персонажей без картинок",
           "assets",
         );
       }
@@ -455,25 +543,49 @@ function computeNodeResult(
           [
             {
               id: "hero_empty",
-              label: "Персонажи не требуются",
+              label: en ? "Characters are not required" : "Персонажи не требуются",
               kind: "text" as const,
-              content:
-                "В сценарии этого ролика нет персонажей (hero). Шаг успешно завершён — для создания видео персонаж не требуется.",
+              content: en
+                ? "This video's script has no characters (hero). The step completed successfully — no character is required to create the video."
+                : "В сценарии этого ролика нет персонажей (hero). Шаг успешно завершён — для создания видео персонаж не требуется.",
             },
           ],
-          "0 персонажей (не требуются для ролика)",
+          en ? "0 characters (not required for this video)" : "0 персонажей (не требуются для ролика)",
           "assets",
           "default",
         );
       }
-      return empty("Персонажи ещё не сгенерированы", "assets");
+      return empty(en ? "Characters have not been generated yet" : "Персонажи ещё не сгенерированы", "assets");
+    }
+
+    case "locations": {
+      const locationAssets = ctx.assets.filter((a) =>
+        a.kind === "location_reference" || /[/\\]backgrounds[/\\]topdown[/\\]/i.test(a.path ?? ""),
+      );
+      const items = dedupeResultItems([
+        ...artifactItems(ctx.artifacts.filter((a) => a.kind === "location_reference")),
+        ...assetItems(locationAssets),
+      ]);
+      return items.length
+        ? ready(items, en ? `${items.length} locations` : `${items.length} локаций`, "assets")
+        : empty(
+            en ? "Location references have not been generated yet" : "Референсы локаций ещё не сгенерированы",
+            "assets",
+          );
     }
 
     case "backgrounds": {
-      // Only the background owner: location_reference belongs exclusively to Locations.
-      const bgAssets = ctx.assets.filter((a) => a.kind === "background_reference");
+      // Фоны локаций: PNG в data/videos/<slug>/backgrounds/f0N.png лежат и
+      // артефактами background_reference, и файлами на диске. Показываем те же
+      // карточки с картинкой, что у персонажей, — владелец просил одинаковый
+      // интерфейс и механику («результаты как в персонажах»).
+      const isLocationReference = (a: { kind: string; path?: string | null }) =>
+        a.kind === "location_reference" || /[/\\]backgrounds[/\\]topdown[/\\]/i.test(a.path ?? "");
+      const isBgAsset = (a: ProjectAsset) =>
+        !isLocationReference(a) && (a.kind.includes("background") || /[/\\]backgrounds[/\\]/i.test(a.path ?? ""));
+      const bgAssets = ctx.assets.filter(isBgAsset);
       const bgItems = dedupeResultItems([
-        ...artifactItems(arts.filter((a) => a.kind === "background_reference")),
+        ...artifactItems(arts.filter((a) => a.kind.includes("background"))),
         ...assetItems(bgAssets),
       ]).sort((a, b) => {
         const code = (it: NodeResultItem) =>
@@ -493,7 +605,7 @@ function computeNodeResult(
           ? String((cachedStyle as Record<string, unknown>).name ?? "").trim()
           : "";
       const artifactStyleName = ctx.artifacts
-        .filter((a) => a.kind === "background_reference")
+        .filter((a) => a.kind.includes("background"))
         .map((a) => String((a.meta as Record<string, unknown> | undefined)?.style ?? "").trim())
         .find((name) => name.length > 0);
       const styleName = cachedStyleName || artifactStyleName || "";
@@ -502,18 +614,22 @@ function computeNodeResult(
           ? [
               {
                 id: "background_style",
-                label: "Стиль фонов",
+                label: en ? "Background style" : "Стиль фонов",
                 kind: "text",
-                content: `Стиль проекта: ${styleName}`,
+                content: en ? `Project style: ${styleName}` : `Стиль проекта: ${styleName}`,
               },
             ]
           : [];
         const summary = styleName
-          ? `${bgItems.length} фонов локаций · стиль ${styleName}`
-          : `${bgItems.length} фонов локаций`;
+          ? en
+            ? `${bgItems.length} location backgrounds · style ${styleName}`
+            : `${bgItems.length} фонов локаций · стиль ${styleName}`
+          : en
+            ? `${bgItems.length} location backgrounds`
+            : `${bgItems.length} фонов локаций`;
         return ready([...styleItems, ...bgItems], summary, "assets", "frame_images");
       }
-      return empty("Фоны ещё не сгенерированы", "assets", "frame_images");
+      return empty(en ? "Backgrounds have not been generated yet" : "Фоны ещё не сгенерированы", "assets", "frame_images");
     }
 
     case "items": {
@@ -546,24 +662,36 @@ function computeNodeResult(
             ? item.frameNumber
             : (m ? parseInt(m[1], 10) : i + 1);
           const descFromProject = descriptions[itemIdx - 1];
-          const text = item.content?.trim() || descFromProject || descriptions[i] || item.label;
+          const attrs = resolveItemAttrs(project ?? undefined, itemIdx);
+          const text =
+            composeItemText(attrs) ||
+            itemText(item.content) ||
+            itemText(descFromProject) ||
+            (en ? "Characteristics not saved" : "Характеристики не сохранены");
           return {
             ...item,
             content: text,
-            label: `Предмет ${itemIdx}: ${text}`,
+            label: en ? `Item ${itemIdx}: ${text}` : `Предмет ${itemIdx}: ${text}`,
           };
         });
-        return ready(enriched, `${items.length} reference предметов`, "assets", "frame_images");
+        return ready(
+          enriched,
+          en ? `${items.length} item references` : `${items.length} reference предметов`,
+          "assets",
+          "frame_images",
+        );
       }
       if ((project?.item_descriptions?.length ?? 0) > 0) {
         return ready(
           (project?.item_descriptions ?? []).map((d, i) => ({
             id: `item_desc_${i}`,
-            label: `Предмет ${i + 1}`,
+            label: en ? `Item ${i + 1}` : `Предмет ${i + 1}`,
             kind: "text" as const,
-            content: d,
+            content:
+              composeItemText(resolveItemAttrs(project ?? undefined, i + 1)) ||
+              (en ? "Characteristics not saved" : "Характеристики не сохранены"),
           })),
-          "Описания предметов без картинок",
+          en ? "Item descriptions without images" : "Описания предметов без картинок",
           "assets",
         );
       }
@@ -575,18 +703,19 @@ function computeNodeResult(
           [
             {
               id: "items_empty",
-              label: "Предметы не требуются",
+              label: en ? "Items are not required" : "Предметы не требуются",
               kind: "text" as const,
-              content:
-                "В сценарии этого ролика нет ключевых предметов (реквизита). Шаг успешно завершён — для создания видео предметы не требуются.\n\nЕсли хотите сгенерировать реквизит, добавьте описания предметов в свойствах ноды «Предметы» и запустите шаг снова.",
+              content: en
+                ? "This video's script has no key items (props). The step completed successfully — no items are required to create the video.\n\nIf you want to generate props, add item descriptions in the properties of the “Items” node and run the step again."
+                : "В сценарии этого ролика нет ключевых предметов (реквизита). Шаг успешно завершён — для создания видео предметы не требуются.\n\nЕсли хотите сгенерировать реквизит, добавьте описания предметов в свойствах ноды «Предметы» и запустите шаг ещё раз.",
             },
           ],
-          "0 предметов (не требуются для ролика)",
+          en ? "0 items (not required for this video)" : "0 предметов (не требуются для ролика)",
           "assets",
           "default",
         );
       }
-      return empty("Предметы ещё не сгенерированы", "assets");
+      return empty(en ? "Items have not been generated yet" : "Предметы ещё не сгенерированы", "assets");
     }
 
     case "excel_gpt":
@@ -602,13 +731,13 @@ function computeNodeResult(
           [
             {
               id: "shots_report",
-              label: "Отчёт кадров",
+              label: en ? "Frames report" : "Отчёт кадров",
               kind: "file",
               downloadUrl: url,
               previewUrl: url,
             },
           ],
-          "HTML-отчёт кадров + промты/QC",
+          en ? "HTML frames report + prompts/QC" : "HTML-отчёт кадров + промты/QC",
           "none",
           "html_report",
         );
@@ -656,7 +785,7 @@ function computeNodeResult(
         if (replyPreview) {
           items.push({
             id: "gpt_reply",
-            label: "Ответ GPT",
+            label: en ? "GPT reply" : "Ответ GPT",
             kind: "text",
             content: replyPreview,
           });
@@ -664,10 +793,16 @@ function computeNodeResult(
         return ready(
           items,
           snapName
-            ? `Снимок Excel: ${snapName}`
+            ? en
+              ? `Excel snapshot: ${snapName}`
+              : `Снимок Excel: ${snapName}`
             : hasReplyMeta
-              ? "Excel + ответ GPT"
-              : "Таблица Excel",
+              ? en
+                ? "Excel + GPT reply"
+                : "Excel + ответ GPT"
+              : en
+                ? "Excel spreadsheet"
+                : "Таблица Excel",
           "xlsx",
           "default",
         );
@@ -677,7 +812,7 @@ function computeNodeResult(
           [
             {
               id: "gpt_reply",
-              label: "Ответ GPT",
+              label: en ? "GPT reply" : "Ответ GPT",
               kind: "text",
               content: replyPreview,
             },
@@ -695,7 +830,7 @@ function computeNodeResult(
           items: [
             {
               id: "gpt_reply_path",
-              label: "Ответ GPT",
+              label: en ? "GPT reply" : "Ответ GPT",
               kind: "text",
               content: "",
             },
@@ -704,7 +839,7 @@ function computeNodeResult(
           viewMode: "default",
         };
       }
-      return empty("Оператор GPT ещё не запускался", "xlsx", "default");
+      return empty(en ? "GPT operator has not run yet" : "Оператор GPT ещё не запускался", "xlsx", "default");
     }
 
     case "image_prompts": {
@@ -713,35 +848,23 @@ function computeNodeResult(
         return ready(
           withPrompt.map((f) => ({
             id: `frame_${f.id}`,
-            label: `Кадр ${f.number}`,
+            label: en ? `Frame ${f.number}` : `Кадр ${f.number}`,
             kind: "text" as const,
             content: f.image_prompt,
             frameNumber: f.number,
           })),
-          `Промты картинок: ${withPrompt.length} кадров`,
+          en ? `Image prompts: ${withPrompt.length} frames` : `Промты картинок: ${withPrompt.length} кадров`,
           "studio",
           "frame_prompts",
         );
       }
-      return empty("Промты картинок ещё не готовы", "studio", "frame_prompts");
-    }
-
-    case "locations": {
-      const canonical = ctx.artifacts.filter(isCanonicalLocationArtifact);
-      const cards = artifactItems(canonical).map((item, index) => ({
-        ...item,
-        label: String(canonical[index].meta.location_code || item.label),
-        content: typeof canonical[index].meta.prompt === "string" ? canonical[index].meta.prompt as string : item.content,
-      }));
-      return cards.length
-        ? ready(cards, `${cards.length} локаций`, "assets", "frame_images")
-        : empty("Локации ещё не созданы", "assets", "frame_images");
+      return empty(en ? "Image prompts are not ready yet" : "Промты картинок ещё не готовы", "studio", "frame_prompts");
     }
 
     case "images":
     case "hitl_images": {
       const frameById = new Map(ctx.frames.map((f) => [f.id, f]));
-      const fromMedia = ctx.mediaImages.map((a) => {
+      const fromMedia = ctx.mediaImages.filter((a) => a.preview_url).map((a) => {
         const fr = a.frame_id != null ? frameById.get(a.frame_id) : undefined;
         const base = assetItems([a])[0];
         return {
@@ -754,11 +877,11 @@ function computeNodeResult(
       // показываем их, иначе остаётся старая раскладка по кадрам-сценам.
       const items = (fromArts.length >= fromMedia.length ? fromArts : fromMedia).filter(
         (i) => i.previewUrl,
-      );
+      ).sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
       if (items.length) {
-        return ready(items, `${items.length} картинок`, "assets", "frame_images");
+        return ready(items, en ? `${items.length} images` : `${items.length} картинок`, "assets", "frame_images");
       }
-      return empty("Картинки ещё не сгенерированы", "assets", "frame_images");
+      return empty(en ? "Images have not been generated yet" : "Картинки ещё не сгенерированы", "assets", "frame_images");
     }
 
     case "animation_prompts": {
@@ -774,18 +897,18 @@ function computeNodeResult(
         return ready(
           withPrompt.map((f) => ({
             id: `frame_${f.id}`,
-            label: `Кадр ${f.number}`,
+            label: en ? `Frame ${f.number}` : `Кадр ${f.number}`,
             kind: "text" as const,
             previewUrl: imgByFrameId.get(f.id) ?? null,
             content: f.animation_prompt,
             frameNumber: f.number,
           })),
-          `Промты анимации: ${withPrompt.length} кадров`,
+          en ? `Animation prompts: ${withPrompt.length} frames` : `Промты анимации: ${withPrompt.length} кадров`,
           "studio",
           "frame_prompts",
         );
       }
-      return empty("Промты анимации ещё не готовы", "studio", "frame_prompts");
+      return empty(en ? "Animation prompts are not ready yet" : "Промты анимации ещё не готовы", "studio", "frame_prompts");
     }
 
     case "videos":
@@ -794,9 +917,9 @@ function computeNodeResult(
       const fromArts = artifactItems(arts);
       const items = fromMedia.length ? fromMedia : fromArts;
       if (items.length) {
-        return ready(items, `${items.length} видео`, "assets", "frame_videos");
+        return ready(items, en ? `${items.length} videos` : `${items.length} видео`, "assets", "frame_videos");
       }
-      return empty("Видео ещё не сгенерированы", "assets", "frame_videos");
+      return empty(en ? "Videos have not been generated yet" : "Видео ещё не сгенерированы", "assets", "frame_videos");
     }
 
     case "audio": {
@@ -807,8 +930,10 @@ function computeNodeResult(
         ...artifactItems(arts),
         ...assetItems(audioAssets),
       ]);
-      if (items.length) return ready(items, `${items.length} аудио-файлов`, "assets");
-      return empty("Аудио ещё не сгенерировано", "assets");
+      if (items.length) {
+        return ready(items, en ? `${items.length} audio files` : `${items.length} аудио-файлов`, "assets");
+      }
+      return empty(en ? "Audio has not been generated yet" : "Аудио ещё не сгенерировано", "assets");
     }
 
     case "music": {
@@ -820,9 +945,9 @@ function computeNodeResult(
         ...assetItems(musicAssets),
       ]);
       if (items.length) {
-        return ready(items, `Музыка: ${items.length} файл(ов)`, "assets");
+        return ready(items, en ? `Music: ${items.length} file(s)` : `Музыка: ${items.length} файл(ов)`, "assets");
       }
-      return empty("Музыка ещё не сгенерирована", "assets");
+      return empty(en ? "Music has not been generated yet" : "Музыка ещё не сгенерирована", "assets");
     }
 
     case "sfx_plan": {
@@ -838,11 +963,17 @@ function computeNodeResult(
         return {
           hasResult: true,
           itemCount: count || 1,
-          summary: count ? `План звуков: ${count} событий` : "План звуков готов",
+          summary: count
+            ? en
+              ? `Sound plan: ${count} events`
+              : `План звуков: ${count} событий`
+            : en
+              ? "Sound plan is ready"
+              : "План звуков готов",
           items: [
             {
               id: "sfx_plan",
-              label: "План звуков (sfx_plan.json)",
+              label: en ? "Sound plan (sfx_plan.json)" : "План звуков (sfx_plan.json)",
               kind: "file",
               downloadUrl: sfxPlanAsset?.preview_url,
             },
@@ -851,7 +982,7 @@ function computeNodeResult(
           viewMode: "sfx_plan",
         };
       }
-      return empty("План звуков ещё не составлен", "studio");
+      return empty(en ? "Sound plan has not been made yet" : "План звуков ещё не составлен", "studio");
     }
 
     case "sfx":
@@ -871,7 +1002,7 @@ function computeNodeResult(
         return {
           hasResult: true,
           itemCount: items.length,
-          summary: `Звуки: ${items.length} файл(ов)`,
+          summary: en ? `Sounds: ${items.length} file(s)` : `Звуки: ${items.length} файл(ов)`,
           items,
           replaceMode: "assets",
           viewMode: "sfx_gen",
@@ -880,7 +1011,13 @@ function computeNodeResult(
       return {
         hasResult: sfxGenerated,
         itemCount: 0,
-        summary: sfxGenerated ? "Звуки сгенерированы" : "Звуки ещё не сгенерированы",
+        summary: sfxGenerated
+          ? en
+            ? "Sounds generated"
+            : "Звуки сгенерированы"
+          : en
+            ? "Sounds have not been generated yet"
+            : "Звуки ещё не сгенерированы",
         items: [],
         replaceMode: "assets",
         viewMode: "sfx_gen",
@@ -892,18 +1029,20 @@ function computeNodeResult(
       const finalArts = artifactItems(arts);
       const finalAssets = ctx.assets.filter((a) => a.kind.includes("final"));
       const items = dedupeResultItems([...finalArts, ...assetItems(finalAssets)]);
-      if (items.length) return ready(items, "Финальный ролик готов", "assets");
+      if (items.length) {
+        return ready(items, en ? "Final video is ready" : "Финальный ролик готов", "assets");
+      }
       if (project?.status === "assembled") {
         return {
           hasResult: true,
           itemCount: 0,
-          summary: "Сборка завершена",
+          summary: en ? "Assembly completed" : "Сборка завершена",
           items: [],
           replaceMode: "assets",
           viewMode: "default",
         };
       }
-      return empty("Финальный ролик ещё не собран", "assets");
+      return empty(en ? "Final video has not been assembled yet" : "Финальный ролик ещё не собран", "assets");
     }
 
     case "publish": {
@@ -911,13 +1050,13 @@ function computeNodeResult(
         return {
           hasResult: true,
           itemCount: 0,
-          summary: "Опубликовано",
+          summary: en ? "Published" : "Опубликовано",
           items: [],
           replaceMode: "none",
           viewMode: "default",
         };
       }
-      return empty("В разработке", "none");
+      return empty(en ? "In progress" : "В разработке", "none");
     }
 
     default: {
@@ -925,8 +1064,10 @@ function computeNodeResult(
         return computeNodeResult("enrich_1", ctx, nodeKey);
       }
       const generic = artifactItems(filterArtifacts(ctx.artifacts, nodeType)).slice(0, 8);
-      if (generic.length) return ready(generic, `${generic.length} артефактов`, "studio");
-      return empty("Результата пока нет", "none");
+      if (generic.length) {
+        return ready(generic, en ? `${generic.length} artifacts` : `${generic.length} артефактов`, "studio");
+      }
+      return empty(en ? "No result yet" : "Результата пока нет", "none");
     }
   }
 }

@@ -39,6 +39,8 @@ SPEECH_REPLICA_KEYS: tuple[str, ...] = ("кто", "текст", "эмоция")
 SPEECH_MAX_REPLICAS = 6
 #: Код фона: f01, f02… (Entity(type="background", code="f0N")).
 SCENE_BACKGROUND_CODE_RE = re.compile(r"^f\d{2,}$")
+#: Код предмета: p01, p02… (Entity(type="prop", code="p0N")).
+ITEM_CODE_RE = re.compile(r"^p\d{2,}$")
 #: attrs фона ровно по контракту (порядок как в CONTRACT.md §3).
 #: ``статисты`` (кто стоит на фоне с индивидуальным «где») и ``перемещения``
 #: (кто движется: откуда → куда) — новые поля П5, необязательные.
@@ -382,11 +384,48 @@ async def load_characters(session: AsyncSession, project: Project) -> dict[str, 
             "id": code,
             "имя": str(en.name or attrs.get("имя") or ""),
             "внешность": str(attrs.get("внешность") or attrs.get("look") or ""),
+            "размер": str(
+                attrs.get("размер")
+                or attrs.get("size")
+                or attrs.get("высота")
+                or attrs.get("height")
+                or ""
+            ),
             "одежда": str(attrs.get("одежда") or attrs.get("clothes") or ""),
             "характер": str(attrs.get("характер") or attrs.get("char") or ""),
             "правила": str(attrs.get("правила") or attrs.get("rules") or ""),
             "voice_prompt": str(attrs.get("voice_prompt") or ""),
             "voice_id": str(attrs.get("voice_id") or ""),
+        }
+    return by_code
+
+
+async def load_props(session: AsyncSession, project: Project) -> dict[str, dict[str, Any]]:
+    """Реестр предметов ``p01…`` из Entity(type="prop") для описаний референсов."""
+    from app.services.db_v2 import entity_is_archived
+
+    rows = list(
+        (
+            await session.execute(
+                select(Entity).where(Entity.project_id == project.id, Entity.type == "prop")
+            )
+        ).scalars()
+    )
+    by_code: dict[str, dict[str, Any]] = {}
+    for en in rows:
+        code = str(en.code or "").strip()
+        if not code or entity_is_archived(en):
+            continue
+        attrs = en.attrs if isinstance(en.attrs, dict) else {}
+        by_code[code] = {
+            "id": code,
+            "имя": str(en.name or attrs.get("имя") or ""),
+            "описание": str(
+                attrs.get("описание")
+                or attrs.get("description")
+                or attrs.get("внешность")
+                or ""
+            ),
         }
     return by_code
 
@@ -545,6 +584,63 @@ async def archive_characters_not_in(
         ).scalars()
     )
     archived = 0
+    archived_codes: set[str] = set()
+    for entity in rows:
+        code = str(entity.code or "").strip()
+        if not code or code in keep or entity_is_archived(entity):
+            continue
+        attrs = dict(entity.attrs or {})
+        attrs["archived"] = True
+        attrs["inactive"] = True
+        entity.attrs = attrs
+        archived_codes.add(code.lower())
+        archived += 1
+    if archived_codes:
+        meta = dict(project.meta or {}) if isinstance(project.meta, dict) else {}
+        cfg = meta.get("excel_hero")
+        if isinstance(cfg, dict) and isinstance(cfg.get("characters"), list):
+            kept = [
+                c
+                for c in cfg["characters"]
+                if not (
+                    isinstance(c, dict)
+                    and str(c.get("id") or "").strip().lower() in archived_codes
+                )
+            ]
+            if len(kept) != len(cfg["characters"]):
+                meta["excel_hero"] = {**cfg, "characters": kept}
+                project.meta = meta
+                from sqlalchemy.orm.attributes import flag_modified
+
+                flag_modified(project, "meta")
+    return archived
+
+
+async def archive_items_not_in(
+    session: AsyncSession,
+    project: Project,
+    codes: set[str],
+) -> int:
+    """Пометить архивом предметы, которых нет в новом реестре.
+
+    Нужно полному перезапуску «Предметов»: старые карточки не должны
+    оставаться активными, пока новая попытка не завершилась. Повторный
+    ``upsert_items`` перезаписывает attrs и снимает архивные флаги.
+    """
+    from app.services.db_v2 import entity_is_archived
+
+    keep = {str(code or "").strip() for code in codes if str(code or "").strip()}
+    rows = list(
+        (
+            await session.execute(
+                select(Entity).where(
+                    Entity.project_id == project.id,
+                    Entity.type.in_(["prop", "item"]),
+                )
+            )
+        ).scalars()
+    )
+    archived = 0
     for entity in rows:
         code = str(entity.code or "").strip()
         if not code or code in keep or entity_is_archived(entity):
@@ -555,6 +651,118 @@ async def archive_characters_not_in(
         entity.attrs = attrs
         archived += 1
     return archived
+
+
+def _normalize_item_card(raw: Any) -> dict[str, Any]:
+    """Карточка предмета из ответа «Предметов» → название/описание/кадры."""
+    if not isinstance(raw, dict):
+        raise ApplyOpsError("items: каждый элемент — объект")
+    name = str(raw.get("название") or raw.get("name") or raw.get("item") or "").strip()
+    description = str(
+        raw.get("описание")
+        or raw.get("description")
+        or raw.get("внешность")
+        or raw.get("look")
+        or ""
+    ).strip()
+    if not name:
+        raise ApplyOpsError("items: пустое название предмета")
+    if not description:
+        raise ApplyOpsError(f"items: у предмета {name!r} пустое описание")
+    frames_raw = raw.get("кадры") or raw.get("frames") or []
+    if isinstance(frames_raw, str):
+        frames_raw = re.split(r"[,;\n]", frames_raw)
+    if not isinstance(frames_raw, (list, tuple)):
+        frames_raw = []
+    frames = [str(value).strip() for value in frames_raw if str(value).strip()]
+    return {"name": name, "description": description, "frames": frames}
+
+
+async def upsert_items(
+    session: AsyncSession,
+    project: Project,
+    items: list[Any],
+) -> int:
+    """Записать реестр предметов p01…: Entity(prop) + ``project.item_descriptions``.
+
+    Описания — тот же формат ``«название — описание»``, который читает шаг
+    «Предметы» (генерация картинок): порядок записей = ``predmet1..N``.
+    Старые карточки, которых нет в новом реестре, уходят в архив. Транзакцию
+    не коммитит.
+    """
+    from sqlalchemy.orm.attributes import flag_modified
+
+    from app.services.db_v2 import entity_is_archived
+
+    if not isinstance(items, list):
+        raise ApplyOpsError("items: нужен список")
+    cards: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw in items:
+        card = _normalize_item_card(raw)
+        key = card["name"].casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        cards.append(card)
+    if not cards:
+        raise ApplyOpsError("items: пустой список предметов")
+
+    rows = list(
+        (
+            await session.execute(
+                select(Entity).where(
+                    Entity.project_id == project.id,
+                    Entity.type.in_(["prop", "item"]),
+                )
+            )
+        ).scalars()
+    )
+    by_code = {str(en.code or "").strip(): en for en in rows if en.code}
+    max_key = max((float(en.sort_key or 0) for en in rows), default=0.0)
+    keep_codes: set[str] = set()
+    for index, card in enumerate(cards, start=1):
+        code = f"p{index:02d}"
+        keep_codes.add(code)
+        attrs = {
+            "description": card["description"],
+            "описание": card["description"],
+            "кадры": list(card["frames"]),
+            "кадров": len(card["frames"]),
+        }
+        entity = by_code.get(code)
+        if entity is None:
+            max_key += 10.0
+            entity = Entity(
+                project_id=project.id,
+                type="prop",
+                code=code,
+                name=card["name"],
+                attrs=attrs,
+                sort_key=max_key,
+            )
+            session.add(entity)
+            by_code[code] = entity
+        else:
+            entity.type = "prop"
+            entity.name = card["name"]
+            entity.attrs = attrs
+
+    for entity in rows:
+        code = str(entity.code or "").strip()
+        if not code or code in keep_codes or entity_is_archived(entity):
+            continue
+        attrs = dict(entity.attrs or {})
+        attrs["archived"] = True
+        attrs["inactive"] = True
+        entity.attrs = attrs
+
+    project.item_descriptions = [
+        f"{card['name']} — {card['description']}" for card in cards
+    ]
+    flag_modified(project, "item_descriptions")
+    await session.flush()
+    return len(cards)
 
 
 async def write_scene_attrs(
@@ -569,6 +777,8 @@ async def write_scene_attrs(
     ищем по uuid в проекте, чужой/несуществующий uuid — отказ. Транзакцию
     не коммитит.
     """
+    from sqlalchemy.orm.attributes import flag_modified
+
     uuid = str(scene_uuid or "").strip()
     if not uuid:
         raise ApplyOpsError("plan_cinema: нужен scene_uuid")
@@ -592,6 +802,10 @@ async def write_scene_attrs(
         else:
             attrs[str(key)] = value
     fr.attrs = attrs
+    # Вложенные изменения JSON-поля (например, required_text шота) могли
+    # произойти in-place в shallow-копии карточки. Явно помечаем attrs, иначе
+    # ORM может не увидеть разницу и не записать правку.
+    flag_modified(fr, "attrs")
     await session.flush()
 
 

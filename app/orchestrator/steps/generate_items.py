@@ -7,9 +7,9 @@ hero_reference, то 4b делает item_reference. Логика проще, ч
 Источник списка предметов: `project.item_descriptions: list[str]`, а если он
 пуст — сущности `Entity(type="prop"|"item")` того же проекта (их описания
 переезжают в `item_descriptions`, чтобы дальше был один источник). Если нет и
-сущностей — предметы собираются из карточек сцен «Кино по плану»: берутся
-только те вещи, которые используются минимум в двух кадрах, и рядом с каждой
-сохраняются кадры её появления (`attrs["кадры"]`).
+сущностей — предметы собираются из карточек сцен «Кино по плану»: берутся все
+уникальные вещи, включая одиночные, и рядом с каждой сохраняются кадры её
+появления (`attrs["кадры"]`).
 По одному непустому описанию = один сгенерированный предмет.
 Файлы кладутся в `data/videos/<slug>/items/predmet<N>_<uuid>.png`,
 где N — 1-based индекс предмета.
@@ -21,7 +21,10 @@ hero_ready (предметы опциональны), юзер правит оп
 
 from __future__ import annotations
 
+import asyncio
+import os
 import re
+import shutil
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any
@@ -55,10 +58,10 @@ from app.generation_options import (
 )
 from app.models import Artifact, ArtifactKind, Entity, Frame, Project, ProjectStatus
 from app.services.gpt_client import get_gpt_client
-from app.services.img_streams import acquire_image_slot
+from app.services.img_streams import acquire_image_slot, get_img_streams
 from app.services.outsee_retry import generate_image_with_retries
 from app.services.prompt_library import get_project_prompt
-from app.services.step_cancel import raise_if_cancelled
+from app.services.step_cancel import StepCancelledError, raise_if_cancelled
 
 # Aspect ratio и Relax для предметов — как у hero (16:9 + Relax), потому
 # что предметы тоже идут как реф-листы.
@@ -105,11 +108,111 @@ async def _existing_item_indices(session: AsyncSession, project: Project) -> set
     return out
 
 
+def _item_description_label(text: str) -> str:
+    """Имя предмета в начале описания ``Экран — ...`` (до тире/двоеточия)."""
+    return re.split(r"\s+[—–-]\s+|:\s*", (text or "").strip(), maxsplit=1)[0].strip().casefold()
+
+
+async def _publish_item_aliases(session: AsyncSession, project: Project) -> int:
+    """Выложить актуальные item_reference как ``items/<pNN>.png``.
+
+    «Картинки» v2 требуют имена pNN из карточек шотов, а шаг «Предметы»
+    исторически кладёт файлы ``predmetN_<uuid>.png``. Без алиасов сгенерированный
+    предмет не находится, и «Картинки» пропускают весь шот. Соответствие ищем по
+    имени предмета в описании, а не по номеру индекса: порядок описаний мог
+    меняться. Старые pNN-файлы перезаписываются только актуальным артефактом.
+    """
+    from pathlib import Path
+
+    items_dir = project.data_dir / "items"
+    if not items_dir.is_dir():
+        return 0
+    props = (
+        (
+            await session.execute(
+                select(Entity)
+                .where(
+                    Entity.project_id == project.id,
+                    Entity.type.in_(["prop", "item"]),
+                )
+                .order_by(Entity.sort_key, Entity.id)
+                .execution_options(populate_existing=True)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    code_by_name: dict[str, str] = {}
+    for entity in props:
+        code = str(entity.code or "").strip()
+        name = str(entity.name or "").strip().casefold()
+        if name and re.fullmatch(r"[pi]\d{2,}", code):
+            code_by_name[name] = code
+    if not code_by_name:
+        return 0
+
+    artifacts = (
+        (
+            await session.execute(
+                select(Artifact)
+                .where(
+                    Artifact.project_id == project.id,
+                    Artifact.kind == ArtifactKind.item_reference,
+                )
+                .order_by(desc(Artifact.id))
+                .execution_options(populate_existing=True)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    latest: dict[int, tuple[Path, str]] = {}
+    for artifact in artifacts:
+        meta = artifact.meta or {}
+        index = meta.get("item_index")
+        if not isinstance(index, int) or index in latest:
+            continue
+        path = Path(str(artifact.path or ""))
+        try:
+            if not path.is_file() or path.stat().st_size <= 32:
+                continue
+        except OSError:
+            continue
+        latest[index] = (path, str(meta.get("description") or ""))
+
+    published = 0
+    for _, (source, description) in sorted(latest.items()):
+        code = code_by_name.get(_item_description_label(description))
+        if not code:
+            continue
+        target = items_dir / f"{code}.png"
+        try:
+            if target.resolve() == source.resolve():
+                continue
+            tmp = target.with_name(target.name + ".alias.tmp")
+            shutil.copyfile(source, tmp)
+            os.replace(tmp, target)
+            published += 1
+        except OSError as exc:
+            logger.warning(
+                "[#{}] items: не удалось выложить {} → {}: {}",
+                project.id,
+                source,
+                target,
+                exc,
+            )
+    if published:
+        logger.info("[#{}] items: выложено pNN-ссылок: {}", project.id, published)
+    return published
+
+
 #: Сколько кадров должны использовать вещь, чтобы она попала в реестр предметов.
-MIN_PROP_FRAMES = 2
+#: Берём каждую уникальную вещь из карточек сцен, даже если она встречается
+#: один раз: иначе «Предметы» теряли половину реквизита ролика.
+MIN_PROP_FRAMES = 1
 #: Сколько предметов максимум заводим за прогон: каждый — отдельная картинка,
-#: то есть деньги.
-MAX_PROPS = 8
+#: то есть деньги. Потолок только страхует модель от бесконечного списка.
+MAX_PROPS = 50
 
 #: Промт по умолчанию для разбора раскадровки. Живёт в коде, потому что
 #: библиотеки промтов на сервере может не быть вовсе.
@@ -155,9 +258,6 @@ _SCENERY_MARKERS = (
 #: Строка списка: «- », «* », «1. », «1) ».
 _BULLET_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(.*\S)\s*$")
 _FRAME_SPLIT_RE = re.compile(r"[,;]")
-#: Код предмета из «Шотов» (``p01``): имени вещи в нём нет, поэтому в реестр
-#: имя-код не идёт — иначе реф-лист рисует «p01» вместо «повестки».
-_PROP_CODE_RE = re.compile(r"^p\d{1,3}$", re.IGNORECASE)
 
 
 def _prop_name(value: Any) -> str:
@@ -174,54 +274,38 @@ def is_scenery(name: str) -> bool:
     return any(marker in low for marker in _SCENERY_MARKERS)
 
 
-def _scene_label(card: dict[str, Any], index: int) -> str:
-    """Подпись сцены для реестра кадров.
-
-    Карточки «Кино по плану» нового флоу пишут ``id_плана`` (``P8``) вместо
-    ``номер``: без запасного варианта все сцены получали одну подпись «сцена»,
-    сквозные предметы теряли второй кадр и в реестр не попадали вовсе.
-    """
-    scene_no = str(card.get("номер") or "").strip()
-    if not scene_no:
-        plan_ids = card.get("id_плана")
-        if isinstance(plan_ids, (list, tuple)) and plan_ids:
-            scene_no = str(plan_ids[0] or "").strip()
-        if not scene_no:
-            scene_no = f"#{index + 1}"
-    return f"сцена {scene_no}"
-
-
 def _prop_usage_from_cards(cards: list[Any]) -> dict[str, dict[str, Any]]:
     """Предмет → кадры, где он появляется, и его вид (из карточек сцен).
 
-    «Сцены по плану» несут сквозные предметы в поле ``предметы`` карточки, а
-    «Шоты» — в ``предметы`` каждого кадра внутри ``кадры``. В реестр идут только
-    вещи, которые используются не меньше чем в двух кадрах (владелец
-    22.11.2026): одиночный реквизит реф-листа не заводит, а кадры использования
-    сохраняем рядом с предметом — видно, где он снимается.
+    «Сцены по плану» несут предметы в поле ``предметы`` карточки, а «Шоты» —
+    в ``предметы`` каждого кадра внутри ``кадры``. В реестр идут все уникальные
+    вещи, включая одиночный реквизит, а кадры использования сохраняем рядом с
+    предметом — видно, где он снимается. ``MIN_PROP_FRAMES`` оставлен как
+    нижний порог (сейчас 1).
     """
     usage: dict[str, dict[str, str]] = {}
     display: dict[str, str] = {}
 
     def push(value: Any, label: str) -> None:
         name = _prop_name(value)
-        if not name or _PROP_CODE_RE.match(name):
+        if not name:
             return
         key = name.casefold()
         display.setdefault(key, name)
         usage.setdefault(key, {}).setdefault(label, name)
 
-    for index, card in enumerate(cards):
+    for card in cards:
         if not isinstance(card, dict):
             continue
-        scene_label = _scene_label(card, index)
+        scene_no = str(card.get("номер") or "").strip()
+        scene_label = f"сцена {scene_no}" if scene_no else "сцена"
         for value in card.get("предметы") or []:
             push(value, scene_label)
         for shot in card.get("кадры") or []:
             if not isinstance(shot, dict):
                 continue
             shot_no = str(shot.get("номер") or shot.get("порядок") or "").strip()
-            frame_label = f"{scene_label}, кадр {shot_no}" if shot_no else scene_label
+            frame_label = f"сцена {scene_no}, кадр {shot_no}" if shot_no else scene_label
             for value in shot.get("предметы") or []:
                 push(value, frame_label)
 
@@ -301,6 +385,9 @@ async def _extract_props_from_frames(
     prompt = PROPS_EXTRACT_PROMPT.replace("{max_props}", str(MAX_PROPS)).replace(
         "{frames}", digest
     )
+    from app.services.video_style_prompts import append_image_style_prompt
+
+    prompt = append_image_style_prompt(project, prompt, "items")
     try:
         reply = await get_gpt_client().ask_fresh(prompt, project_id=project.id)
     except Exception as exc:  # noqa: BLE001
@@ -362,7 +449,13 @@ async def _pk_scene_cards(session: AsyncSession, project: Project) -> list[dict[
             continue
         if attrs.get("удалён"):
             continue
-        cards.append(attrs)
+        card = dict(attrs)
+        # У карточек «Кино по плану» нет номера сцены в attrs — берём номер
+        # кадра. Иначе все сцены схлопываются в один ярлык «сцена» и
+        # _prop_usage_from_cards не может посчитать, где предмет уже был.
+        if not card.get("номер"):
+            card["номер"] = frame.number
+        cards.append(card)
     return cards
 
 
@@ -448,12 +541,14 @@ async def _resolve_item_descriptions(session: AsyncSession, project: Project) ->
     Состав предметов заводят сущностями (тот же источник, что и каст), поле
     проекта заполняют руками, а «Кино по плану» кладёт предметы в карточки сцен.
     Если в карточках пусто (короткая карточка их не пишет), кадры разбирает
-    модель: в реестр идут вещи, видимые минимум в двух кадрах, вместе с кадрами.
-    Что нашли, переносим в поле проекта, чтобы дальше по шагу был один источник.
+    модель: в реестр идут найденные предметы вместе с кадрами. Что нашли,
+    переносим в поле проекта, чтобы дальше по шагу был один источник.
     """
     raw = list(project.item_descriptions or [])
     descriptions = [d.strip() for d in raw if isinstance(d, str) and d.strip()]
-    if descriptions:
+    # Registry codes are references, never visual descriptions.
+    has_codes = any(re.fullmatch(r"p\d+", d, re.IGNORECASE) for d in descriptions)
+    if descriptions and not has_codes:
         return descriptions
 
     try:
@@ -475,13 +570,46 @@ async def _resolve_item_descriptions(session: AsyncSession, project: Project) ->
         logger.debug("[#{}] items: Entity fallback failed: {}", project.id, exc)
         ents = []
 
-    for e in ents:
-        attrs = e.attrs or {}
-        desc_val = str(attrs.get("description") or attrs.get("описание") or "").strip()
-        name_val = (e.name or "").strip()
-        text = f"{name_val}: {desc_val}" if name_val and desc_val else (desc_val or name_val)
-        if text and text not in descriptions:
-            descriptions.append(text)
+    def entity_description(entity: Entity) -> str:
+        attrs = entity.attrs or {}
+        detail = str(attrs.get("description") or attrs.get("описание") or "").strip()
+        name = (entity.name or "").strip()
+        if re.fullmatch(r"p\d+", name, re.IGNORECASE):
+            name = ""
+        return f"{name}: {detail}" if name and detail else (detail or name)
+
+    if has_codes:
+        by_code = {str(e.code or "").casefold(): e for e in ents}
+        resolved = []
+        unresolved = False
+        for value in descriptions:
+            if re.fullmatch(r"p\d+", value, re.IGNORECASE):
+                entity = by_code.get(value.casefold())
+                text = entity_description(entity) if entity is not None else ""
+                if not text:
+                    unresolved = True
+                else:
+                    resolved.append(text)
+            else:
+                resolved.append(value)
+        if unresolved:
+            if await _existing_item_indices(session, project):
+                raise ValueError(
+                    "items: коды без описаний уже имеют референсы; очистите результаты "
+                    "шага перед повторным извлечением, чтобы не перепутать predmetN"
+                )
+            # Re-extract only a fresh step: existing positional references stay intact.
+            cards = await _pk_scene_cards(session, project)
+            props = _prop_usage_from_cards(cards) or await _extract_props_from_frames(project, cards)
+            if not props or any(re.fullmatch(r"p\d+", name, re.IGNORECASE) for name in props):
+                raise ValueError("items: коды предметов не имеют описаний; заполните характеристики и повторите шаг")
+            return await _write_props(session, project, props)
+        descriptions = resolved
+    else:
+        for e in ents:
+            text = entity_description(e)
+            if text and text not in descriptions:
+                descriptions.append(text)
 
     if descriptions:
         project.item_descriptions = descriptions
@@ -499,16 +627,15 @@ async def _resolve_item_descriptions(session: AsyncSession, project: Project) ->
     if usage:
         descriptions = await _write_props(session, project, usage)
         logger.info(
-            "[#{}] items: предметы из карточек сцен, минимум {} кадра: {}",
+            "[#{}] items: предметы из карточек сцен ({} шт.): {}",
             project.id,
-            MIN_PROP_FRAMES,
+            len(usage),
             "; ".join(f"{n} — {', '.join(d['frames'])}" for n, d in usage.items())[:600],
         )
         return descriptions
 
     # В карточках предметов нет — короткая карточка сцены их не пишет. Разбираем
-    # сами кадры: годятся вещи, которые видны минимум в двух кадрах, и рядом с
-    # каждой сохраняем кадры её появления.
+    # сами кадры и рядом с каждой вещью сохраняем кадры её появления.
     extracted = await _extract_props_from_frames(project, cards)
     if not extracted:
         return []
@@ -520,13 +647,148 @@ def _items_style_prompt(project: Project) -> str:
     Если ничего не выбрано/нет файла — пустая строка (юзер должен
     положить хотя бы default.md)."""
     try:
-        return get_project_prompt(project, "items").strip()
+        from app.services.item_image_prompt import validate_item_master
+
+        return validate_item_master(get_project_prompt(project, "items").strip())
     except FileNotFoundError:
         logger.warning(
             "[#{}] items: стиля предметов нет ни в базе, ни на диске — генерирую из описаний без стиля",
             project.id,
         )
         return ""
+
+
+async def _build_item_prompt(project: Project, idx: int, desc_text: str, style: str) -> str:
+    overrides = (project.meta or {}).get("item_prompt_overrides") or {}
+    override = str(overrides.get(f"predmet{idx}") or "").strip() if isinstance(overrides, dict) else ""
+    full_prompt = override or (
+        (style + "\n\n---\n\n" if style else "") + f"Описание предмета (predmet{idx}): {desc_text}"
+    )
+    if not override:
+        from app.services.item_image_prompt import prepare_item_image_prompt
+
+        full_prompt = await prepare_item_image_prompt(project, full_prompt)
+    return full_prompt
+
+
+def _make_item_artifact(
+    project_id: int,
+    idx: int,
+    desc_text: str,
+    full_prompt: str,
+    file_path: Any,
+) -> Artifact:
+    return Artifact(
+        project_id=project_id,
+        frame_id=None,
+        kind=ArtifactKind.item_reference,
+        uuid=uuid.uuid4().hex,
+        path=str(file_path),
+        meta={
+            "item_index": idx,
+            "item_id": f"predmet{idx}",
+            "description": desc_text,
+            "prompt": full_prompt,
+        },
+    )
+
+
+async def _store_item_artifact(
+    session: AsyncSession,
+    project: Project,
+    idx: int,
+    desc_text: str,
+    full_prompt: str,
+    file_path: Any,
+) -> None:
+    session.add(_make_item_artifact(project.id, idx, desc_text, full_prompt, file_path))
+    await session.flush()
+    # Каждый готовый предмет сразу фиксируем: прогресс ноды считается
+    # по артефактам в отдельной сессии. Иначе счётчик не растёт до конца
+    # шага, а после STOP пропадает уже оплаченная картинка.
+    await session.commit()
+    await session.refresh(project)
+    from app.services.node_sheet_check import notify_new_image
+
+    notify_new_image(project.id, "items", f"item:predmet{idx}")
+    logger.info(
+        "[#{}] items: predmet{} → {}",
+        project.id,
+        idx,
+        file_path,
+    )
+
+
+async def _generate_item_job(
+    project_id: int,
+    idx: int,
+    desc_text: str,
+    style: str,
+) -> None:
+    """Один предмет в отдельной сессии: так работают потоки img_streams 2..4."""
+    from app.db import SessionLocal
+
+    async with SessionLocal() as session:
+        project = await session.get(Project, project_id)
+        if project is None:
+            raise RuntimeError(f"items: проект #{project_id} исчез во время генерации")
+        raise_if_cancelled(project_id)
+        if project.status is not ProjectStatus.generating_items:
+            return
+        full_prompt = await _build_item_prompt(project, idx, desc_text, style)
+        result = await render_item(project, idx, full_prompt, preserve_prompt=True)
+        await _store_item_artifact(session, project, idx, desc_text, full_prompt, result.file_path)
+
+
+async def render_item(project: Project, idx: int, full_prompt: str, *, preserve_prompt: bool = False):
+    """Один предмет тем же провайдером и настройками, что у шага items."""
+    from app.services.item_image_prompt import is_item_documentation
+    from app.services.vibecode_catalog import resolve_node_media_settings
+
+    if is_item_documentation(full_prompt):
+        raise ValueError("items: сохранён служебный индекс; повторите шаг с рабочим мастер-промптом")
+    media = resolve_node_media_settings(project, node_type="items")
+    img_gid = media["image_generator_id"]
+    img_gen = IMAGE_GENERATORS_BY_ID.get(img_gid)
+    ir = IMAGE_RESOLUTIONS_BY_ID.get(media["resolution_id"])
+    quality_slug = media["quality_slug"]
+    # items historically force square; нода может задать своё соотношение.
+    item_aspect = media["aspect_slug"] or ITEM_ASPECT_RATIO
+
+    out_dir = project.data_dir / "items"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    short_uuid = uuid.uuid4().hex[:8]
+    file_name = f"predmet{idx}_{short_uuid}.png"
+    out_path = out_dir / file_name
+    prompt_id_prefix = f"[ID: P{project.id}-ITEM{idx}-{short_uuid}]"
+
+    # Chrome — только если нет HTTP-провайдера (см. image_transport).
+    async with _optional_browser(need_cdp=not http_image_primary()) as bs:
+        outsee = OutseeBot(bs) if bs is not None else None
+        gpt = get_gpt_client()
+        # Слот общего пула провайдера: предметы идут наравне с
+        # кадрами и героем, иначе шаг обходит лимит параллели.
+        async with acquire_image_slot():
+            result = await generate_image_with_retries(
+                outsee,
+                gpt,
+                prompt=full_prompt,
+                out_path=out_path,
+                max_attempts_per_prompt=3,
+                gpt_rewrite=not preserve_prompt,
+                preserve_prompt=preserve_prompt,
+                aspect_ratio=item_aspect,
+                model_slug=img_gen.outsee_slug if img_gen else None,
+                resolution=ir.outsee_slug if ir else None,
+                quality=quality_slug,
+                relax=ITEM_RELAX,
+                prompt_id_prefix=prompt_id_prefix,
+                reference_image=None,
+                timeout=600,
+                project_id=project.id,
+            )
+    return result
+
 
 
 async def run(session: AsyncSession, project: Project, bot: Any = None) -> None:
@@ -562,116 +824,160 @@ async def run(session: AsyncSession, project: Project, bot: Any = None) -> None:
         await session.flush()
         return
 
+    # Пока идёт долгая генерация картинок, UI читает состав предметов и
+    # считает прогресс ноды из другой сессии. Закрываем транзакцию сразу
+    # после извлечения: иначе item_descriptions и Entity(prop) скрыты до
+    # конца шага, нода выглядит пустой, а процент остаётся на нуле.
+    await session.commit()
+    await session.refresh(project)
+    if project.status is not ProjectStatus.generating_items:
+        logger.info(
+            "[#{}] items: статус уже {} — генерацию не начинаю",
+            project.id,
+            project.status.value,
+        )
+        return
+
     style = _items_style_prompt(project)
-    from app.services.vibecode_catalog import resolve_node_media_settings
-
-    media = resolve_node_media_settings(project, node_type="items")
-    img_gid = media["image_generator_id"]
-    img_gen = IMAGE_GENERATORS_BY_ID.get(img_gid)
-    ir = IMAGE_RESOLUTIONS_BY_ID.get(media["resolution_id"])
-    quality_slug = media["quality_slug"]
-    # items historically force square; нода может задать своё соотношение.
-    item_aspect = media["aspect_slug"] or ITEM_ASPECT_RATIO
-
     already_done = await _existing_item_indices(session, project)
     out_dir = project.data_dir / "items"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Идём по предметам последовательно, пропускаем уже сгенерированные.
-    for idx, desc_text in enumerate(descriptions, start=1):
-        raise_if_cancelled(project.id)
-        if idx in already_done:
-            logger.info(
-                "[#{}] items: predmet{} уже есть, пропускаю",
-                project.id,
-                idx,
-            )
-            continue
+    pending = [
+        idx for idx in range(1, len(descriptions) + 1) if idx not in already_done
+    ]
+    for idx in sorted(i for i in already_done if 1 <= i <= len(descriptions)):
         logger.info(
-            "[#{}] items: предмет {}/{} — '{}'",
+            "[#{}] items: predmet{} уже есть, пропускаю",
             project.id,
             idx,
-            len(descriptions),
-            desc_text[:60],
         )
 
-        full_prompt = (
-            style + "\n\n---\n\n" if style else ""
-        ) + f"Описание предмета (predmet{idx}): {desc_text}"
-
-        short_uuid = uuid.uuid4().hex[:8]
-        file_name = f"predmet{idx}_{short_uuid}.png"
-        out_path = out_dir / file_name
-        prompt_id_prefix = f"[ID: P{project.id}-ITEM{idx}-{short_uuid}]"
-
-        try:
-            # Chrome — только если нет HTTP-провайдера (см. image_transport).
-            async with _optional_browser(need_cdp=not http_image_primary()) as bs:
-                outsee = OutseeBot(bs) if bs is not None else None
-                gpt = get_gpt_client()
-                # Слот общего пула провайдера: предметы идут наравне с
-                # кадрами и героем, иначе шаг обходит лимит параллели.
-                async with acquire_image_slot():
-                    result = await generate_image_with_retries(
-                        outsee,
-                        gpt,
-                        prompt=full_prompt,
-                        out_path=out_path,
-                        max_attempts_per_prompt=3,
-                        gpt_rewrite=True,
-                        aspect_ratio=item_aspect,
-                        model_slug=img_gen.outsee_slug if img_gen else None,
-                        resolution=ir.outsee_slug if ir else None,
-                        quality=quality_slug,
-                        relax=ITEM_RELAX,
-                        prompt_id_prefix=prompt_id_prefix,
-                        reference_image=None,
-                        timeout=600,
-                        project_id=project.id,
+    streams = get_img_streams(project)
+    if streams > 1 and len(pending) > 1:
+        logger.info(
+            "[#{}] items: параллельная генерация потоков={} (предметов={}, уже готово={})",
+            project.id,
+            streams,
+            len(pending),
+            len(already_done),
+        )
+        for start in range(0, len(pending), streams):
+            batch = pending[start:start + streams]
+            raise_if_cancelled(project.id)
+            # Закрываем возможный снимок чтения, чтобы увидеть STOP/статус,
+            # который поменяла другая сессия.
+            await session.commit()
+            await session.refresh(project)
+            if project.status is not ProjectStatus.generating_items:
+                logger.info(
+                    "[#{}] items: статус уже {} — генерацию не начинаю",
+                    project.id,
+                    project.status.value,
+                )
+                return
+            for idx in batch:
+                logger.info(
+                    "[#{}] items: предмет {}/{} — '{}'",
+                    project.id,
+                    idx,
+                    len(descriptions),
+                    descriptions[idx - 1][:60],
+                )
+            jobs = [
+                _generate_item_job(project.id, idx, descriptions[idx - 1], style)
+                for idx in batch
+            ]
+            results = await asyncio.gather(*jobs, return_exceptions=True)
+            for idx, result in zip(batch, results):
+                if isinstance(result, StepCancelledError):
+                    raise result
+                if isinstance(result, OutseeImageError):
+                    is_moderation = isinstance(result, OutseeContentRejectedError)
+                    logger.error(
+                        "[#{}] items: predmet{} 6 попыток провалились (moderation={}): {}",
+                        project.id,
+                        idx,
+                        is_moderation,
+                        getattr(result, "reason", None) or str(result),
                     )
-        except OutseeImageError as e:
-            is_moderation = isinstance(e, OutseeContentRejectedError)
-            logger.error(
-                "[#{}] items: predmet{} 6 попыток провалились (moderation={}): {}",
+                    project.status = ProjectStatus.hero_ready
+                    await session.flush()
+                    raise RuntimeError(
+                        f"items: predmet{idx} не удалось сгенерить "
+                        f"(см. логи). Статус откатил на hero_ready — поправь "
+                        f"описание предмета и жми «Предметы» снова."
+                    ) from result
+                if isinstance(result, BaseException):
+                    raise result
+            await session.commit()
+            await session.refresh(project)
+            if project.status is not ProjectStatus.generating_items:
+                logger.info(
+                    "[#{}] items: статус уже {} — останавливаюсь",
+                    project.id,
+                    project.status.value,
+                )
+                return
+    else:
+        # Один поток (или единственный готовый к генерации предмет).
+        for idx, desc_text in enumerate(descriptions, start=1):
+            if idx in already_done:
+                continue
+            raise_if_cancelled(project.id)
+            logger.info(
+                "[#{}] items: предмет {}/{} — '{}'",
                 project.id,
                 idx,
-                is_moderation,
-                getattr(e, "reason", None) or str(e),
+                len(descriptions),
+                desc_text[:60],
             )
-            # Откат на hero_ready: предметы опциональны, юзер может
-            # пропустить и идти дальше.
-            project.status = ProjectStatus.hero_ready
-            await session.flush()
-            raise RuntimeError(
-                f"items: predmet{idx} не удалось сгенерить "
-                f"(см. логи). Статус откатил на hero_ready — поправь "
-                f"описание предмета и жми «Предметы» снова."
-            ) from e
-
-        # Сохраняем артефакт.
-        a = Artifact(
-            project_id=project.id,
-            frame_id=None,
-            kind=ArtifactKind.item_reference,
-            uuid=uuid.uuid4().hex,
-            path=str(result.file_path),
-            meta={
-                "item_index": idx,
-                "item_id": f"predmet{idx}",
-                "description": desc_text,
-                "prompt": full_prompt,
-            },
-        )
-        session.add(a)
-        await session.flush()
-        logger.info(
-            "[#{}] items: predmet{} → {}",
-            project.id,
-            idx,
-            result.file_path,
-        )
+            full_prompt = await _build_item_prompt(project, idx, desc_text, style)
+            try:
+                result = await render_item(project, idx, full_prompt, preserve_prompt=True)
+            except OutseeImageError as e:
+                is_moderation = isinstance(e, OutseeContentRejectedError)
+                logger.error(
+                    "[#{}] items: predmet{} 6 попыток провалились (moderation={}): {}",
+                    project.id,
+                    idx,
+                    is_moderation,
+                    getattr(e, "reason", None) or str(e),
+                )
+                # Откат на hero_ready: предметы опциональны, юзер может
+                # пропустить и идти дальше.
+                project.status = ProjectStatus.hero_ready
+                await session.flush()
+                raise RuntimeError(
+                    f"items: predmet{idx} не удалось сгенерить "
+                    f"(см. логи). Статус откатил на hero_ready — поправь "
+                    f"описание предмета и жми «Предметы» снова."
+                ) from e
+            await _store_item_artifact(
+                session, project, idx, desc_text, full_prompt, result.file_path
+            )
+            if project.status is not ProjectStatus.generating_items:
+                logger.info(
+                    "[#{}] items: статус уже {} — останавливаюсь после predmet{}",
+                    project.id,
+                    project.status.value,
+                    idx,
+                )
+                return
 
     # Все предметы готовы.
+    await session.commit()
+    await session.refresh(project)
+    if project.status is not ProjectStatus.generating_items:
+        logger.info(
+            "[#{}] items: статус уже {} — не ставлю items_ready",
+            project.id,
+            project.status.value,
+        )
+        return
+    # «Картинки» читают items/<pNN>.png — публикуем алиасы на актуальные
+    # item_reference до перевода в items_ready, иначе следующий шаг их не видит.
+    await _publish_item_aliases(session, project)
     project.status = ProjectStatus.items_ready
     await session.flush()
     logger.info(

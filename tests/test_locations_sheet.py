@@ -238,7 +238,7 @@ def test_manifest_and_single_view_prompt_use_the_audited_panel(tmp_path, monkeyp
     prompt = reference.single_view_prompt(project, attrs, "v02")
     assert prompt["panel"] == {"panel": 2, "position": "top-right", "view_id": "v02", "repeated_padding": False}
     panel_path = Path(prompt["layout_reference"]["path"])
-    assert panel_path != path and panel_path.parent.name == "image_prompt_v2"
+    assert panel_path != path and panel_path.parent.name == "image_prompt"
     with Image.open(panel_path) as image:
         assert image.convert("RGB").getpixel((10, 10)) == PANEL_COLORS[1]
     assert "ONE PANEL OF THIS LOCATION" in prompt["prompt"]

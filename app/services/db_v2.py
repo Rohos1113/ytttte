@@ -20,7 +20,7 @@ import uuid as _uuid_mod
 from typing import Any, cast
 
 from loguru import logger
-from sqlalchemy import func, select
+from sqlalchemy import and_, false, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
@@ -107,6 +107,24 @@ def entity_is_archived(entity: Any) -> bool:
     else:
         attrs = getattr(entity, "attrs", None)
     return isinstance(attrs, dict) and bool(attrs.get("archived") or attrs.get("inactive"))
+
+
+async def archived_character_codes(session: AsyncSession, project_id: int) -> set[str]:
+    """Коды персонажей в архиве (нижним регистром) для фильтрации медиа/меню."""
+    rows = (
+        await session.execute(
+            select(Entity.code, Entity.attrs).where(
+                Entity.project_id == project_id,
+                Entity.type == "character",
+            )
+        )
+    ).all()
+    out: set[str] = set()
+    for code, attrs in rows:
+        clean = str(code or "").strip().lower()
+        if clean and entity_is_archived({"attrs": attrs}):
+            out.add(clean)
+    return out
 
 
 async def ensure_single_seed_vo_cell(
@@ -860,12 +878,38 @@ async def count_live_frames(
 
     Счётчики/статусы проекта и объём шага не должны видеть архивные ячейки:
     иначе «кадров 54» при 22 живых и платная генерация считает лишнее.
+
+    Фильтр по ``attrs`` (архив/источник) делаем в SQL: раньше сюда читались
+    все JSON-поля кадров в Python, и на проекте с большими ``кадры`` это
+    занимало секунды на каждый GET /projects/{id}.
     """
-    rows = (
-        await session.execute(
-            select(Frame.number, Frame.attrs).where(Frame.project_id == project_id, *conditions)
+    try:
+        stmt = select(func.count(Frame.id)).where(
+            Frame.project_id == project_id, *live_frame_sql_conditions(), *conditions
         )
-    ).all()
-    return sum(
-        1 for number, attrs in rows if not frame_is_archived({"number": number, "attrs": attrs})
-    )
+        return int((await session.execute(stmt)).scalar_one() or 0)
+    except Exception:  # noqa: BLE001 — mock-сессии/старый диалект: прежний путь
+        rows = (
+            await session.execute(
+                select(Frame.number, Frame.attrs).where(Frame.project_id == project_id, *conditions)
+            )
+        ).all()
+        return sum(
+            1 for number, attrs in rows if not frame_is_archived({"number": number, "attrs": attrs})
+        )
+
+
+def live_frame_sql_conditions(*extra: Any) -> list[Any]:
+    """SQL-условия «кадр живой» — та же семантика, что ``frame_is_archived``.
+
+    JSON-проверки компилируются в JSON_EXTRACT на SQLite и ``->>`` на
+    Postgres, поэтому сами аттрибуты в Python больше не декодируются.
+    """
+    archived = Frame.attrs["archived"]
+    source = Frame.attrs["источник"]
+    return [
+        Frame.number < ARCHIVE_NUMBER_FROM,
+        or_(Frame.attrs.is_(None), not_(func.coalesce(archived.as_boolean(), false()))),
+        or_(Frame.attrs.is_(None), func.coalesce(source.as_string(), "") != PK_ARCHIVED_SOURCE),
+        *extra,
+    ]

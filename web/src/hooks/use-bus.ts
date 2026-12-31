@@ -24,6 +24,26 @@ export function useGlobalEvents() {
           const pid = (evt as { project_id: number }).project_id;
           qc.invalidateQueries({ queryKey: ["project-run", pid] });
           qc.invalidateQueries({ queryKey: ["project", pid] });
+          // Редкий idle-опрос не должен задерживать результаты: терминальный
+          // статус ноды сам обновляет списки превью/артефактов.
+          const to = (evt as { to?: string }).to;
+          const terminal =
+            type !== "node_status_changed" ||
+            to == null ||
+            ["done", "error", "failed", "cancelled", "skipped"].includes(to);
+          if (terminal) {
+            for (const key of [
+              "artifacts",
+              "project-assets",
+              "frames",
+              "frames-light",
+              "media-review",
+              "light-locations",
+              "light-frames",
+            ]) {
+              qc.invalidateQueries({ queryKey: [key, pid] });
+            }
+          }
         }
       }
       if (type === "hitl_pending" || type === "hitl_decided") {

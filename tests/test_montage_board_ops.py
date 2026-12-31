@@ -304,6 +304,47 @@ async def test_apply_finalizes_when_file_ready_despite_execute_error(
 
 
 @pytest.mark.asyncio
+async def test_apply_shot_image_regen_uses_shot_id(
+    montage_project: Project,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import asynccontextmanager
+
+    from app.services.plan_cinema import shots_render
+
+    session.add(montage_project)
+    await session.flush()
+
+    @asynccontextmanager
+    async def _scope():
+        yield session
+
+    monkeypatch.setattr("app.services.montage_board_apply.session_scope", _scope)
+    calls: dict = {}
+
+    async def _fake_regen(session, project, *, frame_number, shot_id):
+        calls.update(frame_number=frame_number, shot_id=shot_id)
+        return "S1-K1", montage_project.data_dir / "shots" / "S1-K1.png"
+
+    monkeypatch.setattr(shots_render, "regenerate_shot_image", _fake_regen)
+    op = {
+        "type": "image_regen_shot",
+        "frame_number": 7,
+        "shot": 1,
+        "shot_id": "S1-K1",
+    }
+    result = await apply_montage_board(
+        session,
+        montage_project,
+        pending_ops=[op],
+    )
+    assert result["ok"] is True
+    assert calls == {"frame_number": 7, "shot_id": "S1-K1"}
+    assert montage_meta(montage_project).get("pending_ops") == []
+
+
+@pytest.mark.asyncio
 async def test_swap_shot_images_and_prompts(
     montage_project: Project,
     session: AsyncSession,

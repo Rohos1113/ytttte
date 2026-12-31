@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,8 +24,63 @@ router = APIRouter(prefix="/projects/{project_id}/frames", tags=["frames"])
 async def list_frames(
     project_id: int,
     include_archived: bool = False,
+    light: bool = False,
     session: AsyncSession = Depends(get_session),
-) -> list[Frame]:
+) -> list[Any]:
+    """Список кадров проекта.
+
+    ``light=true`` — для канваса/превью: без тяжёлого ``attrs`` (там лежат
+    списки «кадры» на десятки мегабайт). Полный ``attrs`` нужен только
+    редакторам шотов и берётся обычным запросом.
+    """
+    if light:
+        from app.services.db_v2 import live_frame_sql_conditions
+
+        columns = (
+            Frame.id,
+            Frame.project_id,
+            Frame.number,
+            Frame.voiceover_text,
+            Frame.meaning,
+            Frame.transition_from,
+            Frame.transition_to,
+            Frame.duration_seconds,
+            Frame.start_ts,
+            Frame.end_ts,
+            Frame.image_prompt,
+            Frame.animation_prompt,
+            Frame.status,
+        )
+        stmt = select(*columns).where(Frame.project_id == project_id)
+        if not include_archived:
+            stmt = stmt.where(*live_frame_sql_conditions())
+        rows = (
+            await session.execute(stmt.order_by(Frame.number.asc()))
+        ).all()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            data = row._mapping
+            status = data["status"]
+            out.append(
+                {
+                    "id": data["id"],
+                    "project_id": data["project_id"],
+                    "number": data["number"],
+                    "voiceover_text": data["voiceover_text"] or "",
+                    "meaning": data["meaning"],
+                    "transition_from": data["transition_from"],
+                    "transition_to": data["transition_to"],
+                    "duration_seconds": data["duration_seconds"],
+                    "start_ts": data["start_ts"],
+                    "end_ts": data["end_ts"],
+                    "image_prompt": data["image_prompt"],
+                    "animation_prompt": data["animation_prompt"],
+                    "status": getattr(status, "value", status),
+                    "attrs": {},
+                }
+            )
+        return out
+
     stmt = select(Frame).where(Frame.project_id == project_id)
     if not include_archived:
         stmt = stmt.where(Frame.number < ARCHIVE_NUMBER_FROM)

@@ -18,6 +18,7 @@ import type {
   MontageSceneChainRow,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 /** Строки сцены живут прямо в клетках доски — никаких всплывающих окон. */
 const ACCENT = "rgba(209,254,23,1)";
@@ -156,6 +157,7 @@ export function CoverageMenu({
   groups: CoverageMenuGroup[];
   disabled?: boolean;
 }) {
+  const t = useT("canvas-results");
   const hostRef = useRef<HTMLDivElement>(null);
   const hideRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [box, setBox] = useState<{ left: number; top: number } | null>(null);
@@ -226,9 +228,9 @@ export function CoverageMenu({
         onFocus={show}
         onBlur={hide}
         onClick={() => (open ? setBox(null) : show())}
-        title={`Наведи или нажми, чтобы менять: ${groups
-          .map((g) => g.label.toLowerCase())
-          .join(", ")}`}
+        title={t("Наведи или нажми, чтобы менять: {list}", {
+          list: groups.map((g) => g.label.toLowerCase()).join(", "),
+        })}
         className={cn(
           "group w-full rounded-md border px-1.5 py-1 text-left transition",
           open
@@ -240,7 +242,10 @@ export function CoverageMenu({
           {title}
           <ChevronDown className="h-2.5 w-2.5" />
           {anyPending ? (
-            <span className="h-1.5 w-1.5 rounded-full bg-amber-300/80" title="есть правка в очереди" />
+            <span
+              className="h-1.5 w-1.5 rounded-full bg-amber-300/80"
+              title={t("есть правка в очереди")}
+            />
           ) : null}
           {/* Подсказка держит своё место всегда — иначе строка дёргалась. */}
           <span
@@ -249,7 +254,7 @@ export function CoverageMenu({
               open ? "text-white/45" : "text-transparent group-hover:text-white/40",
             )}
           >
-            изменить
+            {t("изменить")}
           </span>
         </span>
         <span
@@ -288,7 +293,7 @@ export function CoverageMenu({
                 <span className="text-[9px] uppercase tracking-wide text-white/35">{title}</span>
                 {groups.length > 1 ? (
                   <span className="text-[10px] text-white/25">
-                    наведи строку слева — справа её варианты
+                    {t("наведи строку слева — справа её варианты")}
                   </span>
                 ) : null}
               </p>
@@ -366,6 +371,7 @@ export function RoleCell({
   onKind: (kind: "parent" | "child", parentNumber: number | null) => void;
   onDeleteChild: () => void;
 }) {
+  const t = useT("canvas-results");
   const fallbackParent =
     fallbackParentNumber ??
     parentChoices.find((p) => p.kind === "parent")?.number ??
@@ -387,19 +393,19 @@ export function RoleCell({
           disabled={disabled}
           onClick={() => onKind("parent", null)}
         >
-          Родитель
+          {t("Родитель")}
         </Chip>
         <Chip
           active={kind === "child"}
           disabled={disabled}
           onClick={() => onKind("child", parentNumber ?? fallbackParent)}
         >
-          Дочерний
+          {t("Дочерний")}
         </Chip>
         {kind === "child" ? (
           <button
             type="button"
-            title="Скрыть дочерний кадр"
+            title={t("Скрыть дочерний кадр")}
             disabled={disabled}
             onClick={onDeleteChild}
             className="rounded-md p-1 text-white/30 transition hover:bg-rose-500/15 hover:text-rose-200 disabled:opacity-40"
@@ -415,16 +421,18 @@ export function RoleCell({
           value={parentNumber == null ? "" : String(parentNumber)}
           onChange={(e) => onKind("child", Number(e.target.value) || null)}
         >
-          <option value="">родитель…</option>
+          <option value="">{t("родитель…")}</option>
           {parentChoices.map((p) => (
             <option key={p.number} value={p.number}>
               #{p.number}
-              {p.kind === "parent" ? " · род." : ""}
+              {p.kind === "parent" ? ` · ${t("род.")}` : ""}
             </option>
           ))}
         </select>
       ) : compact ? null : (
-        <p className={cn(HINT, "mt-1")}>ячейка закадра #{frameNumber}</p>
+        <p className={cn(HINT, "mt-1")}>
+          {t("ячейка закадра #{n}", { n: frameNumber })}
+        </p>
       )}
       <PendingMark show={Boolean(pending)} />
     </div>
@@ -433,6 +441,7 @@ export function RoleCell({
 
 /** Подбор вариантов нодами сцен — рисуем внутри клетки, без модалок. */
 function useSceneVariants(projectId: number | null, frameId: number) {
+  const t = useT("canvas-results");
   const [busy, setBusy] = useState<SceneVariantKind | null>(null);
   const [variants, setVariants] = useState<SceneVariant[]>([]);
   const [kind, setKind] = useState<SceneVariantKind | null>(null);
@@ -449,14 +458,14 @@ function useSceneVariants(projectId: number | null, frameId: number) {
           count: 3,
         });
         setVariants(res.variants || []);
-        if (!res.variants?.length) toast.error("Модель не дала пригодных вариантов");
+        if (!res.variants?.length) toast.error(t("Модель не дала пригодных вариантов"));
       } catch (e) {
         toast.error(errorMessageFromUnknown(e));
       } finally {
         setBusy(null);
       }
     },
-    [projectId, frameId],
+    [projectId, frameId, t],
   );
 
   const clear = useCallback(() => {
@@ -476,12 +485,13 @@ function AskButton({
   disabled?: boolean;
   onClick: () => void;
 }) {
+  const t = useT("canvas-results");
   return (
     <button
       type="button"
       disabled={disabled || busy}
       onClick={onClick}
-      title="Подобрать вариантами (ноды сцен)"
+      title={t("Подобрать вариантами (ноды сцен)")}
       className="inline-flex items-center gap-1 text-[10px] text-white/45 transition hover:text-white disabled:opacity-40"
     >
       {busy ? (
@@ -489,7 +499,7 @@ function AskButton({
       ) : (
         <Sparkles className="h-3 w-3" />
       )}
-      подобрать
+      {t("подобрать")}
     </button>
   );
 }
@@ -505,6 +515,7 @@ function VariantBox({
   onTake: (v: SceneVariant) => void;
   onClose: () => void;
 }) {
+  const t = useT("canvas-results");
   if (!items.length) return null;
   return (
     <ul className="mt-1 space-y-1">
@@ -524,14 +535,14 @@ function VariantBox({
               }}
               className="rounded border border-white/20 px-1.5 py-0.5 text-[10px] text-white/75 transition hover:border-white/40 hover:text-white"
             >
-              взять
+              {t("взять")}
             </button>
             <button
               type="button"
               onClick={onClose}
               className="text-[10px] text-white/35 transition hover:text-white/70"
             >
-              скрыть
+              {t("скрыть")}
             </button>
           </div>
         </li>
@@ -558,6 +569,7 @@ export function ActionCell({
   disabled?: boolean;
   onCommit: (action: string, plan?: string) => void;
 }) {
+  const t = useT("canvas-results");
   const [text, setText] = useState(value);
   const { ask, busy, clear, kind, variants } = useSceneVariants(projectId, frameId);
   useEffect(() => {
@@ -576,7 +588,7 @@ export function ActionCell({
         className={cn(FIELD, "min-h-[4.5rem] resize-y")}
         value={text}
         disabled={disabled}
-        placeholder="Помещение, кто в кадре, одежда, видимый поступок…"
+        placeholder={t("Помещение, кто в кадре, одежда, видимый поступок…")}
         onChange={(e) => setText(e.target.value)}
         onBlur={commit}
         onKeyDown={(e) => {
@@ -588,7 +600,7 @@ export function ActionCell({
         }}
       />
       <div className="mt-1 flex items-center justify-between gap-2">
-        <span className={HINT}>шаг развития, не «взял / посмотрел»</span>
+        <span className={HINT}>{t("шаг развития, не «взял / посмотрел»")}</span>
         <AskButton
           busy={busy === "action"}
           disabled={disabled}
@@ -679,9 +691,10 @@ export function VoUnusedWarn({
   after?: string;
   between?: string[];
 }) {
+  const t = useT("canvas-results");
   const beforeText = (before || "").trim();
   const afterText = (after || "").trim();
-  const skipped = (between || []).map((t) => t.trim()).filter(Boolean);
+  const skipped = (between || []).map((s) => s.trim()).filter(Boolean);
   const btnRef = useRef<HTMLButtonElement>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const overChip = useRef(false);
@@ -689,9 +702,9 @@ export function VoUnusedWarn({
   const [open, setOpen] = useState(false);
   const [box, setBox] = useState<{ top: number; left: number } | null>(null);
   const pieces: { label: string; text: string }[] = [];
-  if (beforeText) pieces.push({ label: "до", text: beforeText });
-  for (const text of skipped) pieces.push({ label: "между кадрами", text });
-  if (afterText) pieces.push({ label: "после", text: afterText });
+  if (beforeText) pieces.push({ label: t("до"), text: beforeText });
+  for (const text of skipped) pieces.push({ label: t("между кадрами"), text });
+  if (afterText) pieces.push({ label: t("после"), text: afterText });
 
   const place = useCallback(() => {
     const el = btnRef.current;
@@ -731,7 +744,7 @@ export function VoUnusedWarn({
         ref={btnRef}
         type="button"
         className="inline-flex items-center gap-1 rounded-md border border-amber-400/80 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-100 shadow-lg"
-        aria-label="Пропущенный закадровый текст"
+        aria-label={t("Пропущенный закадровый текст")}
         onMouseEnter={() => {
           overChip.current = true;
           show();
@@ -744,7 +757,7 @@ export function VoUnusedWarn({
         onBlur={hide}
       >
         <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-        пропущен закадр
+        {t("пропущен закадр")}
         {pieces.length > 1 ? (
           <span className="font-normal normal-case text-amber-100/80">· {pieces.length}</span>
         ) : null}
@@ -797,6 +810,7 @@ function VoSpanEditor({
   disabled?: boolean;
   onSave: (next: MontageVoSpan | null) => void;
 }) {
+  const t = useT("canvas-results");
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState(full);
   const [draft, setDraft] = useState<MontageVoSpan | null>(span);
@@ -840,11 +854,12 @@ function VoSpanEditor({
     <div className="relative mb-2 rounded-md border border-white/15 bg-black/30 p-2">
       <span className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-white/70">
         <TextSelect className="h-3 w-3" />
-        закадр этой сцены
+        {t("закадр этой сцены")}
       </span>
       <p className={cn(HINT, "mb-1")}>
-        правьте текст здесь. можно выделить кусок мышкой — сохранится он.
-        без выделения сохранится весь текст окна.
+        {t(
+          "правьте текст здесь. можно выделить кусок мышкой — сохранится он. без выделения сохранится весь текст окна.",
+        )}
       </p>
       <textarea
         ref={areaRef}
@@ -857,18 +872,20 @@ function VoSpanEditor({
       />
       {selected ? (
         <p className={cn(HINT, "mt-1")} style={{ color: ACCENT }}>
-          выделено {selected.length} зн.: «{selected.slice(0, 120)}
+          {t("выделено {n} зн.: «", { n: selected.length })}
+          {selected.slice(0, 120)}
           {selected.length > 120 ? "…" : ""}»
         </p>
       ) : saved ? (
         <p className={cn(HINT, "mt-1")} style={{ color: ACCENT }}>
-          сцена владеет: «{saved.slice(0, 120)}
+          {t("сцена владеет: «")}
+          {saved.slice(0, 120)}
           {saved.length > 120 ? "…" : ""}»
         </p>
       ) : dirty ? (
-        <p className={cn(HINT, "mt-1")}>текст изменён — нажмите сохранить</p>
+        <p className={cn(HINT, "mt-1")}>{t("текст изменён — нажмите сохранить")}</p>
       ) : (
-        <p className={cn(HINT, "mt-1")}>сцена владеет всем текстом окна</p>
+        <p className={cn(HINT, "mt-1")}>{t("сцена владеет всем текстом окна")}</p>
       )}
       <div className="mt-1.5 flex items-center justify-end gap-1.5">
         {saved || selected || dirty ? (
@@ -882,7 +899,7 @@ function VoSpanEditor({
             }}
             className="rounded-md px-1.5 py-0.5 text-[10px] text-white/45 hover:text-white"
           >
-            снять
+            {t("снять")}
           </button>
         ) : null}
         <button
@@ -892,7 +909,7 @@ function VoSpanEditor({
           className="rounded-md px-2 py-1 text-[11px] font-semibold text-black disabled:opacity-40"
           style={{ backgroundColor: ACCENT }}
         >
-          сохранить как закадр сцены
+          {t("сохранить как закадр сцены")}
         </button>
       </div>
     </div>
@@ -930,6 +947,7 @@ export function AnchorCell({
   onCommit: (anchors: SceneAnchorRow[]) => void;
   onSaveVoSpan?: (next: MontageVoSpan | null) => void;
 }) {
+  const t = useT("canvas-results");
   const [draft, setDraft] = useState<MontageAnchorRow[]>(rows);
   const { ask, busy, clear, kind, variants } = useSceneVariants(projectId, frameId);
   const savedRef = useRef(JSON.stringify(rows));
@@ -980,7 +998,7 @@ export function AnchorCell({
         </span>
       ) : null}
       {draft.length === 0 ? (
-        <p className={HINT}>якоря нет — ячейка идёт одним куском</p>
+        <p className={HINT}>{t("якоря нет — ячейка идёт одним куском")}</p>
       ) : null}
       <ul className="space-y-1">
         {draft.map((row, i) => {
@@ -992,10 +1010,10 @@ export function AnchorCell({
               <span
                 title={
                   row["главный"]
-                    ? "Главный бит ячейки"
+                    ? t("Главный бит ячейки")
                     : ownFrame
-                      ? "Бит кадра"
-                      : "Режет ячейку — станет отдельным шотом"
+                      ? t("Бит кадра")
+                      : t("Режет ячейку — станет отдельным шотом")
                 }
                 className={cn(
                   "mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full",
@@ -1013,9 +1031,11 @@ export function AnchorCell({
                   value={row["якорь"] || ""}
                   disabled={disabled}
                   title={
-                    found ? undefined : "Такого куска нет в закадре ячейки — правка не применится"
+                    found
+                      ? undefined
+                      : t("Такого куска нет в закадре ячейки — правка не применится")
                   }
-                  placeholder="дословный кусок закадра кадра"
+                  placeholder={t("дословный кусок закадра кадра")}
                   onChange={(e) => patch(i, "якорь", e.target.value)}
                   onBlur={() => commit(draft)}
                 />
@@ -1023,7 +1043,7 @@ export function AnchorCell({
               {canAdd || draft.length > 1 ? (
                 <button
                   type="button"
-                  title="Убрать якорь"
+                  title={t("Убрать якорь")}
                   disabled={disabled}
                   onClick={() => {
                     const next = draft.filter((_, j) => j !== i);
@@ -1041,15 +1061,17 @@ export function AnchorCell({
       </ul>
       {draft.length > rows.length ? (
         <p className={cn(HINT, "mt-1")} style={{ color: ACCENT }}>
-          +{draft.length - rows.length} шот в ячейке после «Применить правки»
+          {t("+{n} шот в ячейке после «Применить правки»", {
+            n: draft.length - rows.length,
+          })}
         </p>
       ) : null}
       <div className="mt-1 flex items-center justify-between gap-2">
         <button
           type="button"
           disabled={disabled}
-          aria-label="Дописать якорь"
-          title="Дописать якорь — по нему ячейка режется на ещё один шот"
+          aria-label={t("Дописать якорь")}
+          title={t("Дописать якорь — по нему ячейка режется на ещё один шот")}
           onClick={() =>
             setDraft((prev) => [
               ...prev,
@@ -1064,7 +1086,7 @@ export function AnchorCell({
           }
           className="inline-flex items-center gap-1 rounded-md border border-dashed border-white/20 px-1.5 py-0.5 text-[10px] text-white/50 transition hover:border-white/40 hover:text-white disabled:opacity-40"
         >
-          <Plus className="h-3 w-3" /> якорь
+          <Plus className="h-3 w-3" /> {t("якорь")}
         </button>
         <AskButton
           busy={busy === "anchors"}
@@ -1125,6 +1147,7 @@ export function SceneGenerateBlock({
   onImprove?: (prompt: string) => Promise<MontageImproveReport | undefined | void> | void;
   onGenerateImages?: () => Promise<void> | void;
 }) {
+  const t = useT("canvas-results");
   const [prompt, setPrompt] = useState("");
   const [selected, setSelected] = useState<number[]>([]);
   const [busy, setBusy] = useState<"all" | "pieces" | "improve" | "images" | null>(null);
@@ -1151,10 +1174,12 @@ export function SceneGenerateBlock({
       const shots = Number(result.shots || 0);
       toast.success(
         replaceNs.length
-          ? `Куски ${replaceNs.join(", ")} пересобраны`
+          ? t("Куски {list} пересобраны", { list: replaceNs.join(", ") })
           : inserted
-            ? `Сцены записаны · ${inserted} заготовок кадров`
-            : `Сцены ячейки записаны${shots ? ` · ${shots} кадров` : ""}`,
+            ? t("Сцены записаны · {n} заготовок кадров", { n: inserted })
+            : shots
+              ? t("Сцены ячейки записаны · {n} кадров", { n: shots })
+              : t("Сцены ячейки записаны"),
       );
       onDone?.(result);
     } catch (err) {
@@ -1191,18 +1216,18 @@ export function SceneGenerateBlock({
     <div className="rounded-lg border border-white/12 bg-black/25 p-2">
       <span className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-white/70">
         <Sparkles className="h-3 w-3" />
-        сцены по промту
+        {t("сцены по промту")}
       </span>
       <textarea
         className={cn(FIELD, "min-h-[3.5rem] resize-y")}
         value={prompt}
         disabled={disabled || Boolean(busy)}
-        placeholder="что сделать со сценами этой ячейки закадра"
+        placeholder={t("что сделать со сценами этой ячейки закадра")}
         onChange={(e) => setPrompt(e.target.value)}
       />
       {chain.length ? (
         <div className="mt-1.5 flex flex-wrap items-center gap-1">
-          <span className="text-[9px] uppercase tracking-wide text-white/35">куски</span>
+          <span className="text-[9px] uppercase tracking-wide text-white/35">{t("куски")}</span>
           {chain.map((row) => (
             <Chip
               key={row.n}
@@ -1216,7 +1241,7 @@ export function SceneGenerateBlock({
           ))}
         </div>
       ) : (
-        <p className={cn(HINT, "mt-1.5")}>кусков пока нет — сначала сгенерируйте сцены</p>
+        <p className={cn(HINT, "mt-1.5")}>{t("кусков пока нет — сначала сгенерируйте сцены")}</p>
       )}
       <div className="mt-2 grid grid-cols-2 gap-1.5">
         <button
@@ -1229,7 +1254,7 @@ export function SceneGenerateBlock({
           )}
         >
           {busy === "all" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-          Сгенерировать сцены
+          {t("Сгенерировать сцены")}
         </button>
         <button
           type="button"
@@ -1240,13 +1265,15 @@ export function SceneGenerateBlock({
           )}
         >
           {busy === "pieces" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-          Пересобрать куски
+          {t("Пересобрать куски")}
         </button>
       </div>
       {onImprove ? (
         <button
           type="button"
-          title="Ячейка через 3 ноды: действие → кадры → QC. Промт + рефы → still сцены, затем кадры (старт и конец). Закадр и якоря не входят в сюжет."
+          title={t(
+            "Ячейка через 3 ноды: действие → кадры → QC. Промт + рефы → still сцены, затем кадры (старт и конец). Закадр и якоря не входят в сюжет.",
+          )}
           disabled={disabled || Boolean(busy)}
           onClick={() => void improve()}
           className={cn(
@@ -1255,13 +1282,15 @@ export function SceneGenerateBlock({
           )}
         >
           {busy === "improve" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-          Улучшить сцену
+          {t("Улучшить сцену")}
         </button>
       ) : null}
       {onGenerateImages ? (
         <button
           type="button"
-          title="Промты кадров через агент картинок, затем PNG: сначала родитель, потом дети"
+          title={t(
+            "Промты кадров через агент картинок, затем PNG: сначала родитель, потом дети",
+          )}
           disabled={disabled || Boolean(busy)}
           onClick={() => void generateImages()}
           className={cn(
@@ -1270,22 +1299,22 @@ export function SceneGenerateBlock({
           )}
         >
           {busy === "images" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-          Сгенерировать изображения
+          {t("Сгенерировать изображения")}
         </button>
       ) : null}
       {busy ? (
         <p className="mt-1.5 text-[11px] font-medium text-[rgba(209,254,23,0.95)]">
           {busy === "improve"
-            ? "3 ноды: действие → кадры → QC…"
+            ? t("3 ноды: действие → кадры → QC…")
             : busy === "images"
-              ? "промты кадров, затем картинки: родитель → дети…"
-              : "GPT пишет сцены этой ячейки…"}
+              ? t("промты кадров, затем картинки: родитель → дети…")
+              : t("GPT пишет сцены этой ячейки…")}
         </p>
       ) : (
         <p className={cn(HINT, "mt-1.5")}>
-          промт — заказ сцены: GPT ставит кадры по нему, не копирует текст
-          в действие. закадр и якоря не задают сюжет. «Улучшить сцену» пишет
-          сцену, затем картинки: сцена → кадры (промт + рефы).
+          {t(
+            "промт — заказ сцены: GPT ставит кадры по нему, не копирует текст в действие. закадр и якоря не задают сюжет. «Улучшить сцену» пишет сцену, затем картинки: сцена → кадры (промт + рефы).",
+          )}
         </p>
       )}
       {report ? <ImproveReportView report={report} onClose={() => setReport(null)} /> : null}
@@ -1308,19 +1337,20 @@ function ImproveReportView({
   report: MontageImproveReport;
   onClose: () => void;
 }) {
+  const t = useT("canvas-results");
   return (
     <div className="mt-2 rounded-md border border-white/10 bg-black/30 p-2 text-[10px] leading-snug text-white/75">
       <div className="mb-1 flex items-center justify-between">
-        <span className="font-semibold uppercase tracking-wide text-white/60">отчёт улучшения</span>
+        <span className="font-semibold uppercase tracking-wide text-white/60">{t("отчёт улучшения")}</span>
         <button type="button" className="text-white/40 hover:text-white/80" onClick={onClose}>
-          скрыть
+          {t("скрыть")}
         </button>
       </div>
       <ol className="space-y-0.5">
         {report.nodes.map((n) => (
           <li key={n.node} className="flex gap-1.5">
             <span className={cn("shrink-0 font-semibold", IMPROVE_STATUS_TONE[n.status] ?? "text-white/60")}>
-              {n.label}
+              {t(n.label)}
             </span>
             <span className="text-white/55">{n.note}</span>
           </li>
@@ -1332,7 +1362,7 @@ function ImproveReportView({
             <li key={`${s["порядок"] ?? i}`}>
               <span className="text-white/45">{s["порядок"] ?? i + 1}.</span>{" "}
               {(report.anchors?.length ?? 0) > 1 && s["якорь_n"] ? (
-                <span className="text-sky-300/80">якорь {s["якорь_n"]} </span>
+                <span className="text-sky-300/80">{t("якорь")} {s["якорь_n"]} </span>
               ) : null}
               <span className="text-white/50">
                 [{[s["роль"], s["план"], s["ракурс"], s["движение"], s["стык"]].filter(Boolean).join(" · ")}]
@@ -1414,6 +1444,7 @@ export function SceneActionBlock({
   onQueue: (action: string) => void;
   onApply: (action: string) => void;
 }) {
+  const t = useT("canvas-results");
   const [text, setText] = useState(value);
   useEffect(() => {
     setText(value);
@@ -1441,16 +1472,16 @@ export function SceneActionBlock({
       )}
     >
       <span className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-[rgba(209,254,23,0.9)]">
-        последовательность кадров
+        {t("последовательность кадров")}
         {pending ? <span className="h-1.5 w-1.5 rounded-full bg-amber-300/80" /> : null}
       </span>
       <textarea
         className={cn(FIELD, "min-h-[7rem] resize-y text-[12px]")}
         value={text}
         disabled={disabled}
-        placeholder={
-          "действие кадра 1 → действие кадра 2 → действие кадра 3\nдевушка подходит к двери → девушка открывает дверь → мужчина сидит за столом"
-        }
+        placeholder={t(
+          "действие кадра 1 → действие кадра 2 → действие кадра 3\nдевушка подходит к двери → девушка открывает дверь → мужчина сидит за столом",
+        )}
         onChange={(e) => setText(e.target.value)}
         onBlur={commitQueue}
         onKeyDown={(e) => {
@@ -1471,10 +1502,10 @@ export function SceneActionBlock({
         )}
       >
         {applyBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-        Разобрать на кадры
+        {t("Разобрать на кадры")}
       </button>
       <p className={cn(HINT, "mt-1.5")}>
-        разобрать — только действия кадров. картинки отсюда не запускаются.
+        {t("разобрать — только действия кадров. картинки отсюда не запускаются.")}
       </p>
     </div>
   );

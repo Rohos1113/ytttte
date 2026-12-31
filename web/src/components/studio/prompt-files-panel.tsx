@@ -37,6 +37,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { useFormat, useT } from "@/i18n/provider";
 import { MetaPromptDialog } from "@/components/studio/meta-prompt-dialog";
 import { NodeCatalogPanel, type CatalogPanelItem } from "@/components/prompts/prompt-card-catalog";
 
@@ -46,18 +47,18 @@ function toastError(e: unknown) {
   toast.error(errorMessageFromUnknown(e));
 }
 
-function formatBytes(n: number): string {
-  if (n < 1024) return `${n} Б`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} КБ`;
-  return `${(n / (1024 * 1024)).toFixed(1)} МБ`;
+function formatBytes(n: number, tr: ReturnType<typeof useT>): string {
+  if (n < 1024) return `${n} ${tr("Б")}`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} ${tr("КБ")}`;
+  return `${(n / (1024 * 1024)).toFixed(1)} ${tr("МБ")}`;
 }
 
-function formatModified(mtime: number | null | undefined): string {
+function formatModified(fmt: ReturnType<typeof useFormat>, mtime: number | null | undefined): string {
   if (mtime == null || mtime <= 0) return "—";
   const ms = mtime > 1e12 ? mtime : mtime * 1000;
   const d = new Date(ms);
   if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleString("ru-RU", {
+  return fmt.dateTime(d, {
     hour: "2-digit",
     minute: "2-digit",
     day: "2-digit",
@@ -68,6 +69,7 @@ function formatModified(mtime: number | null | undefined): string {
 
 export function PromptFilesPanel({
   stepCode,
+  nodeKey,
   folderHint,
   slotId,
   projectId,
@@ -80,6 +82,7 @@ export function PromptFilesPanel({
   catalogPanel,
 }: {
   stepCode: string;
+  nodeKey?: string;
   folderHint?: string;
   slotId?: string;
   projectId?: number;
@@ -100,6 +103,8 @@ export function PromptFilesPanel({
   } | null;
 }) {
   const qc = useQueryClient();
+  const tr = useT("studio");
+  const fmt = useFormat();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const userPickedRef = useRef(false);
   const [selectedName, setSelectedName] = useState<string | null>(null);
@@ -107,11 +112,11 @@ export function PromptFilesPanel({
   const [dirty, setDirty] = useState(false);
   const [previewVersion, setPreviewVersion] = useState<PromptVersionInfo | null>(null);
 
-  const cacheKey = slotId ? `${stepCode}::${slotId}` : stepCode;
+  const cacheKey = `${stepCode}::${slotId ?? "main"}::${projectId ?? ""}::${nodeKey ?? catalogPanel?.nodeKey ?? ""}`;
 
   const files = useQuery({
     queryKey: ["prompt-files", cacheKey],
-    queryFn: () => api.listPromptFiles(stepCode),
+    queryFn: () => api.listPromptFiles(stepCode, { nodeKey: nodeKey ?? catalogPanel?.nodeKey }),
     enabled: Boolean(stepCode),
     refetchInterval: POLL_INTERVAL_MS,
   });
@@ -154,7 +159,7 @@ export function PromptFilesPanel({
 
   const content = useQuery({
     queryKey: ["prompt-file", cacheKey, selectedName],
-    queryFn: () => api.getPromptFile(stepCode, selectedName!),
+    queryFn: () => api.getPromptFile(stepCode, selectedName!, { projectId, nodeKey: nodeKey ?? catalogPanel?.nodeKey }),
     enabled: Boolean(stepCode) && Boolean(selectedName),
     refetchInterval: () => (dirty ? false : POLL_INTERVAL_MS),
   });
@@ -209,7 +214,7 @@ export function PromptFilesPanel({
     mutationFn: (newName: string) =>
       api.savePromptFile(stepCode, newName, draft),
     onSuccess: (_, newName) => {
-      toast.success(`Личная копия ${newName}.md создана и сохранена!`);
+      toast.success(tr("Личная копия {name}.md создана и сохранена!", { name: newName }));
       setSelectedName(newName);
       userPickedRef.current = true;
       setDirty(false);
@@ -225,9 +230,9 @@ export function PromptFilesPanel({
     mutationFn: () => api.savePromptFile(stepCode, selectedName!, draft),
     onSuccess: () => {
       if (selectedIsShared) {
-        toast.success(`Сохранено как личный промпт (оригинальный общий шаблон не затронут)`);
+        toast.success(tr("Сохранено как личный промпт (оригинальный общий шаблон не затронут)"));
       } else {
-        toast.success(`Сохранено: ${selectedName}.md (старая версия в истории)`);
+        toast.success(tr("Сохранено: {name}.md (старая версия в истории)", { name: selectedName }));
       }
       setDirty(false);
       setPreviewVersion(null);
@@ -245,7 +250,7 @@ export function PromptFilesPanel({
       api.renamePromptFile(stepCode, selectedName!, newName),
     onSuccess: (info) => {
       const old = selectedName!;
-      toast.success(`Промт переименован: ${old} → ${info.name}`);
+      toast.success(tr("Промт переименован: {old} → {new}", { old, new: info.name }));
       setSelectedName(info.name);
       userPickedRef.current = true;
       onPromptRenamed?.(old, info.name);
@@ -268,7 +273,7 @@ export function PromptFilesPanel({
       label: string;
     }) => api.renamePromptVersionLabel(stepCode, fileName, versionId, label),
     onSuccess: (_, { fileName }) => {
-      toast.success("Название версии обновлено");
+      toast.success(tr("Название версии обновлено"));
       qc.invalidateQueries({
         queryKey: ["prompt-file-history", cacheKey, fileName],
       });
@@ -285,7 +290,7 @@ export function PromptFilesPanel({
       versionId: string;
     }) => api.restorePromptFileVersion(stepCode, fileName, versionId),
     onSuccess: (data, { fileName }) => {
-      toast.success("Версия восстановлена");
+      toast.success(tr("Версия восстановлена"));
       if (fileName === selectedName) {
         setDraft(data.content);
         setDirty(false);
@@ -328,7 +333,7 @@ export function PromptFilesPanel({
   const remove = useMutation({
     mutationFn: (name: string) => api.deletePromptFile(stepCode, name),
     onSuccess: (_, name) => {
-      toast.success(`Удалён: ${name}.md`);
+      toast.success(tr("Удалён: {name}.md", { name }));
       if (selectedName === name) setSelectedName(null);
       qc.invalidateQueries({ queryKey: ["prompt-files", cacheKey] });
       qc.invalidateQueries({ queryKey: ["prompt-file-history", cacheKey] });
@@ -341,7 +346,7 @@ export function PromptFilesPanel({
   const upload = useMutation({
     mutationFn: (file: File) => api.uploadPromptFile(stepCode, file),
     onSuccess: (info) => {
-      toast.success(`Загружен: ${info.filename}`);
+      toast.success(tr("Загружен: {name}", { name: info.filename }));
       setSelectedName(info.name);
       qc.invalidateQueries({ queryKey: ["prompt-files", cacheKey] });
       qc.invalidateQueries({ queryKey: ["prompt-file-history", cacheKey] });
@@ -363,16 +368,16 @@ export function PromptFilesPanel({
   const catalogItems: CatalogPanelItem[] = (catalogPanel ? fileList : []).map((f, i) => {
     const body = fileContents[i]?.data?.content ?? "";
     const isShared = f.is_shared ?? (f.is_default || f.name.includes("default") || f.name.includes("cinematic"));
-    const category = isShared ? "Общие промты" : "Мои промты";
+    const category = isShared ? tr("Общие промты") : tr("Мои промты");
     return {
       id: f.name,
       label: f.title || f.name,
       kind: "text" as const,
       category,
       description: f.description || ((body.split(/\n/).map((l) => l.replace(/^[#>*\-\s]+/, "").replace(/[*`_]/g, "").trim()).find((l) => l.length >= 20) ?? "").split(/(?<=[.!?])\s/)[0] ?? "").slice(0, 220),
-      content: body || "Загрузка…",
+      content: body || tr("Загрузка…"),
       previewUrl: null,
-      sizeLabel: formatBytes(f.size),
+      sizeLabel: formatBytes(f.size, tr),
     };
   });
 
@@ -402,7 +407,7 @@ export function PromptFilesPanel({
             try {
               const text = await file.text();
               await api.savePromptFile(stepCode, id, text);
-              toast.success(`Промт «${id}» обновлён из ${file.name}`);
+              toast.success(tr("Промт «{name}» обновлён из {file}", { name: id, file: file.name }));
               qc.invalidateQueries({ queryKey: ["prompt-file", cacheKey, id] });
               qc.invalidateQueries({ queryKey: ["prompt-files", cacheKey] });
               qc.invalidateQueries({ queryKey: ["prompt-file-history", cacheKey] });
@@ -421,15 +426,15 @@ export function PromptFilesPanel({
         <div className="min-w-0">
           <h3 className="flex items-center gap-1.5 text-[13px] font-medium uppercase tracking-wider text-muted-foreground">
             <FileText className="h-3.5 w-3.5" />
-            Файлы промтов
+            {tr("Файлы промтов")}
           </h3>
           <p className="mt-0.5 truncate font-mono text-[13px] text-muted-foreground/70">
-            {folderLabel} • {fileList.length} файл(ов)
+            {folderLabel} • {tr("{n} файл(ов)", { n: fileList.length })}
             {activeVariant ? (
               <span className="ml-1 text-emerald-400/80">
                 • {activeVariant}
                 {activeVariantSourceLabel ? (
-                  <span className="text-muted-foreground/70"> ({activeVariantSourceLabel})</span>
+                  <span className="text-muted-foreground/70"> ({tr(activeVariantSourceLabel)})</span>
                 ) : null}
               </span>
             ) : null}
@@ -456,21 +461,21 @@ export function PromptFilesPanel({
             className="h-7 px-2 text-[13px]"
             onClick={() => fileInputRef.current?.click()}
             disabled={upload.isPending}
-            title="Загрузить .md файл в эту папку"
+            title={tr("Загрузить .md файл в эту папку")}
           >
             {upload.isPending ? (
               <Loader2 className="h-3 w-3 animate-spin" />
             ) : (
               <Upload className="h-3 w-3" />
             )}
-            Загрузить
+            {tr("Загрузить")}
           </Button>
           <Button
             size="sm"
             variant="ghost"
             className="h-7 w-7 p-0"
             onClick={() => files.refetch()}
-            title="Обновить список"
+            title={tr("Обновить список")}
           >
             <RefreshCw className="h-3 w-3" />
           </Button>
@@ -492,12 +497,12 @@ export function PromptFilesPanel({
         <ul className="flex max-h-[260px] flex-col gap-0.5 overflow-y-auto rounded-lg border border-white/5 bg-black/20 p-1">
           {files.isError && (
             <li className="px-2 py-2 text-[13px] text-destructive">
-              Ошибка загрузки списка промтов.
+              {tr("Ошибка загрузки списка промтов.")}
             </li>
           )}
           {!files.isError && fileList.length === 0 && (
             <li className="px-2 py-2 text-[13px] text-muted-foreground">
-              Папка пуста.
+              {tr("Папка пуста.")}
             </li>
           )}
           {fileList.map((f) => (
@@ -513,7 +518,7 @@ export function PromptFilesPanel({
                       ? "bg-emerald-500/15 text-emerald-100"
                       : "text-muted-foreground hover:bg-white/5 hover:text-foreground",
                 )}
-                title={`${f.filename} • ${formatBytes(f.size)} • ${formatModified(f.modified)}`}
+                title={`${f.filename} • ${formatBytes(f.size, tr)} • ${formatModified(fmt, f.modified)}`}
               >
                 <span className="flex min-w-0 flex-col">
                   <span className="truncate">
@@ -524,12 +529,12 @@ export function PromptFilesPanel({
                       </span>
                     )}
                     {f.is_shared ? (
-                      <span className="ml-1 rounded bg-blue-500/20 px-1 py-px text-[8px] font-medium uppercase text-blue-300" title="Общий системный шаблон (только чтение)">
-                        общий
+                      <span className="ml-1 rounded bg-blue-500/20 px-1 py-px text-[8px] font-medium uppercase text-blue-300" title={tr("Общий системный шаблон (только чтение)")}>
+                        {tr("общий")}
                       </span>
                     ) : (
-                      <span className="ml-1 rounded bg-purple-500/20 px-1 py-px text-[8px] font-medium uppercase text-purple-300" title="Личный промпт вашего аккаунта">
-                        личный
+                      <span className="ml-1 rounded bg-purple-500/20 px-1 py-px text-[8px] font-medium uppercase text-purple-300" title={tr("Личный промпт вашего аккаунта")}>
+                        {tr("личный")}
                       </span>
                     )}
                     {activeVariant === f.name && (
@@ -539,7 +544,7 @@ export function PromptFilesPanel({
                     )}
                   </span>
                   <span className="text-[8px] text-muted-foreground/60">
-                    {formatBytes(f.size)} • {formatModified(f.modified)}
+                    {formatBytes(f.size, tr)} • {formatModified(fmt, f.modified)}
                   </span>
                 </span>
               </button>
@@ -554,8 +559,8 @@ export function PromptFilesPanel({
                 }
                 onRestore={(v) => {
                   if (
-                    !confirm(
-                      `Восстановить версию «${v.label}» для ${f.name}.md? Текущий текст уйдёт в историю.`,
+                    !window.confirm(
+                      tr("Восстановить версию «{label}» для {name}.md? Текущий текст уйдёт в историю.", { label: v.label, name: f.name }),
                     )
                   ) {
                     return;
@@ -563,7 +568,7 @@ export function PromptFilesPanel({
                   restoreVersion.mutate({ fileName: f.name, versionId: v.id });
                 }}
                 onRenameLabel={(v) => {
-                  const next = window.prompt("Название версии:", v.label);
+                  const next = window.prompt(tr("Название версии:"), v.label);
                   if (next == null) return;
                   const label = next.trim();
                   if (!label || label === v.label) return;
@@ -587,14 +592,14 @@ export function PromptFilesPanel({
               disabled={!selectedName || selectedIsDefault || selectedIsShared || renamePrompt.isPending}
               title={
                 selectedIsShared
-                  ? "Общие промпты нельзя переименовывать (создайте личную копию через кнопку «Копия»)"
+                  ? tr("Общие промпты нельзя переименовывать (создайте личную копию через кнопку «Копия»)")
                   : selectedIsDefault
-                    ? "default переименовывать нельзя"
-                    : "Переименовать файл промта"
+                    ? tr("default переименовывать нельзя")
+                    : tr("Переименовать файл промта")
               }
               onClick={() => {
                 if (!selectedName || selectedIsDefault || selectedIsShared) return;
-                const next = window.prompt("Новое имя промта (без .md):", selectedName);
+                const next = window.prompt(tr("Новое имя промта (без .md):"), selectedName);
                 if (next == null) return;
                 const name = next.trim().replace(/\.md$/i, "");
                 if (!name || name === selectedName) return;
@@ -606,20 +611,20 @@ export function PromptFilesPanel({
               ) : (
                 <Pencil className="h-3 w-3" />
               )}
-              Имя
+              {tr("Имя")}
             </Button>
             <Button
               size="sm"
               variant="outline"
               className="h-7 gap-1 px-2 text-[10px]"
               disabled={!selectedName || copyPrompt.isPending}
-              title="Создать личную копию этого промпта для редактирования"
+              title={tr("Создать личную копию этого промпта для редактирования")}
               onClick={() => {
                 if (!selectedName) return;
                 const defaultCopyName = selectedName.endsWith("_custom")
                   ? `${selectedName}_v2`
                   : `${selectedName}_custom`;
-                const next = window.prompt("Имя личной копии (без .md):", defaultCopyName);
+                const next = window.prompt(tr("Имя личной копии (без .md):"), defaultCopyName);
                 if (next == null) return;
                 const name = next.trim().replace(/\.md$/i, "");
                 if (!name) return;
@@ -631,10 +636,10 @@ export function PromptFilesPanel({
               ) : (
                 <Copy className="h-3 w-3" />
               )}
-              Копия
+              {tr("Копия")}
             </Button>
             <PromptActionButton
-              label="Скачать"
+              label={tr("Скачать")}
               icon={Download}
               disabled={!selectedName}
               asLink={selectedName ? api.downloadPromptFileUrl(stepCode, selectedName) : undefined}
@@ -646,14 +651,14 @@ export function PromptFilesPanel({
               className="h-7 gap-1 px-2 text-[13px]"
               onClick={() => save.mutate()}
               disabled={!selectedName || !dirty || save.isPending}
-              title={dirty ? "Сохранить изменения" : "Нет несохранённых изменений"}
+              title={dirty ? tr("Сохранить изменения") : tr("Нет несохранённых изменений")}
             >
               {save.isPending ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
               ) : (
                 <Save className="h-3 w-3" />
               )}
-              Сохранить
+              {tr("Сохранить")}
             </Button>
             {onActivateVariant && selectedName ? (
               <Button
@@ -664,8 +669,8 @@ export function PromptFilesPanel({
                 disabled={activating || activeVariant === selectedName}
                 title={
                   activeVariant === selectedName
-                    ? "Этот файл уже активен для шага"
-                    : "Использовать этот .md как мастер-промт"
+                    ? tr("Этот файл уже активен для шага")
+                    : tr("Использовать этот .md как мастер-промт")
                 }
               >
                 {activating ? (
@@ -674,10 +679,10 @@ export function PromptFilesPanel({
                 {activeVariant === selectedName ? (
                   <>
                     <Check className="h-3 w-3 stroke-[2.5]" />
-                    <span>Активен</span>
+                    <span>{tr("Активен")}</span>
                   </>
                 ) : (
-                  "Сделать активным"
+                  tr("Сделать активным")
                 )}
               </Button>
             ) : null}
@@ -688,10 +693,10 @@ export function PromptFilesPanel({
               onClick={() => {
                 if (!selectedName) return;
                 if (selectedIsDefault || selectedIsShared) {
-                  toast.error("Общие системные промпты удалять нельзя");
+                  toast.error(tr("Общие системные промпты удалять нельзя"));
                   return;
                 }
-                if (!confirm(`Удалить личный промпт ${selectedName}.md?`)) return;
+                if (!window.confirm(tr("Удалить личный промпт {name}.md?", { name: selectedName }))) return;
                 remove.mutate(selectedName);
               }}
               disabled={
@@ -699,21 +704,21 @@ export function PromptFilesPanel({
               }
               title={
                 selectedIsShared
-                  ? "Общие системные промпты нельзя удалять"
+                  ? tr("Общие системные промпты нельзя удалять")
                   : selectedIsDefault
-                    ? "default удалять нельзя"
-                    : "Удалить файл"
+                    ? tr("default удалять нельзя")
+                    : tr("Удалить файл")
               }
             >
               <Trash2 className="h-3 w-3" />
-              Удалить
+              {tr("Удалить")}
             </Button>
           </div>
 
           {previewVersion ? (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[13px] text-amber-100">
               <span>
-                Просмотр версии: <strong>{previewVersion.label}</strong>
+                {tr("Просмотр версии:")} <strong>{previewVersion.label}</strong>
               </span>
               <div className="flex gap-1">
                 <Button
@@ -725,7 +730,7 @@ export function PromptFilesPanel({
                     if (content.data) setDraft(content.data.content);
                   }}
                 >
-                  К текущему
+                  {tr("К текущему")}
                 </Button>
                 <Button
                   size="sm"
@@ -740,7 +745,7 @@ export function PromptFilesPanel({
                   }
                 >
                   <RotateCcw className="h-3 w-3" />
-                  Восстановить
+                  {tr("Восстановить")}
                 </Button>
               </div>
             </div>
@@ -758,10 +763,10 @@ export function PromptFilesPanel({
               className="font-mono text-[13px] leading-relaxed"
               placeholder={
                 !selectedName
-                  ? "Выберите файл слева или загрузите новый."
+                  ? tr("Выберите файл слева или загрузите новый.")
                   : bodyLoading
-                    ? "Загрузка содержимого…"
-                    : "Содержимое файла…"
+                    ? tr("Загрузка содержимого…")
+                    : tr("Содержимое файла…")
               }
               // Не disabled при загрузке: disabled:opacity-50 на тёмной теме =
               // белый миг текста. readOnly достаточно, пока нет данных.
@@ -775,7 +780,7 @@ export function PromptFilesPanel({
             ) : null}
             {content.isError ? (
               <p className="mt-1 text-[13px] text-destructive">
-                Не удалось загрузить тело промта
+                {tr("Не удалось загрузить тело промта")}
                 {content.error instanceof Error && content.error.message
                   ? `: ${content.error.message}`
                   : "."}
@@ -808,6 +813,8 @@ function PromptFileRowHistory({
   onRenameLabel: (v: PromptVersionInfo) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const tr = useT("studio");
+  const fmt = useFormat();
 
   const history = useQuery({
     queryKey: ["prompt-file-history", cacheKey, fileName],
@@ -835,7 +842,7 @@ function PromptFileRowHistory({
             "flex shrink-0 items-center gap-0.5 rounded-md border border-white/10 px-1.5 py-1 text-[12px] text-muted-foreground transition-colors hover:bg-white/10 hover:text-foreground",
             open && "bg-white/10 text-foreground",
           )}
-          title={`История сохранений: ${fileName}.md`}
+          title={tr("История сохранений: {name}.md", { name: fileName })}
           onClick={(e) => e.stopPropagation()}
         >
           {history.isLoading && versionCount === 0 ? (
@@ -852,14 +859,14 @@ function PromptFileRowHistory({
         className="max-h-72 w-72 overflow-y-auto"
       >
         <DropdownMenuLabel className="text-[13px] font-normal text-muted-foreground">
-          {fileName}.md — старые версии
+          {tr("{name}.md — старые версии", { name: fileName })}
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         {versionCount === 0 ? (
           <DropdownMenuItem disabled className="text-[13px]">
             {history.isLoading
-              ? "Загрузка…"
-              : "Пока пусто — сохраните промт один раз"}
+              ? tr("Загрузка…")
+              : tr("Пока пусто — сохраните промт один раз")}
           </DropdownMenuItem>
         ) : (
           versions.map((v) => (
@@ -874,7 +881,7 @@ function PromptFileRowHistory({
             >
               <span className="font-medium leading-tight">{v.label}</span>
               <span className="text-muted-foreground">
-                {formatBytes(v.size)} · {formatModified(v.saved_at)}
+                {formatBytes(v.size, tr)} · {formatModified(fmt, v.saved_at)}
               </span>
               <span className="flex gap-1 pt-0.5">
                 <button
@@ -885,7 +892,7 @@ function PromptFileRowHistory({
                     onRenameLabel(v);
                   }}
                 >
-                  ✎ имя
+                  {tr("✎ имя")}
                 </button>
                 <button
                   type="button"
@@ -896,7 +903,7 @@ function PromptFileRowHistory({
                     setOpen(false);
                   }}
                 >
-                  ↩ восстановить
+                  {tr("↩ восстановить")}
                 </button>
               </span>
             </DropdownMenuItem>

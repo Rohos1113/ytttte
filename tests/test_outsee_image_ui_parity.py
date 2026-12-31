@@ -34,10 +34,69 @@ def test_outsee_image_model_slugs_match_live_ui() -> None:
 
 
 def test_gpt_image_2_resolutions() -> None:
-    assert allowed_image_resolution_ids("gpt_image_2") == ("1k", "2k")
+    assert allowed_image_resolution_ids("gpt_image_2") == ("1k", "2k", "4k")
+    assert clamp_image_resolution_id("gpt_image_2", "4k") == "4k"
     assert clamp_image_resolution_id("gpt_image_1_5", "4k") == "2k"
     assert clamp_image_resolution_id("nano_banana_2", "4k") == "2k"
     assert "4k" not in IMAGE_RESOLUTIONS_BY_GENERATOR["nano_banana_2"]
+
+
+def test_selected_hero_4k_resolution_is_not_silently_lowered() -> None:
+    from types import SimpleNamespace
+
+    from app.services.vibecode_catalog import resolve_node_media_settings
+
+    project = SimpleNamespace(
+        meta={
+            "canvas_graph": {
+                "nodes": [
+                    {
+                        "id": "n_hero_2",
+                        "type": "hero",
+                        "data": {
+                            "modelId": "gpt-image-2",
+                            "imageResolution": "4K",
+                            "imageQuality": "high",
+                            "aspectRatio": "9:16",
+                        },
+                    }
+                ],
+                "edges": [],
+            }
+        },
+        image_generator="gpt_image_2",
+        image_resolution="2k",
+        image_quality="medium",
+        aspect_ratio="9_16",
+    )
+    media = resolve_node_media_settings(project, node_type="hero")
+    assert media["resolution_id"] == "4k"
+
+
+def test_gpt_image_2_4k_size_uses_4k_budget() -> None:
+    from app.bots import pay52_images
+
+    assert pay52_images.size_for_aspect("9:16", resolution="4K") == "2160x3840"
+    assert pay52_images.size_for_aspect("16:9", resolution="4K") == "3840x2160"
+
+
+def test_seedream_55_generator_is_available() -> None:
+    assert IMAGE_GENERATORS_BY_ID["seedream_5_5"].outsee_slug == "seedream-5.5"
+    assert allowed_image_resolution_ids("seedream_5_5") == ("1k", "2k")
+
+
+def test_gemini_nano_banana_3_generator_is_available() -> None:
+    assert IMAGE_GENERATORS_BY_ID["gemini_nano_banana_3"].outsee_slug == "gemini-nano-banana-3"
+    assert allowed_image_resolution_ids("gemini_nano_banana_3") == ("1k", "2k")
+
+
+def test_locations_and_backgrounds_expose_image_models() -> None:
+    from app.services import node_edit as ne
+
+    assert ne.model_kind_for_type("locations") == ne.KIND_IMAGE
+    assert ne.model_kind_for_type("backgrounds") == ne.KIND_IMAGE
+    image_ids = {m["id"] for m in ne.allowed_models(ne.KIND_IMAGE)}
+    assert {"seedream-5.5", "gemini-nano-banana-3"} <= image_ids
 
 
 def test_prompt_too_long_banner_is_length() -> None:

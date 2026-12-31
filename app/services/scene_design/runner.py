@@ -499,8 +499,8 @@ async def _run_one_agent(
                 validate=_semantic,
                 reject_dir=project.data_dir / "llm_rejects",
                 label=f"scene_design_{name}",
-                parse_limit=1,
-                validate_limit=1,
+                parse_limit=0 if max_retries == 0 else 1,
+                validate_limit=0 if max_retries == 0 else 1,
             )
     except LlmContractError as e:
         # Вызывающие ловят SceneDesignAgentError — сохраняем тип наружу,
@@ -651,16 +651,15 @@ async def _run_one_agent_adaptive(
         async def _one(i: int, batch: list[Any]) -> dict[str, Any]:
             part_label = f"{prefix}{i}"
             # Proactive-чанки: переживают soft-retry / 500 / рестарт.
-            if prefix == "p":
-                cached = load_chunk_checkpoint(project, name, part_label, input_hash=input_hash)
-                if cached is not None:
-                    logger.info(
-                        "[#{}] scene_design/{}: chunk {} — checkpoint, skip GPT",
-                        project.id,
-                        name,
-                        part_label,
-                    )
-                    return cached
+            cached = load_chunk_checkpoint(project, name, part_label, input_hash=input_hash)
+            if cached is not None:
+                logger.info(
+                    "[#{}] scene_design/{}: chunk {} — checkpoint, skip GPT",
+                    project.id,
+                    name,
+                    part_label,
+                )
+                return cached
             async with sem:
                 data = await _run_one_agent_adaptive(
                     project,
@@ -674,17 +673,16 @@ async def _run_one_agent_adaptive(
                     label=part_label,
                     input_hash=input_hash,
                 )
-            if prefix == "p":
-                try:
-                    save_chunk_checkpoint(project, name, part_label, data, input_hash=input_hash)
-                except Exception:  # noqa: BLE001
-                    logger.debug(
-                        "[#{}] scene_design/{}: chunk ckpt save failed {}",
-                        project.id,
-                        name,
-                        part_label,
-                        exc_info=True,
-                    )
+            try:
+                save_chunk_checkpoint(project, name, part_label, data, input_hash=input_hash)
+            except Exception:  # noqa: BLE001
+                logger.debug(
+                    "[#{}] scene_design/{}: chunk ckpt save failed {}",
+                    project.id,
+                    name,
+                    part_label,
+                    exc_info=True,
+                )
             return data
 
         parts = await asyncio.gather(*(_one(i, b) for i, b in enumerate(batches, start=1)))
@@ -767,60 +765,11 @@ async def _run_one_agent_adaptive(
             raise ach.CreditsExhausted(
                 f"scene_design/{name}: нет кредитов GPT (402) — пополни баланс; retry/split отключены. {e}"
             ) from e
-        # Проактивные чанки (≤max_chunk кадров): повторяем ту же целую пачку (до 5 попыток),
-        # без нарезки пачки на одиночные фрагменты.
-        if max_chunk > 1 and (ach.is_transient_server_failure(e) or ach.is_capacity_failure(e)):
-            for retry_i in range(2, 6):
-                logger.warning(
-                    "[#{}] scene_design/{}: {} — same-chunk retry {}/5 (no split, frames={})",
-                    project.id,
-                    name,
-                    e,
-                    retry_i,
-                    len(frame_list),
-                )
-                await asyncio.sleep(2.0 * (retry_i - 1))
-                try:
-                    return await _call_once()
-                except Exception as e_retry:  # noqa: BLE001
-                    if ach.is_credits_failure(e_retry):
-                        raise ach.CreditsExhausted(
-                            f"scene_design/{name}: нет кредитов GPT (402) — "
-                            f"пополни баланс; retry/split отключены. {e_retry}"
-                        ) from e_retry
-                    e = e_retry
-                    if not (ach.is_transient_server_failure(e) or ach.is_capacity_failure(e)):
-                        break
-            raise e
-        # 500/502/503: один повтор того же чанка (без /2), потом raise.
-        if ach.is_transient_server_failure(e):
-            logger.warning(
-                "[#{}] scene_design/{}: {} — same-chunk retry (no split)",
-                project.id,
-                name,
-                e,
-            )
-            await asyncio.sleep(2.0)
-            try:
-                return await _call_once()
-            except Exception as e2:  # noqa: BLE001
-                if ach.is_credits_failure(e2):
-                    raise ach.CreditsExhausted(
-                        f"scene_design/{name}: нет кредитов GPT (402) — "
-                        f"пополни баланс; retry/split отключены. {e2}"
-                    ) from e2
-                e = e2
-        can_split = (
-            name in ach.SPLITTABLE_AGENTS
-            and ach.is_capacity_failure(e)
-            and depth < ach.MAX_SPLIT_DEPTH
-            and len(frame_list) >= 2
-        )
-        if not can_split:
-            if name in ach.SPLITTABLE_AGENTS and ach.is_capacity_failure(e) and depth >= ach.MAX_SPLIT_DEPTH:
-                raise ach.CapacitySplitExhausted(
-                    f"scene_design/{name}: capacity-failure после {ach.MAX_SPLIT_DEPTH} дроблений (/4) — {e}"
-                ) from e
+        from app.services.adaptive_batching import is_control_exception
+
+        if is_control_exception(e) or len(frame_list) <= 1:
+            raise
+        if name not in ach.SPLITTABLE_AGENTS:
             raise
         left, right = ach.split_frames_half(frame_list)
         logger.warning(
@@ -836,7 +785,7 @@ async def _run_one_agent_adaptive(
         return await _run_parts(
             [left, right],
             child_depth=depth + 1,
-            prefix=(f"{label}·" if depth else ""),
+            prefix=f"{label}.",
         )
 
 
@@ -954,18 +903,6 @@ async def run_category_agents(
             except Exception as e:  # noqa: BLE001
                 errors[name] = str(e)
                 logger.warning("[#{}] scene_design/{} failed: {}", project.id, name, e)
-                # action/camera дробит чанки: бракованный merge не должен
-                # залипать в chunk-checkpoint → soft-retry без нового GPT.
-                if name in ("action", "camera"):
-                    try:
-                        invalidate_agent(project, name)
-                    except Exception:  # noqa: BLE001
-                        logger.debug(
-                            "[#{}] invalidate {} after agent fail",
-                            project.id,
-                            name,
-                            exc_info=True,
-                        )
                 return
         save_checkpoint(project, name, data, input_hash=agent_hash)
         results[name] = data
@@ -1152,8 +1089,8 @@ async def run_assembler(
                 validate=_semantic,
                 reject_dir=project.data_dir / "llm_rejects",
                 label="scene_design_assemble",
-                parse_limit=1,
-                validate_limit=1,
+                parse_limit=0 if max_retries == 0 else 1,
+                validate_limit=0 if max_retries == 0 else 1,
             )
     except LlmContractError as e:
         raise ag.SceneDesignAgentError(str(e)) from e
@@ -1181,7 +1118,7 @@ async def run_assembler_chunked(
 
     frame_list = [f for f in frames if isinstance(f, Frame)]
     n = int(max_frames) if max_frames is not None else int(settings.scene_design_assemble_chunk_frames)
-    if n <= 1 or len(frame_list) <= n:
+    if not frame_list:
         # Legacy: полный shared context + весь assembly_input.
         from app.services.scene_design import context_builder
 
@@ -1190,7 +1127,7 @@ async def run_assembler_chunked(
 
     from app.services.scene_design import agent_chunks as ach
 
-    batches = chunks.split_frame_batches(frame_list, max_frames=n)
+    batches = chunks.split_frame_batches(frame_list, max_frames=n) if n > 1 else [frame_list]
     logger.info(
         "[#{}] scene_design assemble chunked: {} chunks ×≤{} frames (total {})",
         project.id,
@@ -1222,37 +1159,29 @@ async def run_assembler_chunked(
             chunk_ctx = (
                 chunk_ctx + "\n\n" + ach.chunk_instruction(label=label or str(chunk_index), depth=depth)
             )
-        last_err: Exception | None = None
-        for attempt in range(1, 6):
-            try:
-                return await run_assembler(
-                    project,
-                    chunk_ctx,
-                    chunk_input,
-                    feedback=fb,
-                    timeout=timeout,
-                    max_retries=0,
-                )
-            except Exception as e:  # noqa: BLE001
-                if ach.is_credits_failure(e):
-                    raise ach.CreditsExhausted(
-                        f"scene_design/assemble: нет кредитов GPT (402) — пополни баланс; retry/split отключены. {e}"
-                    ) from e
-                last_err = e
-                if attempt < 5 and (ach.is_transient_server_failure(e) or ach.is_capacity_failure(e)):
-                    logger.warning(
-                        "[#{}] scene_design assemble chunk {}: {} — same-chunk retry {}/5 (no split, frames={})",
-                        project.id,
-                        chunk_index,
-                        e,
-                        attempt + 1,
-                        len(batch),
-                    )
-                    await asyncio.sleep(2.0 * attempt)
-                    continue
-                break
-        assert last_err is not None
-        raise last_err
+        part_label = label or f"p{chunk_index}"
+        cached = load_chunk_checkpoint(project, ag.ASSEMBLER, part_label)
+        if cached is not None:
+            return cached
+        try:
+            data = await run_assembler(
+                project, chunk_ctx, chunk_input, feedback=fb, timeout=timeout, max_retries=0,
+            )
+        except Exception as exc:
+            from app.services.adaptive_batching import is_control_exception
+
+            if is_control_exception(exc) or ach.is_credits_failure(exc) or len(batch) <= 1:
+                raise
+            parts = []
+            for index, child in enumerate(ach.split_frames_half(batch)):
+                parts.append(await _assemble_batch(
+                    child, chunk_index=chunk_index,
+                    include_characters=include_characters and index == 0,
+                    fb=fb, depth=depth + 1, label=f"{part_label}.{index}",
+                ))
+            data = chunks.merge_assembler_payloads(parts)
+        save_chunk_checkpoint(project, ag.ASSEMBLER, part_label, data)
+        return data
 
     for i, batch in enumerate(batches, start=1):
         label = f"p{i}"

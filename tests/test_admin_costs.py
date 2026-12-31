@@ -263,11 +263,13 @@ async def test_overview_totals_split_usd_and_credits(env) -> None:
     assert totals["unpriced_calls"] == 4
     assert totals["price_coverage_pct"] == 33.33
     # Кредиты — отдельная величина: тариф ×3, округление вверх.
-    assert totals["credits_micro"] == 126_000
-    assert totals["credits_charged"] == 0.126
+    # Дефолтный курс 0.01: 0.042 $ себестоимости = 12.6 кредита = 12.6M микро.
+    assert totals["credits_micro"] == 12_600_000
+    assert totals["credits_charged"] == 12.6
     # Списания леджера, расширение контракта: со ссылками и без.
-    assert totals["charged_linked_usd"] == 0.12
-    assert totals["charged_unlinked_usd"] == 1.5
+    # 120k и 1.5M микрокредитов по курсу 0.01 = $0.0012 и $0.015.
+    assert totals["charged_linked_usd"] == 0.0012
+    assert totals["charged_unlinked_usd"] == 0.015
     # Старая конвенция: неизвестная цена LLM записана нулём — отдельный счётчик.
     assert totals["legacy_zero_calls"] == 1
 
@@ -310,14 +312,14 @@ async def test_overview_by_kind(env) -> None:
     assert image["units"] == 4.0
     assert image["actual_usd"] == 0.04
     assert image["unpriced_calls"] == 2
-    assert image["credits_charged"] == 0.12
+    assert image["credits_charged"] == 12.0
 
     llm = kinds["llm"]
     assert llm["calls"] == 3
     assert llm["units"] == 3750.0
     assert llm["actual_usd"] == 0.002
     assert llm["unpriced_calls"] == 2
-    assert llm["credits_charged"] == 0.006
+    assert llm["credits_charged"] == 0.6
 
 
 async def test_overview_default_period_is_30_days(env) -> None:
@@ -402,7 +404,7 @@ async def test_other_tenants_rows_are_invisible(env) -> None:
     ).json()
     assert body["totals"]["actual_usd"] == 0.042
     assert body["totals"]["calls"] == 6
-    assert body["totals"]["charged_unlinked_usd"] == 1.5
+    assert body["totals"]["charged_unlinked_usd"] == 0.015
 
     prices = (
         await env["client"].get(
@@ -681,26 +683,26 @@ async def test_reconcile_splits_charges_by_ref_table_and_link(env) -> None:
     ).json()
 
     assert body["actual_usd"] == 0.042
-    # Все списания периода: 0.12 + 1.5 кредита по курсу 1:1.
-    assert body["charged_usd"] == 1.62
-    assert body["charged_linked_usd"] == 0.12
-    assert body["charged_unlinked_usd"] == 1.5
-    # Недоказуемая часть: charged / margin = 1.5 / 3.
-    assert body["expected_unlinked_usd"] == 0.5
-    assert body["delta_usd"] == 1.578
-    assert body["ratio"] == round(1.62 / 0.042, 6)
+    # Все списания периода: 1.62 кредита; при дефолтном курсе 0.01 это $0.0162.
+    assert body["charged_usd"] == 0.0162
+    assert body["charged_linked_usd"] == 0.0012
+    assert body["charged_unlinked_usd"] == 0.015
+    # Недоказуемая часть: charged / margin = 0.015 / 3.
+    assert body["expected_unlinked_usd"] == 0.005
+    assert body["delta_usd"] == round(0.0162 - 0.042, 6)
+    assert body["ratio"] == round(0.0162 / 0.042, 6)
 
     by_table = {row["ref_table"]: row for row in body["by_ref_table"]}
     assert set(by_table) == {"llm_calls+media_calls", "create_generations"}
 
     linked = by_table["llm_calls+media_calls"]
     assert linked["entries"] == 1
-    assert linked["charged_usd"] == 0.12
+    assert linked["charged_usd"] == 0.0012
     assert linked["actual_usd"] == 0.04, "фактовая база проводки — её cost_usd"
     assert linked["charged_unlinked_usd"] == 0.0
 
     unlinked = by_table["create_generations"]
     assert unlinked["entries"] == 1
-    assert unlinked["charged_usd"] == 1.5
+    assert unlinked["charged_usd"] == 0.015
     assert unlinked["actual_usd"] == 0.0, "ссылок на вызовы нет — факта тоже"
-    assert unlinked["expected_unlinked_usd"] == 0.5
+    assert unlinked["expected_unlinked_usd"] == 0.005

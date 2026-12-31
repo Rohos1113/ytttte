@@ -1,5 +1,7 @@
 "use client";
 
+import { useT } from "@/i18n/provider";
+
 export type Nii67Ref = { type: "style" | "character" | "location" | "motion"; name: string; attached: boolean };
 export type Nii67Camera = "far" | "mid" | "close" | "side" | "POV";
 export type Nii67Feel = "handheld_soft" | "handheld_action" | "handheld_intimate";
@@ -64,6 +66,7 @@ export function Nii67FrameMenu({
   prevCamera?: Nii67Camera;
   onChange: (next: Nii67Frame) => void;
 }) {
+  const t = useT("canvas");
   const set = <K extends keyof Nii67Frame>(key: K, value: Nii67Frame[K]) => onChange({ ...frame, [key]: value });
   const sceneOk = SCENE_KEYS.filter((k) => (frame.scene?.[k] ?? "").trim().length > 0);
   const changeKeys = Object.keys(CHANGE_LABEL) as (keyof Nii67VisualChanges)[];
@@ -79,20 +82,20 @@ export function Nii67FrameMenu({
     <div data-testid="nii67-frame" className="space-y-1 rounded border border-white/10 p-2 text-xs">
       <div className="flex items-center justify-between font-semibold">
         <span>{frame.slot_id}</span>
-        <span className="text-zinc-400">{frame.duration_hint} с</span>
+        <span className="text-zinc-400">{t("{n} с", { n: frame.duration_hint })}</span>
       </div>
       <label className="block">
-        Старт
+        {t("Старт")}
         <textarea className={field} rows={2} value={frame.start_frame} onChange={(e) => set("start_frame", e.target.value)} />
       </label>
       <label className="block">
-        Конец
+        {t("Конец")}
         <textarea className={field} rows={2} value={frame.end_frame} onChange={(e) => set("end_frame", e.target.value)} />
       </label>
       {frame.visual_changes
         ? changeKeys.map((key) => (
             <label key={key} className="block">
-              {CHANGE_LABEL[key]}
+              {t(CHANGE_LABEL[key])}
               <textarea
                 className={field}
                 rows={2}
@@ -105,7 +108,7 @@ export function Nii67FrameMenu({
           ))
         : null}
       <label className="block">
-        Действие
+        {t("Действие")}
         <textarea className={field} rows={2} value={frame.action} onChange={(e) => set("action", e.target.value)} />
       </label>
       <div className="flex gap-1">
@@ -120,7 +123,9 @@ export function Nii67FrameMenu({
           ))}
         </select>
       </div>
-      <div className="text-zinc-400">В кадре: {frame.characters_on.join(", ")}</div>
+      <div className="text-zinc-400">
+        {t("В кадре: {names}", { names: frame.characters_on.join(", ") })}
+      </div>
       <ul>
         {frame.refs.map((r, i) => (
           <li key={`${r.type}-${r.name}-${i}`}>
@@ -130,7 +135,7 @@ export function Nii67FrameMenu({
                 checked={r.attached}
                 onChange={(e) => set("refs", frame.refs.map((x, j) => (j === i ? { ...x, attached: e.target.checked } : x)))}
               />{" "}
-              {r.attached ? "приложено" : "нужно"} — {r.type}: {r.name}
+              {r.attached ? t("приложено") : t("нужно")} — {r.type}: {r.name}
             </label>
           </li>
         ))}
@@ -138,10 +143,14 @@ export function Nii67FrameMenu({
       <div className="flex flex-wrap gap-2 text-[11px]">
         {checks.map(([label, ok]) => (
           <span key={label} className={ok ? "text-emerald-400" : "text-red-400"}>
-            {ok ? "✓" : "✗"} {label}
+            {ok ? "✓" : "✗"} {t(label)}
           </span>
         ))}
-        <span className="text-zinc-500">{SCENE_KEYS.map((k) => (sceneOk.includes(k) ? "" : `нет ${SCENE_LABEL[k]} `)).join("")}</span>
+        <span className="text-zinc-500">
+          {SCENE_KEYS.filter((k) => !sceneOk.includes(k))
+            .map((k) => t("нет {scene}", { scene: t(SCENE_LABEL[k]) }))
+            .join(" ")}
+        </span>
       </div>
     </div>
   );
@@ -149,6 +158,7 @@ export function Nii67FrameMenu({
 
 /** Intro → две параллельные колонки Door 1 | Door 2 → финал. */
 export function Nii67FrameList({ frames, onChange }: { frames: Nii67Frame[]; onChange: (next: Nii67Frame[]) => void }) {
+  const t = useT("canvas");
   const update = (slot: string, next: Nii67Frame) => onChange(frames.map((f) => (f.slot_id === slot ? next : f)));
   const lane = (door: string | null | undefined) => frames.filter((f) => (f.door ?? null) === (door ?? null));
   const render = (list: Nii67Frame[]) =>
@@ -160,8 +170,8 @@ export function Nii67FrameList({ frames, onChange }: { frames: Nii67Frame[]; onC
     <div className="space-y-2">
       {render(intro)}
       <div className="grid grid-cols-2 gap-2">
-        <div className="space-y-2"><div className="font-semibold text-teal-300">Дверь 1</div>{render(lane("door1"))}</div>
-        <div className="space-y-2"><div className="font-semibold text-teal-300">Дверь 2</div>{render(lane("door2"))}</div>
+        <div className="space-y-2"><div className="font-semibold text-teal-300">{t("Дверь 1")}</div>{render(lane("door1"))}</div>
+        <div className="space-y-2"><div className="font-semibold text-teal-300">{t("Дверь 2")}</div>{render(lane("door2"))}</div>
       </div>
       {render(finale)}
     </div>

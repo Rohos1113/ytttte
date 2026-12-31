@@ -37,7 +37,6 @@ from app.storage import for_project as _sheet_for_project
 XLSX_STEP_RUNNERS_ID = "xlsx_step_runners-v84-img-pr-sem"
 # Сколько живых GPT-стримов img_pr держать одновременно (1 = строго по очереди).
 _IMG_PR_LIVE_STREAMS = 1
-_EMPTY_OPS_BACKOFF_S = (5.0, 10.0, 15.0, 20.0)
 
 DEFAULT_IMG_PR_BATCH_SIZE = 7
 MIN_IMG_PR_BATCH_SIZE = 2
@@ -847,7 +846,10 @@ async def run_split_xlsx(
                 degraded=False,
                 max_frames=max_allowed,
             )
-        from app.services.node_step_params import calculate_fallback_split_limits, split_cell_limits_from_project
+        from app.services.node_step_params import (
+            calculate_fallback_split_limits,
+            split_cell_limits_from_project,
+        )
 
         min_chars, max_chars, avg_min, avg_max = split_cell_limits_from_project(project)
         default_min, default_max, default_avg_min, default_avg_max = calculate_fallback_split_limits(project)
@@ -1242,7 +1244,7 @@ async def run_img_pr_xlsx(
     from app.services.adaptive_llm_batches import next_split_level, split_in_half
     from app.services.gpt_client import ApiGptClient
     from app.services.output_batch_plan import pack_frames_img_pr
-    from app.services.step_cancel import raise_if_cancelled, sleep_cancellable
+    from app.services.step_cancel import raise_if_cancelled
 
     # Старт: N батчей в волне, живых стримов не больше img_pr_live_streams.
     live_streams = img_pr_live_streams(project)
@@ -1315,123 +1317,22 @@ async def run_img_pr_xlsx(
             db_path=db_path,
             voiceover=vo if bi == 1 else None,
         )
-        batch_ops: list[dict] = []
-        last_reply = ""
-        last_error_text = ""
-        for attempt in range(1, ipb._GPT_ATTEMPTS + 1):
-            if attempt > 1:
-                await gpt_local.new_conversation()
-                attach = ipb.batch_attach_files(
-                    batch_i=bi,
-                    prompt_file=prompt_file,
-                    db_path=db_path,
-                    voiceover=None,
-                )
-                chat_msg = (
-                    f"{img_pr_hint}\n{footer}\n"
-                    f"Адресация:\n{uuid_lines}\n"
-                    "Только JSON apply-ops. "
-                    'Пустой {"ops":[]} запрещён — верни сколько полных ops влезло. '
-                    + (
-                        "Стиль пластилина оставь в промт_картинки.\n"
-                        if plastilin
-                        else "Полный промт: сцена + STYLE LOCK / Negative.\n"
-                    )
-                )
-                # Этап 5: repair с текстом ошибки прошлой попытки (было —
-                # свежая сессия без фидбека, карта A15).
-                if last_error_text:
-                    chat_msg = f"{chat_msg}\n# ОШИБКИ ПРОШЛОЙ ПОПЫТКИ (исправь)\n{last_error_text}\n"
-                logger.info("img_pr_db: batch {}/{} fresh session retry", bi, batch_n)
-            logger.info(
-                "img_pr_db: batch {}/{} attempt {} frames={} attach={} parallel={} bytes={}",
-                bi,
-                batch_n,
-                attempt,
-                [fr.number for fr in batch],
-                [p.name for p in attach],
-                live_streams,
-                db_path.stat().st_size,
-            )
-            from app.contracts import IMG_PR
-            from app.contracts import LlmContractError as _LCE
-            from app.services.step_cancel import StepCancelledError
+        from app.contracts import IMG_PR
 
-            try:
-                with llm_ledger.bind_prompt_hash(ledger_prompt_hash):
-                    last_reply = await gpt_local.ask_with_files(
-                        chat_msg,
-                        attach,
-                        project_id=project_id or project.id,
-                        expect_file_download=False,
-                        history=None,
-                        treat_txt_as_prompt=True,
-                        auto_pack=False,
-                        response_schema=IMG_PR.response_schema(),
-                    )
-            except (asyncio.CancelledError, StepCancelledError):
-                raise
-            except Exception as e:
-                last_error_text = f"Сетевой сбой / ошибка API: {type(e).__name__}: {e}"
-                delay = _EMPTY_OPS_BACKOFF_S[min(attempt - 1, len(_EMPTY_OPS_BACKOFF_S) - 1)]
-                logger.warning(
-                    "img_pr_db: batch {}/{} attempt {} network/api error: {} — retry in {:.0f}s",
-                    bi,
-                    batch_n,
-                    attempt,
-                    e,
-                    delay,
-                )
-                if attempt < ipb._GPT_ATTEMPTS:
-                    await sleep_cancellable(delay, project_id or project.id)
-                    continue
-                raise
-            batch_ops = ipb.parse_img_pr_ops(
-                last_reply or "",
-                wrap_style=not plastilin,
-                style_id=style_id,
+        with llm_ledger.bind_prompt_hash(ledger_prompt_hash):
+            reply = await gpt_local.ask_with_files(
+                chat_msg, attach, project_id=project_id or project.id,
+                expect_file_download=False, history=None, treat_txt_as_prompt=True,
+                auto_pack=False, response_schema=IMG_PR.response_schema(),
             )
-            if batch_ops:
-                break
-            batch_uuid_set = {(fr.uuid or "").strip() for fr in batch if (fr.uuid or "").strip()}
-            if ipb.no_source_uuids_in_reply(last_reply or "") & batch_uuid_set:
-                # «Нет исходных данных»: повтор того же входа даст тот же ответ — не платим за него.
-                logger.warning(
-                    "img_pr_db: batch {}/{} attempt {}: модель ответила «нет исходных данных» — без повтора",
-                    bi,
-                    batch_n,
-                    attempt,
-                )
-                break
-            # Текст ошибки контракта — фидбек следующей попытке.
-            try:
-                IMG_PR.parse(last_reply or "")
-                last_error_text = "ответ без ops с промт_картинки"
-            except _LCE as ce:
-                last_error_text = str(ce)[:600]
-            empty_stub = ipb.is_empty_ops_reply(last_reply or "")
-            reason = "empty_ops_stub" if empty_stub else "no_prompt_ops"
-            rej = ipb.write_rejected_reply(
-                tmp_dir,
-                batch_i=bi,
-                attempt=attempt,
-                reply=last_reply or "",
-                reason=reason,
+        batch_ops = ipb.parse_img_pr_ops(reply or "", wrap_style=not plastilin, style_id=style_id)
+        batch_uuids = {(fr.uuid or "").strip() for fr in batch}
+        if not batch_ops and not (ipb.no_source_uuids_in_reply(reply or "") & batch_uuids):
+            ipb.write_rejected_reply(
+                tmp_dir, batch_i=bi, attempt=1, reply=reply or "",
+                reason="empty_ops_stub" if ipb.is_empty_ops_reply(reply or "") else "no_prompt_ops",
             )
-            delay = _EMPTY_OPS_BACKOFF_S[min(attempt - 1, len(_EMPTY_OPS_BACKOFF_S) - 1)]
-            logger.warning(
-                "img_pr_db: batch {}/{} attempt {} failed reply_len={} reason={} backoff={:.0f}s {}",
-                bi,
-                batch_n,
-                attempt,
-                len(last_reply or ""),
-                reason,
-                delay,
-                rej.name,
-            )
-            if attempt < ipb._GPT_ATTEMPTS:
-                await sleep_cancellable(delay, project_id or project.id)
-        return batch_ops, last_reply or ""
+        return batch_ops, reply or ""
 
     # «Нет исходных данных» — детерминированный ответ модели на кадр без полей сцены:
     # дробление и повтор дают то же самое (380 вызовов 2026-10-22, int/chat-v1 fx/data).
@@ -1473,9 +1374,10 @@ async def run_img_pr_xlsx(
                 if isinstance(item, BaseException):
                     # Отмена шага — не «провал батча»: наверх как отмена,
                     # не в failed_notes/гейт покрытия (edge панели).
+                    from app.services.adaptive_batching import is_control_exception
                     from app.services.step_cancel import StepCancelledError
 
-                    if isinstance(item, (StepCancelledError, asyncio.CancelledError)):
+                    if isinstance(item, (StepCancelledError, asyncio.CancelledError)) or is_control_exception(item):
                         raise item
                     logger.error(
                         "img_pr_db: parallel batch L{} frames={} raised: {}",
@@ -1484,7 +1386,7 @@ async def run_img_pr_xlsx(
                         item,
                     )
                     nxt = next_split_level(level)
-                    if nxt is not None and len(batch) >= 4:
+                    if nxt is not None and len(batch) >= 2:
                         for half in split_in_half(batch):
                             work.append((half, nxt))
                         continue
@@ -1516,8 +1418,8 @@ async def run_img_pr_xlsx(
                         # «нет данных» внутри _ask_batch_ops мы сняли, поэтому переспрашиваем
                         # их здесь, как половинки батча (без кадров «нет данных»).
                         nxt = next_split_level(level)
-                        if nxt is not None:
-                            for part in split_in_half(batch) if len(batch) >= 2 else [batch]:
+                        if len(batch) >= 2 or len(batch) < len(batch_uuids):
+                            for part in split_in_half(batch):
                                 work.append((part, nxt))
                             logger.warning(
                                 "img_pr_db: batch {} L{} пропущено {} кадров → повтор L{}",
@@ -1533,7 +1435,7 @@ async def run_img_pr_xlsx(
                         continue
                 if not batch_ops:
                     nxt = next_split_level(level)
-                    if nxt is not None and len(batch) >= 4:
+                    if nxt is not None and len(batch) >= 2:
                         for half in split_in_half(batch):
                             work.append((half, nxt))
                         logger.warning(
@@ -1575,7 +1477,7 @@ async def run_img_pr_xlsx(
                 if missing_uuids:
                     missing_frames = [fr for fr in batch if (fr.uuid or "").strip() in missing_uuids]
                     nxt = next_split_level(level)
-                    if nxt is not None and len(missing_frames) >= 2:
+                    if len(batch) > 1:
                         for half in split_in_half(missing_frames):
                             work.append((half, nxt))
                         logger.warning(

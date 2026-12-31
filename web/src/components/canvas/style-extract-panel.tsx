@@ -9,6 +9,7 @@ import { errorMessageFromUnknown } from "@/lib/error-message";
 import { MarkdownRenderer } from "@/components/gpt/markdown-renderer";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 const AGENT_LABELS: Record<string, string> = {
   shots: "планы/склейки",
@@ -41,15 +42,16 @@ const STAGE_LABELS: Record<string, string> = {
 
 const AGENT_CHOICES = ["shots", "visual", "voice", "narrative", "patterns"];
 
-function formatBytes(n: number): string {
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} КБ`;
-  return `${(n / (1024 * 1024)).toFixed(1)} МБ`;
+function formatBytes(n: number, tr: ReturnType<typeof useT>): string {
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} ${tr("КБ")}`;
+  return `${(n / (1024 * 1024)).toFixed(1)} ${tr("МБ")}`;
 }
 
 export const STYLE_AGENT_QUERY_KEY = "style-agent";
 
 /** Панель ноды «Разбор стиля»: ролики → лимит LLM → оценка → запуск → черновик паспорта. */
 export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; nodeKey: string }) {
+  const t = useT("canvas");
   const qc = useQueryClient();
   const fileRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(true);
@@ -86,7 +88,7 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
   const upload = useMutation({
     mutationFn: (file: File) => api.uploadStyleRef(projectId, file),
     onSuccess: (r) => {
-      toast.success(`Ролик: ${r.name}`);
+      toast.success(t("Ролик: {name}", { name: r.name }));
       invalidate();
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
@@ -113,7 +115,7 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
     mutationFn: () => api.runStyleAgent(projectId, nodeKey, draft),
     onSuccess: (r) => {
       setEstimate(r.estimate);
-      toast.success(`Разбор запущен · лимит ${r.estimate.plan.max_calls} LLM-вызовов`);
+      toast.success(t("Разбор запущен · лимит {limit} LLM-вызовов", { limit: r.estimate.plan.max_calls }));
       setDraft({});
       invalidate();
     },
@@ -122,7 +124,7 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
   const stop = useMutation({
     mutationFn: () => api.stopStyleAgent(projectId),
     onSuccess: () => {
-      toast.message("Останавливаю…");
+      toast.message(t("Останавливаю…"));
       invalidate();
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
@@ -150,13 +152,13 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
           <Bot className="h-4 w-4 text-fuchsia-200" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-[12px] font-semibold tracking-tight text-foreground">Агент разбора стиля</span>
+          <span className="block text-[12px] font-semibold tracking-tight text-foreground">{t("Агент разбора стиля")}</span>
           <span className="mt-0.5 block text-[9px] text-muted-foreground">
-            {videos.length ? `${videos.length} ролик(ов)` : "нет роликов"} · LLM {llmUsed}/{llmLimit}
+            {videos.length ? t("{n} ролик(ов)", { n: videos.length }) : t("нет роликов")} · LLM {llmUsed}/{llmLimit}
             {job?.status && job.status !== "idle" ? ` · ${job.status}` : ""}
-            {data?.passport?.hasDraft ? " · черновик паспорта есть" : ""}
+            {data?.passport?.hasDraft ? " · " + t("черновик паспорта есть") : ""}
             {" · "}
-            {open ? "свернуть" : "показать"}
+            {open ? t("свернуть") : t("показать")}
           </span>
         </span>
       </button>
@@ -166,7 +168,7 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
           {/* Ролики */}
           <div className="space-y-1">
             <div className="flex items-center justify-between">
-              <span className="text-[10px] font-semibold text-fuchsia-100/90">Референсные ролики</span>
+              <span className="text-[10px] font-semibold text-fuchsia-100/90">{t("Референсные ролики")}</span>
               <Button
                 type="button"
                 size="sm"
@@ -174,10 +176,10 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
                 className="h-6 text-[10px]"
                 disabled={upload.isPending || running}
                 onClick={() => fileRef.current?.click()}
-                title="mp4/mov/webm — или подключите ноду «Хранилище» с видео стрелкой"
+                title={t("mp4/mov/webm — или подключите ноду «Хранилище» с видео стрелкой")}
               >
                 {upload.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Upload className="h-3 w-3" />}
-                Загрузить
+                {t("Загрузить")}
               </Button>
               <input
                 ref={fileRef}
@@ -195,7 +197,7 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
             </div>
             {videos.length === 0 ? (
               <p className="text-[9.5px] text-muted-foreground">
-                Загрузите 3–5 роликов одного автора или подключите «Хранилище» с видео. 1 ролик = все поля low.
+                {t("Загрузите 3–5 роликов одного автора или подключите «Хранилище» с видео. 1 ролик = все поля low.")}
               </p>
             ) : (
               <ul className="max-h-28 space-y-0.5 overflow-auto pr-1">
@@ -205,16 +207,16 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
                     <span className="min-w-0 flex-1 truncate" title={v.name}>
                       {v.name}
                     </span>
-                    <span className="shrink-0 text-muted-foreground">{formatBytes(v.size)}</span>
+                    <span className="shrink-0 text-muted-foreground">{formatBytes(v.size, t)}</span>
                     {v.sheets.length > 0 ? (
                       <a
                         className="shrink-0 text-fuchsia-200 underline-offset-2 hover:underline"
                         href={api.styleSheetUrl(projectId, v.name, v.sheets[0])}
                         target="_blank"
                         rel="noreferrer"
-                        title={`Листы: ${v.sheets.join(", ")}`}
+                        title={t("Листы: {list}", { list: v.sheets.join(", ") })}
                       >
-                        лист
+                        {t("лист")}
                       </a>
                     ) : null}
                     {v.uploaded ? (
@@ -223,12 +225,12 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
                         className="shrink-0 text-destructive"
                         disabled={running || remove.isPending}
                         onClick={() => remove.mutate(v.name)}
-                        title="Удалить ролик"
+                        title={t("Удалить ролик")}
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
                     ) : (
-                      <span className="shrink-0 text-[8.5px] text-muted-foreground">файлы</span>
+                      <span className="shrink-0 text-[8.5px] text-muted-foreground">{t("файлы")}</span>
                     )}
                   </li>
                 ))}
@@ -239,7 +241,7 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
           {/* Настройки */}
           <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 text-[9.5px]">
             <label className="flex flex-col gap-0.5">
-              <span className="text-muted-foreground">Лимит LLM-вызовов на запуск</span>
+              <span className="text-muted-foreground">{t("Лимит LLM-вызовов на запуск")}</span>
               <input
                 type="number"
                 min={1}
@@ -252,7 +254,7 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
               />
             </label>
             <label className="flex flex-col gap-0.5">
-              <span className="text-muted-foreground">Листов кадров на ролик</span>
+              <span className="text-muted-foreground">{t("Листов кадров на ролик")}</span>
               <input
                 type="number"
                 min={1}
@@ -265,19 +267,19 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
               />
             </label>
             <label className="flex flex-col gap-0.5">
-              <span className="text-muted-foreground">style_id (латиница)</span>
+              <span className="text-muted-foreground">{t("style_id (латиница)")}</span>
               <input
                 type="text"
                 className="h-6 rounded-md border border-white/10 bg-black/30 px-1.5 text-[10px]"
                 value={eff.style_id ?? ""}
-                placeholder="авто из synth"
+                placeholder={t("авто из synth")}
                 disabled={running}
                 onChange={(e) => setDraft((d) => ({ ...d, style_id: e.target.value }))}
                 onBlur={(e) => patch.mutate({ style_id: e.target.value })}
               />
             </label>
             <label className="flex flex-col gap-0.5">
-              <span className="text-muted-foreground">Язык речи (ASR)</span>
+              <span className="text-muted-foreground">{t("Язык речи (ASR)")}</span>
               <input
                 type="text"
                 className="h-6 rounded-md border border-white/10 bg-black/30 px-1.5 text-[10px]"
@@ -288,7 +290,7 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
               />
             </label>
             <label className="flex flex-col gap-0.5">
-              <span className="text-muted-foreground">Кадров в минуту (таймлайн)</span>
+              <span className="text-muted-foreground">{t("Кадров в минуту (таймлайн)")}</span>
               <input
                 type="number"
                 min={30}
@@ -297,7 +299,7 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
                 className="h-6 rounded-md border border-white/10 bg-black/30 px-1.5 text-[10px]"
                 value={eff.frames_per_min ?? 120}
                 disabled={running}
-                title="Базовая выборка кадров; хук (первые 5 с) — вдвое плотнее, плюс кадры ±0.2 с у каждой склейки"
+                title={t("Базовая выборка кадров; хук (первые 5 с) — вдвое плотнее, плюс кадры ±0.2 с у каждой склейки")}
                 onChange={(e) => setDraft((d) => ({ ...d, frames_per_min: parseInt(e.target.value, 10) || 120 }))}
                 onBlur={(e) => commitNumber("frames_per_min", e.target.value)}
               />
@@ -325,7 +327,7 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
                   )}
                 >
                   {on ? "✓ " : ""}
-                  {AGENT_LABELS[a]}
+                  {t(AGENT_LABELS[a])}
                 </button>
               );
             })}
@@ -337,9 +339,9 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
                 "rounded-md border px-1.5 py-0.5 text-[9px] font-medium",
                 eff.skip_llm ? "border-amber-400/70 bg-amber-500/25 text-amber-50" : "border-white/10 text-muted-foreground",
               )}
-              title="Только ffmpeg/ASR-метрики, без вызовов модели"
+              title={t("Только ffmpeg/ASR-метрики, без вызовов модели")}
             >
-              {eff.skip_llm ? "✓ " : ""}без LLM
+              {eff.skip_llm ? "✓ " : ""}{t("без LLM")}
             </button>
             <button
               type="button"
@@ -349,9 +351,9 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
                 "rounded-md border px-1.5 py-0.5 text-[9px] font-medium",
                 eff.skip_ocr ? "border-amber-400/70 bg-amber-500/25 text-amber-50" : "border-white/10 text-muted-foreground",
               )}
-              title="Не читать вшитые субтитры (OCR); транскрипт только через ASR"
+              title={t("Не читать вшитые субтитры (OCR); транскрипт только через ASR")}
             >
-              {eff.skip_ocr ? "✓ " : ""}без OCR
+              {eff.skip_ocr ? "✓ " : ""}{t("без OCR")}
             </button>
             <button
               type="button"
@@ -361,9 +363,9 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
                 "rounded-md border px-1.5 py-0.5 text-[9px] font-medium",
                 eff.skip_asr ? "border-amber-400/70 bg-amber-500/25 text-amber-50" : "border-white/10 text-muted-foreground",
               )}
-              title="Без распознавания речи (если субтитров нет — транскрипта не будет)"
+              title={t("Без распознавания речи (если субтитров нет — транскрипта не будет)")}
             >
-              {eff.skip_asr ? "✓ " : ""}без ASR
+              {eff.skip_asr ? "✓ " : ""}{t("без ASR")}
             </button>
           </div>
 
@@ -372,16 +374,20 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
             <div className="rounded-lg border border-white/10 bg-black/25 p-2 text-[9.5px]">
               <div className="flex flex-wrap items-center gap-x-2">
                 <span className="font-semibold text-fuchsia-100">
-                  {estimate.plan.planned_total} вызовов · ≈ ${estimate.cost.usd.toFixed(3)}–{estimate.cost.usd_hi.toFixed(3)}
+                  {t("{n} вызовов · ≈ ${low}–{high}", {
+                    n: estimate.plan.planned_total,
+                    low: estimate.cost.usd.toFixed(3),
+                    high: estimate.cost.usd_hi.toFixed(3),
+                  })}
                 </span>
-                <span className="text-muted-foreground">{estimate.model.label ?? estimate.model.id ?? "модель по умолчанию"}</span>
+                <span className="text-muted-foreground">{estimate.model.label ?? estimate.model.id ?? t("модель по умолчанию")}</span>
               </div>
               <div className="mt-0.5 text-muted-foreground">
-                роликов {estimate.plan.videos_covered}/{estimate.plan.n_videos} ·{" "}
+                {t("роликов {covered}/{total}", { covered: estimate.plan.videos_covered, total: estimate.plan.n_videos })} ·{" "}
                 {Object.entries(estimate.plan.per_video)
-                  .map(([a, n]) => `${AGENT_LABELS[a] ?? a} ×${n}`)
+                  .map(([a, n]) => `${t(AGENT_LABELS[a] ?? a)} ×${n}`)
                   .join(", ")}
-                {estimate.plan.with_synth ? " + синтез" : ""}
+                {estimate.plan.with_synth ? " + " + t("синтез") : ""}
                 {estimate.plan.with_blueprint ? " + blueprint" : ""}
               </div>
               {estimate.plan.hint ? (
@@ -401,12 +407,12 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
               onClick={() => est.mutate()}
             >
               {est.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Calculator className="h-3 w-3" />}
-              Оценить
+              {t("Оценить")}
             </Button>
             {running ? (
               <Button type="button" size="sm" variant="destructive" className="h-7 text-[10px]" disabled={stop.isPending} onClick={() => stop.mutate()}>
                 <Square className="h-3 w-3" />
-                Стоп
+                {t("Стоп")}
               </Button>
             ) : (
               <Button
@@ -415,10 +421,10 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
                 className="h-7 bg-fuchsia-600 text-[10px] hover:bg-fuchsia-500"
                 disabled={run.isPending || videos.length === 0}
                 onClick={() => run.mutate()}
-                title="Запустить разбор (лимит LLM-вызовов жёсткий)"
+                title={t("Запустить разбор (лимит LLM-вызовов жёсткий)")}
               >
                 {run.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
-                Разобрать
+                {t("Разобрать")}
               </Button>
             )}
           </div>
@@ -430,13 +436,13 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
                 {running ? <Loader2 className="h-3 w-3 animate-spin text-amber-300" /> : null}
                 <span className="font-semibold">
                   {job.status === "running"
-                    ? STAGE_LABELS[String(job.stage ?? "")] ?? job.stage
+                    ? t(STAGE_LABELS[String(job.stage ?? "")] ?? String(job.stage ?? ""))
                     : job.status === "done"
-                      ? "Паспорт v2 и отчёт готовы. Утвердить паспорт — в ноде «Проверка стиля»"
+                      ? t("Паспорт v2 и отчёт готовы. Утвердить паспорт — в ноде «Проверка стиля»")
                       : job.status === "failed"
-                        ? "Ошибка"
+                        ? t("Ошибка")
                         : job.status === "stopped"
-                          ? "Остановлено (частичный паспорт сохранён)"
+                          ? t("Остановлено (частичный паспорт сохранён)")
                           : job.status}
                 </span>
                 <span className="ml-auto text-muted-foreground">
@@ -446,7 +452,7 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
               {running && (progress.video || progress.agent) ? (
                 <div className="mt-0.5 text-muted-foreground">
                   {String(progress.video ?? "")}
-                  {progress.agent ? ` · ${AGENT_LABELS[String(progress.agent)] ?? String(progress.agent)}` : ""}
+                  {progress.agent ? " · " + t(AGENT_LABELS[String(progress.agent)] ?? String(progress.agent)) : ""}
                   {typeof progress.index === "number" && typeof progress.total === "number"
                     ? ` · ${(progress.index as number) + 1}/${progress.total as number}`
                     : ""}
@@ -466,14 +472,14 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
                   data-testid="style-extract-report-toggle"
                 >
                   <FileText className="h-3 w-3" />
-                  {reportOpen ? "Скрыть отчёт" : "Показать отчёт"}
+                  {reportOpen ? t("Скрыть отчёт") : t("Показать отчёт")}
                 </button>
                 <a
                   className="inline-flex items-center gap-1 text-fuchsia-200 underline-offset-2 hover:underline"
                   href={api.styleReportMdUrl(projectId)}
                   target="_blank"
                   rel="noreferrer"
-                  title="style_report.md: планы с таймкодами, связка закадра, сценарий, приёмы, blueprint"
+                  title={t("style_report.md: планы с таймкодами, связка закадра, сценарий, приёмы, blueprint")}
                 >
                   <Download className="h-3 w-3" />
                   .md
@@ -492,7 +498,7 @@ export function StyleExtractPanel({ projectId, nodeKey }: { projectId: number; n
                     <MarkdownRenderer content={report.data.report} />
                   </div>
                 ) : (
-                  <div className="text-muted-foreground">Отчёт пуст — запустите разбор ещё раз.</div>
+                  <div className="text-muted-foreground">{t("Отчёт пуст — запустите разбор ещё раз.")}</div>
                 )
               ) : null}
             </div>

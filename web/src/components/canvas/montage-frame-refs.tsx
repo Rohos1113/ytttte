@@ -11,11 +11,14 @@ import type {
   MontageBoardCharacterRef,
   MontageBoardFrame,
   MontageBoardParentRef,
+  MontageBoardUsedRef,
   MontageManualRef,
   MontageRefAsset,
   MontageRefKindChoice,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { toThumbnailUrl } from "@/lib/thumbnail-url";
+import { useT } from "@/i18n/provider";
 
 const ACCENT = "rgba(209,254,23,1)";
 
@@ -36,6 +39,8 @@ type Thumb = {
   source: "parent" | "character" | "item" | "manual";
   id: string;
   canDelete: boolean;
+  /** Подсказка из промта (описание рефа), если есть. */
+  tip?: string;
 };
 
 function isShotChild(
@@ -54,6 +59,7 @@ function isShotChild(
 }
 
 function parentThumbFrom(
+  tr: ReturnType<typeof useT>,
   parent: MontageBoardParentRef | null,
   parentFrame?: MontageBoardFrame | null,
   child?: MontageBoardFrame,
@@ -66,7 +72,7 @@ function parentThumbFrom(
   ) {
     return {
       number: parentFrame.number,
-      label: `родитель #${parentFrame.number}`,
+      label: tr("родитель #{n}", { n: parentFrame.number }),
       image_url: parentFrame.image_parent_url || parentFrame.image_shot1_url,
     };
   }
@@ -74,6 +80,7 @@ function parentThumbFrom(
 }
 
 function thumbsForFrame(
+  tr: ReturnType<typeof useT>,
   fr: MontageBoardFrame,
   parentFrame?: MontageBoardFrame | null,
   pendingKind?: "parent" | "child" | "" | null,
@@ -84,13 +91,13 @@ function thumbsForFrame(
   const ownUrl = (fr.image_shot1_url || "").trim();
   const out: Thumb[] = [];
   const child = isShotChild(fr, pendingKind);
-  const parent = child ? parentThumbFrom(fr.ref_parent ?? null, parentFrame, fr) : null;
+  const parent = child ? parentThumbFrom(tr, fr.ref_parent ?? null, parentFrame, fr) : null;
   // У дочернего шота still родителя — всегда, даже если URL совпал с картинкой кадра.
   if (parent) {
     out.push({
       key: `parent-${parent.number}`,
       kind: "родитель",
-      title: parent.label || `родитель #${parent.number}`,
+      title: parent.label || tr("родитель #{n}", { n: parent.number }),
       imageUrl: parent.image_url,
       source: "parent",
       id: String(parent.number),
@@ -137,7 +144,7 @@ function thumbsForFrame(
     pushIfNotSelf({
       key: `manual-${m.id}`,
       kind: m.kind_label || "реф",
-      title: m.name || m.kind_label || "реф",
+      title: m.name || m.kind_label || tr("реф"),
       imageUrl: m.image_url,
       source: "manual",
       id: m.id,
@@ -145,6 +152,39 @@ function thumbsForFrame(
     });
   }
   return out;
+}
+
+const USED_REF_KIND_LABELS: Record<string, string> = {
+  location: "локация",
+  character: "персонаж",
+  item: "предмет",
+  previous: "прошлый кадр",
+  other: "реф",
+};
+
+/**
+ * Фактические рефы из промтов Image 1…N (локация, персонажи, предметы,
+ * прошлые кадры) в том же виде, что и приложенные к кадру.
+ */
+function usedRefThumbs(refs: MontageBoardUsedRef[]): Thumb[] {
+  return refs.map((ref) => {
+    const kind = USED_REF_KIND_LABELS[ref.kind] ?? ref.kind ?? "реф";
+    const title = ref.name || ref.code || kind;
+    const code = (ref.code || "").trim();
+    const subtitle =
+      code && code.toLowerCase() !== title.toLowerCase() ? code : undefined;
+    return {
+      key: ref.key,
+      kind,
+      title,
+      subtitle,
+      imageUrl: ref.image_url,
+      source: "manual",
+      id: ref.key,
+      canDelete: false,
+      tip: ref.description || undefined,
+    };
+  });
 }
 
 const GROUP_FILTERS: { id: string; label: string }[] = [
@@ -170,6 +210,7 @@ export function FrameRefsStrip({
   onPreview,
   onChanged,
   onPromoteToParent,
+  usedRefs,
 }: {
   projectId: number | null;
   frame: MontageBoardFrame;
@@ -182,6 +223,8 @@ export function FrameRefsStrip({
   onChanged: () => void;
   /** Снять still родителя = сделать кадр родительским. */
   onPromoteToParent?: () => Promise<void> | void;
+  /** Фактические рефы из промтов; вместо них полоса не показывает приложенные. */
+  usedRefs?: MontageBoardUsedRef[];
 }) {
   const [open, setOpen] = useState(false);
   const [group, setGroup] = useState("all");
@@ -190,6 +233,7 @@ export function FrameRefsStrip({
   const [name, setName] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
+  const tr = useT("canvas");
 
   const assets = useQuery({
     queryKey: ["montage-ref-assets", projectId],
@@ -198,9 +242,11 @@ export function FrameRefsStrip({
     staleTime: 30_000,
   });
 
-  const items = thumbsForFrame(frame, parentFrame, pendingKind);
+  const frameItems = thumbsForFrame(tr, frame, parentFrame, pendingKind);
+  const showUsed = usedRefs !== undefined;
+  const items = usedRefs ? usedRefThumbs(usedRefs) : frameItems;
   const attached = new Set(
-    items
+    frameItems
       .filter((t) => t.source !== "parent")
       .map((t) => t.title.trim().toLowerCase())
       .filter(Boolean),
@@ -258,7 +304,7 @@ export function FrameRefsStrip({
         kind: asset.kind,
         name: asset.name,
       });
-      toast.success(`${asset.name} → кадр #${frame.number}`);
+      toast.success(tr("{name} → кадр #{n}", { name: asset.name, n: frame.number }));
     });
 
   const upload = () =>
@@ -266,7 +312,7 @@ export function FrameRefsStrip({
       if (projectId == null || !file) return;
       const text = name.trim();
       if (!text) {
-        toast.error("Дай рефу имя — под ним он будет виден в монтаже");
+        toast.error(tr("Дай рефу имя — под ним он будет виден в монтаже"));
         return;
       }
       await api.addMontageFrameRef(projectId, frame.number, {
@@ -277,14 +323,14 @@ export function FrameRefsStrip({
       setName("");
       setFile(null);
       if (fileRef.current) fileRef.current.value = "";
-      toast.success(`${text} → кадр #${frame.number}`);
+      toast.success(tr("{name} → кадр #{n}", { name: text, n: frame.number }));
     });
 
   const remove = (refId: string, source: Thumb["source"]) =>
     void guard(async () => {
       if (source === "parent") {
         if (!onPromoteToParent) {
-          toast.error("этот реф — still родителя, смените роль на «Родитель»");
+          toast.error(tr("этот реф — still родителя, смените роль на «Родитель»"));
           return;
         }
         await onPromoteToParent();
@@ -298,10 +344,10 @@ export function FrameRefsStrip({
         source,
       );
       if (!res.ok) {
-        toast.error("не удалось убрать реф");
+        toast.error(tr("не удалось убрать реф"));
         return;
       }
-      toast.success("реф убран с кадра");
+      toast.success(tr("реф убран с кадра"));
     });
 
   return (
@@ -310,16 +356,34 @@ export function FrameRefsStrip({
         {items.map((t) => (
           <span
             key={t.key}
-            className="group relative flex min-w-0 max-w-[7.25rem] items-center gap-1"
+            className={cn(
+              "group relative flex min-w-0",
+              showUsed
+                ? "w-[9rem] max-w-[9rem] flex-col items-stretch gap-1"
+                : "max-w-[7.25rem] items-center gap-1",
+            )}
           >
-            <span className="relative h-9 w-9 shrink-0">
+            <span
+              className={cn(
+                "relative shrink-0",
+                showUsed ? "h-[9rem] w-[9rem]" : "h-9 w-9",
+              )}
+            >
               <button
                 type="button"
-                className="h-full w-full overflow-hidden rounded-md border border-white/12 bg-black/30 transition hover:border-amber-400/50"
+                className="relative h-full w-full overflow-hidden rounded-md border border-white/12 bg-black/30 transition hover:border-amber-400/50"
                 title={
-                  t.subtitle
-                    ? `${t.kind}: ${t.title} (${t.subtitle})`
-                    : `${t.kind}: ${t.title}`
+                  t.tip ||
+                  (t.subtitle
+                    ? tr("{kind}: {title} ({sub})", {
+                        kind: tr(t.kind),
+                        title: t.title,
+                        sub: t.subtitle,
+                      })
+                    : tr("{kind}: {title}", {
+                        kind: tr(t.kind),
+                        title: t.title,
+                      }))
                 }
                 onClick={() => {
                   if (t.imageUrl) {
@@ -334,22 +398,32 @@ export function FrameRefsStrip({
                 {t.imageUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
-                    src={t.imageUrl}
+                    src={toThumbnailUrl(t.imageUrl)}
                     alt={t.title}
+                    loading="lazy"
+                    decoding="async"
                     className="h-full w-full object-cover transition group-hover:brightness-110"
                   />
                 ) : (
                   <span className="flex h-full w-full items-center justify-center text-[8px] leading-none text-white/30">
-                    нет
+                    {tr("нет")}
                     <br />
-                    фото
+                    {tr("фото")}
                   </span>
                 )}
+                {showUsed ? (
+                  <span
+                    className="pointer-events-none absolute left-1 top-1 rounded bg-black/75 px-1 py-0.5 text-[8px] uppercase leading-none tracking-wide"
+                    style={{ color: ACCENT }}
+                  >
+                    {tr(t.kind)}
+                  </span>
+                ) : null}
               </button>
               {t.canDelete ? (
                 <button
                   type="button"
-                  title={`Убрать «${t.title}»`}
+                  title={tr("Убрать «{name}»", { name: t.title })}
                   disabled={disabled || busy}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -362,16 +436,32 @@ export function FrameRefsStrip({
               ) : null}
             </span>
             <span className="min-w-0 leading-tight">
+              {!showUsed ? (
+                <span
+                  className="block truncate text-[8px] uppercase tracking-wide"
+                  style={{ color: ACCENT }}
+                >
+                  {tr(t.kind)}
+                </span>
+              ) : null}
+              {showUsed && t.subtitle ? (
+                <span
+                  className="block truncate font-mono text-[9px] text-white/45"
+                  title={t.subtitle}
+                >
+                  {t.subtitle}
+                </span>
+              ) : null}
               <span
-                className="block truncate text-[8px] uppercase tracking-wide"
-                style={{ color: ACCENT }}
+                className={cn(
+                  "block text-[10px] text-white/85",
+                  showUsed ? "break-words" : "truncate",
+                )}
+                title={t.title}
               >
-                {t.kind}
-              </span>
-              <span className="block truncate text-[10px] text-white/85" title={t.title}>
                 {t.title}
               </span>
-              {t.subtitle ? (
+              {!showUsed && t.subtitle ? (
                 <span
                   className="block truncate font-mono text-[9px] text-white/45"
                   title={t.subtitle}
@@ -384,8 +474,8 @@ export function FrameRefsStrip({
         ))}
         <button
           type="button"
-          aria-label={`Референсы кадра #${frame.number}`}
-          title="Референсы кадра: приложить готовый или загрузить новый"
+          aria-label={tr("Референсы кадра #{n}", { n: frame.number })}
+          title={tr("Референсы кадра: приложить готовый или загрузить новый")}
           onClick={() => setOpen(true)}
           className="flex h-9 w-7 shrink-0 items-center justify-center rounded-md border border-dashed border-white/12 text-white/30 transition hover:border-white/30 hover:text-white/70"
         >
@@ -404,15 +494,15 @@ export function FrameRefsStrip({
               >
                 <header className="flex items-baseline gap-2 border-b border-white/10 px-4 py-3">
                   <span className="text-sm font-semibold text-white/85">
-                    Референсы кадра #{frame.number}
+                    {tr("Референсы кадра #{n}", { n: frame.number })}
                   </span>
                   <span className="text-[11px] text-white/35">
-                    генератор берёт максимум два — приложенные идут первыми
+                    {tr("генератор берёт максимум два — приложенные идут первыми")}
                   </span>
                   <button
                     type="button"
                     onClick={() => setOpen(false)}
-                    title="Закрыть"
+                    title={tr("Закрыть")}
                     className="ml-auto rounded-md p-1 text-white/40 transition hover:bg-white/10 hover:text-white"
                   >
                     <X className="h-4 w-4" />
@@ -421,11 +511,11 @@ export function FrameRefsStrip({
 
                 <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
                   <p className="text-[10px] uppercase tracking-wide text-white/35">
-                    приложено к кадру
+                    {tr("приложено к кадру")}
                   </p>
-                  {items.length ? (
+                  {frameItems.length ? (
                     <ul className="mt-1.5 flex flex-wrap gap-2">
-                      {items.map((t) => (
+                      {frameItems.map((t) => (
                         <li
                           key={t.key}
                           className="flex w-[13rem] items-center gap-2 rounded-lg border border-white/10 bg-black/30 p-1.5"
@@ -445,7 +535,7 @@ export function FrameRefsStrip({
                               className="block text-[9px] uppercase tracking-wide"
                               style={{ color: ACCENT }}
                             >
-                              {t.kind}
+                              {tr(t.kind)}
                             </span>
                             <span className="block truncate text-[11px] text-white/80">
                               {t.title}
@@ -459,7 +549,7 @@ export function FrameRefsStrip({
                           {t.canDelete ? (
                             <button
                               type="button"
-                              title={`Убрать реф «${t.title}»`}
+                              title={tr("Убрать реф «{name}»", { name: t.title })}
                               disabled={disabled || busy}
                               onClick={() => remove(t.id, t.source)}
                               className="rounded-md p-1 text-white/30 transition hover:bg-white/10 hover:text-rose-200 disabled:opacity-40"
@@ -467,19 +557,19 @@ export function FrameRefsStrip({
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
                           ) : (
-                            <span className="text-[9px] text-white/25">сцена</span>
+                            <span className="text-[9px] text-white/25">{tr("сцена")}</span>
                           )}
                         </li>
                       ))}
                     </ul>
                   ) : (
                     <p className="mt-1 text-[11px] text-white/35">
-                      пока ничего не приложено
+                      {tr("пока ничего не приложено")}
                     </p>
                   )}
 
                   <p className="mt-4 text-[10px] uppercase tracking-wide text-white/35">
-                    уже есть в проекте — по группам
+                    {tr("уже есть в проекте — по группам")}
                   </p>
                   <div className="mt-1.5 flex flex-wrap gap-1">
                     {GROUP_FILTERS.map((f) => {
@@ -498,26 +588,26 @@ export function FrameRefsStrip({
                           )}
                           style={group === f.id ? { backgroundColor: ACCENT } : undefined}
                         >
-                          {f.label}
+                          {tr(f.label)}
                         </button>
                       );
                     })}
                   </div>
                   {assets.isLoading ? (
-                    <p className="mt-1 text-[11px] text-white/35">читаю папки проекта…</p>
+                    <p className="mt-1 text-[11px] text-white/35">{tr("читаю папки проекта…")}</p>
                   ) : library.length === 0 ? (
                     <p className="mt-1 text-[11px] text-white/35">
-                      в проекте пока нет готовых персонажей, предметов и фонов — загрузи файл ниже
+                      {tr("в проекте пока нет готовых персонажей, предметов и фонов — загрузи файл ниже")}
                     </p>
                   ) : grouped.length === 0 ? (
                     <p className="mt-1 text-[11px] text-white/35">
-                      в этой группе пока пусто
+                      {tr("в этой группе пока пусто")}
                     </p>
                   ) : (
                     grouped.map((g) => (
                       <div key={g.kind} className="mt-2">
                         <p className="text-[10px] uppercase tracking-wide text-white/40">
-                          {g.label}
+                          {tr(g.label)}
                         </p>
                         <ul className="mt-1 flex flex-wrap gap-2">
                           {g.rows.map((a) => {
@@ -530,8 +620,8 @@ export function FrameRefsStrip({
                                   onClick={() => link(a)}
                                   title={
                                     already
-                                      ? `${a.name} уже приложен`
-                                      : `Приложить ${a.kind_label}: ${a.name}`
+                                      ? tr("{name} уже приложен", { name: a.name })
+                                      : tr("Приложить {kind}: {name}", { kind: a.kind_label, name: a.name })
                                   }
                                   className={cn(
                                     "flex w-[7.5rem] flex-col items-stretch gap-1 rounded-lg border p-1.5 text-left transition",
@@ -566,7 +656,7 @@ export function FrameRefsStrip({
                   )}
 
                   <p className="mt-4 text-[10px] uppercase tracking-wide text-white/35">
-                    загрузить новый — файл и имя
+                    {tr("загрузить новый — файл и имя")}
                   </p>
                   <div className="mt-1.5 rounded-lg border border-white/10 bg-black/25 p-2">
                     <div className="flex flex-wrap items-center gap-1">
@@ -584,7 +674,7 @@ export function FrameRefsStrip({
                           )}
                           style={kind === k.id ? { backgroundColor: ACCENT } : undefined}
                         >
-                          {k.label}
+                          {tr(k.label)}
                         </button>
                       ))}
                     </div>
@@ -603,11 +693,11 @@ export function FrameRefsStrip({
                         className="inline-flex shrink-0 items-center gap-1 rounded-md border border-white/15 px-2 py-1 text-[11px] text-white/70 transition hover:border-white/35 hover:text-white disabled:opacity-40"
                       >
                         <Upload className="h-3 w-3" />
-                        {file ? "другой файл" : "выбрать файл"}
+                        {file ? tr("другой файл") : tr("выбрать файл")}
                       </button>
                       <input
                         className="min-w-0 flex-1 rounded-md border border-white/12 bg-black/40 px-2 py-1 text-[11px] outline-none focus:border-white/30 disabled:opacity-40"
-                        placeholder={file ? `имя для ${file.name}` : "имя рефа в монтаже"}
+                        placeholder={file ? tr("имя для {name}", { name: file.name }) : tr("имя рефа в монтаже")}
                         value={name}
                         disabled={disabled || busy}
                         onChange={(e) => setName(e.target.value)}
@@ -626,7 +716,7 @@ export function FrameRefsStrip({
                         style={{ backgroundColor: ACCENT }}
                       >
                         {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
-                        приложить
+                        {tr("приложить")}
                       </button>
                     </div>
                   </div>

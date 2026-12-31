@@ -1,4 +1,4 @@
-"""⏹ STOP = стоп всего: следующий mass-lane / gen_queue слот не стартует."""
+"""STOP only cancels its project; sibling lanes and the queue remain available."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from app.services.gen_queue import gen_queue_tick
 from app.services.project_control import stop_project_running
 from app.services.sidebar_layout import (
     clear_gen_queue_halted,
+    get_gen_queue,
     is_gen_queue_halted,
     set_gen_queue,
 )
@@ -33,7 +34,7 @@ async def session(tmp_path, monkeypatch) -> AsyncSession:
 
 
 @pytest.mark.asyncio
-async def test_stop_mass_lane_does_not_start_next_sibling(
+async def test_stop_mass_lane_allows_next_sibling(
     session: AsyncSession,
 ) -> None:
     parent = Project(slug="mass", topic="Mass", status=ProjectStatus.new, auto_mode=True)
@@ -70,15 +71,19 @@ async def test_stop_mass_lane_does_not_start_next_sibling(
     await session.refresh(c2)
     await session.refresh(c3)
 
-    assert (parent.meta or {}).get("mass_family_halted") is True
-    assert (c2.meta or {}).get("user_stop") is True
-    assert (c2.meta or {}).get("mass_lane_user_stop") is True
-    assert (c3.meta or {}).get("mass_lane_user_stop") is True
-    assert is_gen_queue_halted() is True
+    assert not (parent.meta or {}).get("mass_family_halted")
+    assert not (c2.meta or {}).get("user_stop")
+    assert not (c2.meta or {}).get("mass_lane_user_stop")
+    assert not (c3.meta or {}).get("mass_lane_user_stop")
+    assert c1.auto_mode is False
+    assert c2.auto_mode is True
+    assert c3.auto_mode is True
+    assert is_gen_queue_halted() is False
 
     started = await serial_tick_mass_lanes(session)
-    assert started == 0
-    assert c2.status is ProjectStatus.new
+    assert started == 1
+    assert c1.status is ProjectStatus.new
+    assert c2.status is ProjectStatus.planning
     assert c3.status is ProjectStatus.new
 
 
@@ -114,14 +119,15 @@ async def test_stop_mass_lane_does_not_cancel_running_siblings(
     await session.refresh(c2)
 
     assert c1.status is not ProjectStatus.generating_videos
-    assert (c1.meta or {}).get("user_stop") is True
+    assert not (c1.meta or {}).get("user_stop")
+    assert c1.auto_mode is False
     # сосед продолжает свой шаг
     assert c2.status is ProjectStatus.generating_animation_prompts
     assert not (c2.meta or {}).get("user_stop")
 
 
 @pytest.mark.asyncio
-async def test_stop_halts_gen_queue_tick(
+async def test_stop_leaves_other_gen_queue_entries_available(
     session: AsyncSession,
     monkeypatch,
 ) -> None:
@@ -142,10 +148,14 @@ async def test_stop_halts_gen_queue_tick(
     set_gen_queue([p1.id, p2.id])
 
     await stop_project_running(session, p1)
-    assert is_gen_queue_halted() is True
+    assert is_gen_queue_halted() is False
+    assert get_gen_queue() == [p2.id]
+    assert p1.auto_mode is False
     await session.refresh(p2)
-    assert (p2.meta or {}).get("user_stop") is True
+    assert not (p2.meta or {}).get("user_stop")
+    assert p2.auto_mode is True
 
+    # A new queue entry still waits for its normal explicit first start.
     started = await gen_queue_tick(session)
     assert started == 0
     assert p2.status is ProjectStatus.new

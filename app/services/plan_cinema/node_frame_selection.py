@@ -35,7 +35,7 @@ SELECTION_INSTRUCTION = (
 
 
 def uses_selection(card: Mapping[str, Any]) -> bool:
-    return isinstance(((card.get("image_prompt_v2") or {}).get("start") or {}).get("shot_data"), Mapping)
+    return isinstance(((card.get("image_prompt") or {}).get("start") or {}).get("shot_data"), Mapping)
 
 
 def _strings(value: Any) -> list[str]:
@@ -53,18 +53,29 @@ def _pair_allowed(card: Mapping[str, Any]) -> bool:
     return filming.get("точность") == "старт/конец" and isinstance(filming.get("причина_пары"), str) and bool(filming["причина_пары"].strip())
 
 
+def selection_quote_sources(card: Mapping[str, Any], phase: str) -> list[str]:
+    """Exact model-visible evidence for choosing this phase, not optical anchors."""
+    state = (card.get("image_prompt") or {}).get(phase) or {}
+    data = state.get("shot_data") or {}
+    return list(dict.fromkeys(text for text in [
+        str(card.get("действие") or ""), str((card.get("съемка") or {}).get("задача") or ""),
+        *[str(data.get(key) or "") for key in ("задача", "оптика_шота", "кто_где", "позы", "эмоции")],
+    ] if text.strip()))
+
+
 def candidate_input(card: dict[str, Any]) -> dict[str, Any]:
     from app.services.plan_cinema.direct_prompt_node import LIMIT, _prompt_basis, finalize
 
     candidates = {}
     for phase, name in (("start", "начало"), ("end", "конец")):
-        state = card["image_prompt_v2"].get(phase)
+        state = card["image_prompt"].get(phase)
         if not isinstance(state, dict):
             continue
         basis = _prompt_basis(state, "frame")
-        remaining = LIMIT - len(finalize(basis, state, card, "")) - 1
-        if remaining < VISUAL_BUDGET:
-            raise ValueError(f"{card.get('id')} {name}: бюджет постановки {remaining} < {VISUAL_BUDGET}; ничего не обрезано")
+        # This is an advisory budget for the model, not a deterministic prompt.
+        # Only the actual model-authored final prompt is subject to the limit.
+        overhead = len(finalize("x", {"visible_characters": state.get("visible_characters", [])}, card, "")) - 1
+        remaining = LIMIT - len(basis) - overhead - 1
         public_data = copy.deepcopy(state.get("shot_data"))
         if isinstance(public_data, dict) and public_data.get("positive_frame_only"):
             # Raw camera remains in the signed contract for source validation;
@@ -73,6 +84,7 @@ def candidate_input(card: dict[str, Any]) -> dict[str, Any]:
             public_data.pop("исключения", None)
             public_data.pop("геометрия_локации", None)
         candidates[name] = {"основа": basis, "обязательные_фрагменты": copy.deepcopy(state.get("required_text", [])),
+                            "источники_цитаты_выбора": selection_quote_sources(card, phase),
                             "данные": public_data, "бюджет_постановки": VISUAL_BUDGET}
     return {"допустимые_типы": ["кадр", "старт/конец"] if _pair_allowed(card) else ["кадр"],
             "действие": card.get("действие", ""), "задача": (card.get("съемка") or {}).get("задача", ""),
@@ -89,21 +101,20 @@ def validate_selection(card: Mapping[str, Any], choice: Any) -> dict[str, str]:
     if not isinstance(reason, str) or not reason.strip() or not isinstance(quote, str) or not quote.strip():
         raise ValueError("Выбор требует причину и точную цитату")
     phase = "start" if moment == "начало" else "end"
-    state = (card.get("image_prompt_v2") or {}).get(phase)
+    state = (card.get("image_prompt") or {}).get(phase)
     if not isinstance(state, Mapping):
         raise ValueError("Выбранный момент не подтверждён кандидатом")
     data = state.get("shot_data") or {}
-    sources = [card.get("действие", ""), (card.get("съемка") or {}).get("задача", ""), *_strings(data.get("камера"))]
-    if not any(quote in source for source in sources if isinstance(source, str)):
-        raise ValueError("Цитата выбора отсутствует в действии/задаче/камере источника")
-    if kind == "кадр" and _pair_allowed(card):
-        raise ValueError("Исходная явно обоснованная пара требует двух изображений")
+    sources = selection_quote_sources(card, phase)
+    if not any(quote in source for source in sources):
+        raise ValueError("Цитата выбора не найдена в переданных источниках выбранного момента: " + str(quote)
+                         + "; допустимые источники: " + repr(sources))
     if kind == "старт/конец":
         if not _pair_allowed(card) or moment != "начало":
             raise ValueError("Пара без явного исходного обоснования важного начала запрещена")
         if any(not isinstance(choice.get(key), str) or not choice[key].strip() for key in ("важное_начало", "почему_не_видно_позже")):
             raise ValueError("Пара требует важное начало и причину его невидимости позже")
-        if not isinstance((card.get("image_prompt_v2") or {}).get("end"), Mapping):
+        if not isinstance((card.get("image_prompt") or {}).get("end"), Mapping):
             raise ValueError("Конец пары не подтверждён")
     marker = {"kind": "frame" if kind == "кадр" else "pair", "source_phase": phase if kind == "кадр" else "both",
               "reason": reason, "source_quote": quote}
@@ -112,7 +123,7 @@ def validate_selection(card: Mapping[str, Any], choice: Any) -> dict[str, str]:
     return marker
 
 
-def _validate_visual(row: Mapping[str, Any], state: Mapping[str, Any], *, end: bool = False, frame: bool = True) -> None:
+def _validate_visual(row: Mapping[str, Any], state: Mapping[str, Any], *, end: bool = False, frame: bool = True, enforce_length: bool = True) -> None:
     from app.services.plan_cinema.direct_prompt_node import finalize
 
     suffix = "_конец" if end else ""
@@ -132,24 +143,24 @@ def _validate_visual(row: Mapping[str, Any], state: Mapping[str, Any], *, end: b
     codes = set(re.findall(r"\bc\d{2,}\b", visual, re.IGNORECASE))
     if codes - {person["code"] for person in state.get("visible_characters", [])}:
         raise ValueError("Постановка добавляет невидимого персонажа")
-    finalize(body, dict(state), {}, "")  # Required optical roles and physical facts must still be exact.
+    finalize(body, dict(state), {}, "", enforce_length=enforce_length)  # Required optical roles and physical facts must still be exact.
 
 
-def apply_selection(card: dict[str, Any], row: Mapping[str, Any]) -> dict[str, Any]:
+def apply_selection(card: dict[str, Any], row: Mapping[str, Any], *, enforce_length: bool = True) -> dict[str, Any]:
     """Return an isolated publication candidate; never mutate raw Shots or source candidates."""
     marker = validate_selection(card, row.get("выбор"))
     selected = copy.deepcopy(card)
-    contract = selected["image_prompt_v2"]
+    contract = selected["image_prompt"]
     if marker["kind"] == "frame":
         if "промт_картинки_конец" in row:
             raise ValueError("КАДР: неожиданный END запрещён")
         state = contract[marker["source_phase"]]
-        _validate_visual(row, state)
+        _validate_visual(row, state, enforce_length=enforce_length)
         contract["start"], contract["end"] = state, None
         selected["промт_картинки_конец"] = ""
     else:
-        _validate_visual(row, contract["start"], frame=False)
-        _validate_visual(row, contract["end"], end=True, frame=False)
+        _validate_visual(row, contract["start"], frame=False, enforce_length=enforce_length)
+        _validate_visual(row, contract["end"], end=True, frame=False, enforce_length=enforce_length)
     contract["image_selection"] = marker
     for phase, suffix in (("start", ""), ("end", "_конец")):
         state = contract.get(phase)

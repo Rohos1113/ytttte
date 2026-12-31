@@ -50,6 +50,17 @@ def test_characters_from_entities_and_gpt_cards() -> None:
                 "rules": "c01",
             },
         ),
+        SimpleNamespace(
+            type="character",
+            code="c03",
+            name="старый дубль",
+            sort_key=30.0,
+            attrs={
+                "look": "архивный",
+                "archived": True,
+                "inactive": True,
+            },
+        ),
         SimpleNamespace(type="background", code="f01", name="метро", attrs={}),
     ]
     chars = characters_from_entities(ents)
@@ -59,6 +70,7 @@ def test_characters_from_entities_and_gpt_cards() -> None:
     assert cards[0]["имя"] == "Асаahara"
     assert cards[0]["внешность"] == "мужчина в очках"
     assert cards[1]["правила"] == "c01"
+    assert [c["id"] for c in cards] == ["c01", "c02"]
 
 
 @pytest.mark.asyncio

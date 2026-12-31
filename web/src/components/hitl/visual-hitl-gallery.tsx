@@ -15,6 +15,7 @@ import {
   type VisualHitlKind,
 } from "@/lib/hitl-visual-bulk";
 import type { HITLDTO } from "@/lib/types";
+import { useT } from "@/i18n/provider";
 import { Button } from "@/components/ui/button";
 import { MediaFrameGallery } from "@/components/hitl/media-frame-gallery";
 
@@ -25,6 +26,7 @@ export function VisualHitlGallery({
   hitl: HITLDTO;
   onDecided: () => void;
 }) {
+  const t = useT("orch-extra");
   const kind = hitl.kind === "approve_videos" ? "videos" : "images";
   const visualKind: VisualHitlKind =
     hitl.kind === "approve_videos" ? "approve_videos" : "approve_images";
@@ -52,8 +54,8 @@ export function VisualHitlGallery({
       };
       toast.success(
         count > 0
-          ? `${labels[decision]}: ${count} кадр(ов)`
-          : "Нет ожидающих решений",
+          ? t("{label}: {count} кадр(ов)", { label: t(labels[decision] ?? decision), count })
+          : t("Нет ожидающих решений"),
       );
       onDecided();
     },
@@ -93,7 +95,7 @@ export function VisualHitlGallery({
           onClick={() => bulk.mutate("reject")}
         >
           <XCircle className="h-3.5 w-3.5 text-red-400" />
-          Отклонить все
+          {t("Отклонить все")}
         </Button>
         <Button
           variant="outline"
@@ -103,7 +105,7 @@ export function VisualHitlGallery({
           onClick={() => bulk.mutate("regenerate")}
         >
           <RefreshCw className="h-3.5 w-3.5 text-amber-400" />
-          Перегенерировать все
+          {t("Перегенерировать все")}
         </Button>
         <Button
           size="sm"
@@ -116,7 +118,7 @@ export function VisualHitlGallery({
           ) : (
             <CheckCircle2 className="h-3.5 w-3.5" />
           )}
-          Одобрить все
+          {t("Одобрить все")}
         </Button>
       </div>
     </div>

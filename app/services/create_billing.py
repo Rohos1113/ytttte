@@ -37,14 +37,15 @@ class FactCharge:
     charged_usd: float = 0.0
     calls: int = 0
     unpriced_calls: int = 0
-    ref_ids: list[int] = field(default_factory=list)
+    #: Голые id (старый формат) или типизированные `{"table", "id"}`.
+    ref_ids: list[Any] = field(default_factory=list)
     memo: str = ""
 
 
 async def charge_hold_by_fact(
     session: Any,
     hold_id: str,
-    row_ids: list[int],
+    row_ids: list[Any],
     *,
     est_usd: float,
     memo: str,
@@ -54,11 +55,15 @@ async def charge_hold_by_fact(
 
     Повторный вызов безопасен: `settle_hold` бросает ``UnknownHold`` на уже
     закрытый холд — это не ошибка задачи, а признак повторного расчёта.
+
+    ``ref_table`` — точная подсказка для старых голых id: `media_calls`
+    означает «искать факт только в media_calls», чтобы одноимённый LLM-вызов
+    с тем же id не попал в списание.
     """
     # Строки могли отбиться на занятой базе (SQLite) — до счёта их надо долить.
     await media_ledger.flush_pending()
 
-    totals = await facts_for_rows(session, row_ids)
+    totals = await facts_for_rows(session, row_ids, ref_table=ref_table)
     parts = [memo]
     if totals.unpriced_calls:
         parts.append(

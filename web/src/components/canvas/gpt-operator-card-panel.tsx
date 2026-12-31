@@ -7,6 +7,7 @@ import { api } from "@/lib/api";
 import { isBranchingRole, roleChip } from "@/lib/gpt-operator";
 import { GptOperatorMenuPanel } from "./gpt-operator-menu";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 /** Пульт оператора прямо на карточке ноды «Работа с GPT». */
 export function GptOperatorCardPanel({
@@ -19,6 +20,7 @@ export function GptOperatorCardPanel({
   onOpenStudio?: () => void;
 }) {
   /** По умолчанию свёрнут — карточка компактная, пульт по клику. */
+  const t = useT("canvas");
   const [open, setOpen] = useState(false);
   const resolve = useQuery({
     queryKey: ["gpt-operator-resolve", projectId, nodeKey],
@@ -41,21 +43,28 @@ export function GptOperatorCardPanel({
         <Bot className="h-4 w-4 shrink-0 text-violet-400" />
         <span className="min-w-0 flex-1">
           <span className="block text-xs sm:text-[13px] font-bold text-zinc-100">
-            Пульт оператора
+            {t("Пульт оператора")}
           </span>
           <span className="mt-1 block text-[11px] sm:text-xs text-zinc-300 font-medium leading-normal">
             {roleChip(data?.role)}
-            {isBranchingRole(data?.role) ? " · ок/не ок" : ""}
-            {" · "}файлов {data?.okFileCount ?? "…"}
-            {data && !data.consistent ? " · рассинхрон" : ""}
+            {isBranchingRole(data?.role) ? " · " + t("ок/не ок") : ""}
+            {" · " + t("файлов {n}", { n: data?.okFileCount ?? "…" })}
+            {data && !data.consistent ? " · " + t("рассинхрон") : ""}
             {data?.branching && isBranchingRole(data.role)
-              ? ` · ветки ${data.branching.hasPass ? "ок" : "—"}/${data.branching.hasFail ? "неок" : "—"}`
+              ? " · " +
+                t("ветки {ok}/{fail}", {
+                  ok: data.branching.hasPass ? t("ок") : "—",
+                  fail: data.branching.hasFail ? t("неок") : "—",
+                })
               : ""}
             {data?.analysis?.verdict
-              ? ` · вердикт ${data.analysis.verdict === "pass" ? "ок" : "не ок"}`
+              ? data.analysis.verdict === "pass"
+                ? " · " + t("вердикт ок")
+                : " · " + t("вердикт не ок")
               : ""}
-            {" · "}
-            {open ? "свернуть" : "открыть роли / файлы / выход"}
+            {open
+              ? " · " + t("свернуть")
+              : " · " + t("открыть роли / файлы / выход")}
           </span>
         </span>
         {open ? (

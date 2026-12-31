@@ -65,7 +65,7 @@ def clear_highlights(board: dict[str, Any]) -> None:
 
 
 def slot_key_from_op(op: dict[str, Any] | None) -> str | None:
-    """Ключ слота доски: image → ``N:imageS``, video → ``N:S``, coverage → ``N:plan|action|kind``."""
+    """Ключ слота доски: image → ``N:imageS``/``N:shot:<id>``, video → ``N:S``, coverage → ``N:plan|action|kind``."""
     if not isinstance(op, dict):
         return None
     t = str(op.get("type") or "")
@@ -80,6 +80,10 @@ def slot_key_from_op(op: dict[str, Any] | None) -> str | None:
     except (TypeError, ValueError):
         shot = 1
     if t.startswith("image_"):
+        if t == "image_ai_change_shot" or (t == "image_free_describe" and op.get("shot_id")):
+            target = str(op.get("shot_id") or "").strip()
+            if target:
+                return f"{fr}:shot:{target}"
         if str(op.get("slot") or "").strip().lower() == "parent":
             return f"{fr}:image_parent"
         return f"{fr}:image{shot}"
@@ -310,6 +314,11 @@ def normalize_queue_ops(raw_ops: Any) -> list[dict[str, Any]]:
                 val = raw.get(key)
                 if isinstance(val, str) and val.strip():
                     item[key] = val
+            if raw.get("reasoning") in (True, 1, "1", "true"):
+                item["reasoning"] = True
+            shot_id = str(raw.get("shot_id") or "").strip()
+            if shot_id:
+                item["shot_id"] = shot_id
             if str(raw.get("slot") or "").strip().lower() == "parent":
                 item["slot"] = "parent"
             cleaned.append(item)

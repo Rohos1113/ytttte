@@ -17,6 +17,9 @@
 import { useMemo } from "react";
 import { useQueries } from "@tanstack/react-query";
 
+import { useLang } from "@/i18n/provider";
+import { readUserPrefs } from "./user-prefs.ts";
+
 import type {
   FrameDTO,
   MontageVariableItem,
@@ -27,6 +30,18 @@ import type {
   ResultRowLayout,
 } from "@/components/canvas/montage-node-results";
 import type { NodeResultItem, NodeResultPlacement } from "@/lib/node-result-resolver";
+
+function labelLang(): "ru" | "en" {
+  try {
+    return readUserPrefs().lang === "en" ? "en" : "ru";
+  } catch {
+    return "ru";
+  }
+}
+
+function own(ru: string, en: string): string {
+  return labelLang() === "en" ? en : ru;
+}
 
 /** Слот excel_gpt, у которого результат раскладывается по кадрам/сценам. */
 const PLACED_SLOTS = new Set(["scenes", "shots", "dialogues", "skeleton", "qc", "style"]);
@@ -130,8 +145,8 @@ export function scenesFromFrames(frames: FrameDTO[]): SlotItem[] {
     const place = text(attrs["место"]);
     items.push({
       id: `scene_${scene}`,
-      label: `Сцена ${scene}` + (planIds ? ` · ${planIds}` : ""),
-      content: sceneText + (place ? `\n\nМесто: ${place}` : ""),
+      label: own(`Сцена ${scene}`, `Scene ${scene}`) + (planIds ? ` · ${planIds}` : ""),
+      content: sceneText + (place ? `\n\n${own("Место: ", "Place: ")}${place}` : ""),
       placement: scenePlacement(scene),
     });
   }
@@ -158,7 +173,7 @@ export function dialoguesFromFrames(frames: FrameDTO[]): SlotItem[] {
     const scene = sceneOf(frame);
     items.push({
       id: `dialogue_${scene}`,
-      label: `Диалог · сцена ${scene}`,
+      label: own(`Диалог · сцена ${scene}`, `Dialogue · scene ${scene}`),
       content: lines.join("\n"),
       placement: scenePlacement(scene),
     });
@@ -176,15 +191,15 @@ export function skeletonFromFrames(frames: FrameDTO[]): SlotItem[] {
     if (!sceneText && !place) continue;
     const scene = sceneOf(frame);
     const parts = [
-      place ? `место: ${place}` : "",
-      text(attrs["событие"]) ? `событие: ${text(attrs["событие"])}` : "",
-      text(attrs["id_плана"]) ? `план: ${text(attrs["id_плана"])}` : "",
-      text(attrs["персонажи"]) ? `персонажи: ${text(attrs["персонажи"])}` : "",
-      text(attrs["фон"]) ? `фон: ${text(attrs["фон"])}` : "",
+      place ? `${own("место: ", "place: ")}${place}` : "",
+      text(attrs["событие"]) ? `${own("событие: ", "event: ")}${text(attrs["событие"])}` : "",
+      text(attrs["id_плана"]) ? `${own("план: ", "plan: ")}${text(attrs["id_плана"])}` : "",
+      text(attrs["персонажи"]) ? `${own("персонажи: ", "characters: ")}${text(attrs["персонажи"])}` : "",
+      text(attrs["фон"]) ? `${own("фон: ", "background: ")}${text(attrs["фон"])}` : "",
     ];
     items.push({
       id: `skeleton_${scene}`,
-      label: `Каркас · сцена ${scene}`,
+      label: own(`Каркас · сцена ${scene}`, `Skeleton · scene ${scene}`),
       content: parts.filter(Boolean).join("\n"),
       placement: scenePlacement(scene),
     });
@@ -216,8 +231,8 @@ export function parseQc(raw: unknown): SlotItem[] {
     });
     items.push({
       id: `qc_${number}`,
-      label: `QC · сцена ${number} · ${verdict}`,
-      content: [`вердикт: ${verdict}`, ...lines.filter(Boolean)].join("\n"),
+      label: own(`QC · сцена ${number} · ${verdict}`, `QC · scene ${number} · ${verdict}`),
+      content: [`${own("вердикт: ", "verdict: ")}${verdict}`, ...lines.filter(Boolean)].join("\n"),
       placement: scenePlacement(number),
     });
   }
@@ -236,15 +251,15 @@ export function parseStyle(raw: unknown): SlotItem[] {
     const number = Number(row["номер"]);
     if (!Number.isFinite(number)) continue;
     const counts = [
-      row["кадров"] != null ? `кадров ${text(row["кадров"])}` : "",
-      row["мастер"] != null ? `мастер ${text(row["мастер"])}` : "",
-      row["дети"] != null ? `дети ${text(row["дети"])}` : "",
-      Number(row["обрезано"]) ? `обрезано ${text(row["обрезано"])}` : "",
+      row["кадров"] != null ? own(`кадров ${text(row["кадров"])}`, `frames ${text(row["кадров"])}`) : "",
+      row["мастер"] != null ? own(`мастер ${text(row["мастер"])}`, `master ${text(row["мастер"])}`) : "",
+      row["дети"] != null ? own(`дети ${text(row["дети"])}`, `children ${text(row["дети"])}`) : "",
+      Number(row["обрезано"]) ? own(`обрезано ${text(row["обрезано"])}`, `trimmed ${text(row["обрезано"])}`) : "",
     ].filter(Boolean);
     items.push({
       id: `style_${number}`,
-      label: `Стиль · сцена ${number}`,
-      content: [...counts, style ? `стиль: ${style}` : ""].filter(Boolean).join("\n"),
+      label: own(`Стиль · сцена ${number}`, `Style · scene ${number}`),
+      content: [...counts, style ? `${own("стиль: ", "style: ")}${style}` : ""].filter(Boolean).join("\n"),
       placement: scenePlacement(number),
     });
   }
@@ -261,6 +276,7 @@ export function useMontagePlacements(
   variables: MontageVariableNode[] | undefined,
   frames: FrameDTO[],
 ): SlotPlacements {
+  const lang = useLang();
   const slotNodes = useMemo(() => {
     const out = new Map<string, SlotName>();
     for (const node of variables ?? []) {
@@ -325,7 +341,7 @@ export function useMontagePlacements(
       slotByNode.set(nodeKey, slot);
     }
     return { byNode, slotByNode };
-  }, [fileQueries, slotNodes, variables, frames]);
+  }, [fileQueries, slotNodes, variables, frames, lang]);
 }
 
 /** Все единицы шага → элементы результата доски (с placement). */

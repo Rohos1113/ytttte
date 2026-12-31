@@ -42,7 +42,7 @@ def refresh(attrs, bgs):
 def test_end_uses_verified_next_start_world_pose_facing_and_independent_appearance():
     data = scene()
     before = copy.deepcopy(data)
-    value = compiler.build_card(*data, TEMPLATE)["image_prompt_v2"]
+    value = compiler.build_card(*data, TEMPLATE)["image_prompt"]
     assert value["status"] == "ready", value["reasons"]
     assert "у стола" in value["start"]["prompt"]
     assert "у двери" in value["end"]["prompt"] and "у стола" not in value["end"]["prompt"]
@@ -65,7 +65,7 @@ def test_unproved_end_blocks_instead_of_reusing_start(fault):
         attrs["кадры"] = [card]
         card["съемка"]["стык"].update(следующий=None, тип="конец сцены")
     refresh(attrs, bgs) if fault != "next_id" else None
-    result = compiler.build_card(card, attrs, chars, bgs, TEMPLATE)["image_prompt_v2"]
+    result = compiler.build_card(card, attrs, chars, bgs, TEMPLATE)["image_prompt"]
     assert result["status"] == "blocked", result
     assert result["end"] is None
 
@@ -82,7 +82,7 @@ def test_final_explicit_result_anchor_keeps_world_static_independent_of_camera(t
     binding["shot_id"] = final["id"]
     bgs["f17"]["покрытие"][0]["shot_id"] = final["id"]
     refresh(attrs, bgs)
-    result = compiler.build_card(final, attrs, chars, bgs, TEMPLATE)["image_prompt_v2"]
+    result = compiler.build_card(final, attrs, chars, bgs, TEMPLATE)["image_prompt"]
     assert result["status"] == ("blocked" if talks else "ready"), result["reasons"]
     if not talks:
         assert "у двери" in result["start"]["prompt"] and "у двери" in result["end"]["prompt"]
@@ -95,7 +95,7 @@ def test_identity_world_place_survives_variant_substitution():
     data[1]["начальное_состояние"]["c03"]["appearance"] = "c12"
     data[1]["кадры"][1]["пространство"]["changes"] = [c for c in data[1]["кадры"][1]["пространство"]["changes"] if c["field"] != "appearance"]
     refresh(data[1], data[3])
-    value = compiler.build_card(*data, TEMPLATE)["image_prompt_v2"]
+    value = compiler.build_card(*data, TEMPLATE)["image_prompt"]
     assert value["status"] == "ready", value["reasons"]
     assert "у стола" in value["start"]["prompt"]
     assert "c12" in value["start"]["prompt"] and "c03" not in value["start"]["prompt"]

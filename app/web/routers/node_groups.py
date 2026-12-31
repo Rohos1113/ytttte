@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import Project
 from app.services.event_bus import publish_project_event
 from app.services.node_groups import (
+    GroupPipelineModeError,
     delete_custom_group,
     get_group_detail,
     get_node_group,
@@ -32,9 +33,15 @@ def _summary(group_id: str) -> dict[str, Any]:
 
 
 @router.get("/node-groups")
-async def get_node_groups() -> list[dict[str, Any]]:
-    """Каталог групп нод для палитры: встроенные + пользовательские."""
-    return list_node_groups()
+async def get_node_groups(pipeline_mode: str | None = None) -> list[dict[str, Any]]:
+    """Каталог групп нод для палитры: встроенные + пользовательские.
+
+    ``?pipeline_mode=v1|v2`` — только группы этой механики и «both».
+    """
+    try:
+        return list_node_groups(pipeline_mode=pipeline_mode)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
 @router.get("/node-groups/{group_id}")
@@ -64,7 +71,9 @@ async def patch_node_group(
     body: dict[str, Any] = Body(...),
 ) -> dict[str, Any]:
     """Переименовать / сменить описание / категорию пользовательской группы."""
-    patch: dict[str, Any] = {k: body.get(k) for k in ("title", "description", "category") if k in body}
+    patch: dict[str, Any] = {
+        k: body.get(k) for k in ("title", "description", "category", "pipeline_mode") if k in body
+    }
     if not patch:
         raise HTTPException(status_code=400, detail="пустой patch")
     try:
@@ -136,6 +145,8 @@ async def add_group_to_canvas(
     after = str((body or {}).get("after") or "").strip() or None
     try:
         result = await insert_node_group(session, project, group_id, after=after)
+    except GroupPipelineModeError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     await publish_project_event(

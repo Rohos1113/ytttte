@@ -1,6 +1,6 @@
 """Partial own-node rendering must never touch another scene's queue/status."""
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -16,7 +16,7 @@ def project(tmp_path):
 
 
 def frame(number):
-    return SimpleNamespace(number=number, attrs={"кадры": [{"id": f"S{number}-K1", "image_prompt_v2": {"status": "ready"}}]},
+    return SimpleNamespace(number=number, attrs={"кадры": [{"id": f"S{number}-K1", "image_prompt": {"status": "ready"}}]},
                            status=FrameStatus.image_prompt_ready)
 
 
@@ -52,7 +52,7 @@ async def test_partial_v2_restores_previous_status_without_marking_other_frames(
     one, other = frame(1), frame(2)
     session = SimpleNamespace(commit=AsyncMock(), refresh=AsyncMock(), flush=AsyncMock())
     render = AsyncMock()
-    monkeypatch.setattr(shots_render, "render_missing", render)
+    monkeypatch.setattr(shots_render, "render_v2_ordered", render)
     monkeypatch.setattr(shots_render, "shot_path", lambda *_: SimpleNamespace(is_file=lambda: True))
     await image_prompts_v2_images.render_v2_project(session, p, [one])
     render.assert_awaited_once_with(session, p, [one])
@@ -66,7 +66,7 @@ async def test_partial_missing_previous_status_fails_before_paid_boundary(monkey
     p = project(tmp_path)
     p.meta["plan_cinema_scene_scope"].pop("previous_status")
     render = AsyncMock()
-    monkeypatch.setattr(shots_render, "render_missing", render)
+    monkeypatch.setattr(shots_render, "render_v2_ordered", render)
     with pytest.raises(ValueError, match="previous_status"):
         await image_prompts_v2_images.render_v2_project(SimpleNamespace(), p, [frame(1)])
     render.assert_not_awaited()
@@ -96,7 +96,6 @@ async def test_background_scope_filters_before_sheet_expansion_and_paid_boundary
     monkeypatch.setattr(backgrounds_render, "render_one", draw)
     monkeypatch.setattr(backgrounds_render, "record_artifact", AsyncMock())
     monkeypatch.setattr(backgrounds_render, "_commit_background_results", AsyncMock())
-    monkeypatch.setattr(backgrounds_render, "_notify_check", Mock())
     result = await backgrounds_render.render_missing(SimpleNamespace(), p, force=True)
     assert result == (1, 0)
     assert seen == [{"f01"}]
@@ -109,12 +108,12 @@ async def test_background_scope_filters_before_sheet_expansion_and_paid_boundary
 async def test_partial_legacy_image_queue_is_blocked_before_render(monkeypatch, tmp_path):
     p = project(tmp_path)
     one = frame(1)
-    one.attrs["кадры"][0].pop("image_prompt_v2")
+    one.attrs["кадры"][0].pop("image_prompt")
     session = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [one]))))
     monkeypatch.setattr(generate_images, "frame_is_archived", lambda _: False)
     render = AsyncMock()
     monkeypatch.setattr(shots_render, "render_missing", render)
-    with pytest.raises(RuntimeError, match="image_prompt_v2"):
+    with pytest.raises(RuntimeError, match="image_prompt"):
         await generate_images.run(session, p)
     render.assert_not_awaited()
 

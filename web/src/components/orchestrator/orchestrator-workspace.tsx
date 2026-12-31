@@ -40,6 +40,8 @@ import { ORCH_EVENT_TYPES, type ApprovalReason, type NodeDef, type TaskStatus } 
 import { orchTaskModeEnabled, readOrchProjectId } from "@/lib/orchestratorApi";
 import { cn } from "@/lib/utils";
 import { useOrchestratorChat } from "./use-orchestrator-chat";
+import { useT } from "@/i18n/provider";
+import type { TFunction } from "@/i18n";
 
 /** Значения ApprovalReason из contracts.py. Статус задачи при этом — waiting_approval. */
 const BUDGET_EXHAUSTED = "budget_exhausted" satisfies ApprovalReason;
@@ -121,19 +123,19 @@ function stepChangeIdsOf(tasks: TaskView[], taskId: string | null): string[] {
   return task?.checkpoints.at(-1)?.changeIds ?? [];
 }
 
-export function killBannerText(notice: KillNoticeView): string {
-  if (notice.phase === "stopping") return "Останавливаю…";
+export function killBannerText(notice: KillNoticeView, t: TFunction): string {
+  if (notice.phase === "stopping") return t("Останавливаю…");
   if (notice.phase === "unconfirmed") {
-    return notice.text.trim() || "Задача отменена, стоп-ключ не подтверждён.";
+    return notice.text.trim() || t("Задача отменена, стоп-ключ не подтверждён.");
   }
-  if (notice.phase === "error") return notice.text.trim() || "Остановка не подтверждена";
-  const lead = "Остановлено";
+  if (notice.phase === "error") return notice.text.trim() || t("Остановка не подтверждена");
+  const lead = t("Остановлено");
   if (!notice.paidBoundary) {
     const extra = notice.text.trim();
     return extra ? `${lead}. ${extra}` : lead;
   }
   const extra = notice.text.trim();
-  return extra ? `${lead}. ${KILL_HONEST} ${extra}` : `${lead}. ${KILL_HONEST}`;
+  return extra ? `${lead}. ${t(KILL_HONEST)} ${extra}` : `${lead}. ${t(KILL_HONEST)}`;
 }
 
 export function statusBadgeVariant(status: string): "default" | "success" | "warning" | "destructive" | "info" | "muted" {
@@ -145,6 +147,7 @@ export function statusBadgeVariant(status: string): "default" | "success" | "war
 }
 
 export function OrchestratorWorkspace() {
+  const t = useT("orchestrator");
   const chat = useOrchestratorChat();
   const [draft, setDraft] = useState("");
   const [taskMode, setTaskMode] = useState(false);
@@ -167,17 +170,17 @@ export function OrchestratorWorkspace() {
       <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-white/[0.06] px-4">
         <div className="flex min-w-0 items-center gap-2">
           <Bot className="h-4 w-4 shrink-0 text-primary" />
-          <span className="text-sm font-semibold tracking-tight text-white">Оркестратор</span>
+          <span className="text-sm font-semibold tracking-tight text-white">{t("Оркестратор")}</span>
           <Badge variant="muted" className="normal-case tracking-normal">
             {chat.boot.session}
           </Badge>
           {task ? (
             <Badge variant={statusBadgeVariant(task.status)} data-testid="orch-task-status" className="normal-case tracking-normal">
-              {TASK_STATUS_LABEL[task.status as TaskStatus] ?? task.status}
+              {t(TASK_STATUS_LABEL[task.status as TaskStatus] ?? task.status)}
             </Badge>
           ) : (
             <span className="text-[11px] text-white/35" data-testid="orch-task-status">
-              нет задачи
+              {t("нет задачи")}
             </span>
           )}
         </div>
@@ -197,7 +200,7 @@ export function OrchestratorWorkspace() {
               window.location.assign(q ? `/orchestrator/reports?${q}` : "/orchestrator/reports");
             }}
           >
-            Отчёты
+            {t("Отчёты")}
           </Button>
           <Button
             type="button"
@@ -210,7 +213,7 @@ export function OrchestratorWorkspace() {
             }}
           >
             <KeyRound className="h-3.5 w-3.5" />
-            Токен
+            {t("Токен")}
           </Button>
           <Button
             type="button"
@@ -224,7 +227,7 @@ export function OrchestratorWorkspace() {
               chat.state.killNotice?.phase === "stopped"
             }
             onClick={() => setKillOpen(true)}
-            title="Остановить неплатные шаги. Платный шаг остановится на границе."
+            title={t("Остановить неплатные шаги. Платный шаг остановится на границе.")}
           >
             <OctagonX className="h-3.5 w-3.5" />
             Kill switch
@@ -243,8 +246,8 @@ export function OrchestratorWorkspace() {
           )}
         >
           {chat.conn === "reconnecting"
-            ? "Соединение прервано — переподключаюсь…"
-            : "Соединение восстановлено, пропущенные события повторены"}
+            ? t("Соединение прервано — переподключаюсь…")
+            : t("Соединение восстановлено, пропущенные события повторены")}
         </div>
       ) : null}
 
@@ -254,7 +257,7 @@ export function OrchestratorWorkspace() {
           data-kill-phase={chat.state.killNotice.phase}
           className="shrink-0 border-b border-destructive/40 bg-destructive/15 px-4 py-2 text-xs text-white"
         >
-          <div>Kill switch: {killBannerText(chat.state.killNotice)}</div>
+          <div>Kill switch: {killBannerText(chat.state.killNotice, t)}</div>
           {chat.state.killNotice.phase === "error" || chat.state.killNotice.lateStopWarning ? (
             <div className="mt-2 flex flex-wrap items-center gap-2">
               {chat.state.killNotice.lateStopWarning ? (
@@ -268,7 +271,7 @@ export function OrchestratorWorkspace() {
                 data-testid="orch-kill-retry"
                 onClick={() => void chat.kill()}
               >
-                Повторить
+                {t("Повторить")}
               </Button>
             </div>
           ) : null}
@@ -288,7 +291,7 @@ export function OrchestratorWorkspace() {
             </span>
           </div>
           <p data-testid="orch-partial-honest" className="mt-1 text-[11px] leading-relaxed">
-            Откат не выполняется. Ядро только отдаёт список change_id — это вход для будущего отката, не сам откат.
+            {t("Откат не выполняется. Ядро только отдаёт список change_id — это вход для будущего отката, не сам откат.")}
           </p>
           <ul data-testid="orch-partial-changes" className="mt-1 space-y-0.5 font-mono text-[11px]">
             {(chat.partialIds ?? []).map((id) => (
@@ -319,14 +322,14 @@ export function OrchestratorWorkspace() {
             disabled={chat.resumePending || chat.resumeLocked}
             onClick={() => void chat.resume()}
           >
-            Продолжить
+            {t("Продолжить")}
           </Button>
           {chat.resumeError ? (
             <p data-testid="orch-resume-error" className="text-destructive">
               {chat.resumeError}
             </p>
           ) : (
-            <span>Продолжить с последнего чекпоинта.</span>
+            <span>{t("Продолжить с последнего чекпоинта.")}</span>
           )}
         </div>
       ) : null}
@@ -344,14 +347,13 @@ export function OrchestratorWorkspace() {
             <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3" data-testid="orch-transcript">
               {chat.state.messages.length === 0 ? (
                 <p className="text-xs leading-relaxed text-white/35">
-                  Живой чат супервизора. Сообщение можно отправить и посреди задачи: сначала придёт ack
-                  «принял, разбираю», затем классификация interrupt / steer / append.
+                  {t("Живой чат супервизора. Сообщение можно отправить и посреди задачи: сначала придёт ack «принял, разбираю», затем классификация interrupt / steer / append.")}
                 </p>
               ) : null}
               {chat.state.messages.map((message) => (
                 <div key={message.id} className="mb-3 text-[13px] leading-relaxed">
                   <span className={message.role === "user" ? "text-primary" : "text-white/45"}>
-                    {message.role === "user" ? "ты" : "оркестратор"}:{" "}
+                    {message.role === "user" ? t("ты") : t("оркестратор")}:{" "}
                   </span>
                   <span
                     className="whitespace-pre-wrap text-white/90"
@@ -411,9 +413,9 @@ export function OrchestratorWorkspace() {
                   onChange={(event) => setTaskMode(event.target.checked)}
                 />
                 <span>
-                  Новая задача
+                  {t("Новая задача")}
                   <span className="block text-[10px] text-white/35" data-testid="orch-mode-task-hint">
-                    Встаёт в очередь за текущей и не прерывает её.
+                    {t("Встаёт в очередь за текущей и не прерывает её.")}
                   </span>
                 </span>
               </label>
@@ -426,7 +428,7 @@ export function OrchestratorWorkspace() {
                   data-ack-echo={chat.state.ack.echo}
                   className="text-[11px] text-info"
                 >
-                  {chat.state.ack.text || "принял, разбираю"}
+                  {chat.state.ack.text || t("принял, разбираю")}
                   {chat.state.ack.echo ? ` — «${chat.state.ack.echo}»` : ""}
                 </div>
               ) : null}
@@ -442,13 +444,13 @@ export function OrchestratorWorkspace() {
                     }
                     className="normal-case tracking-normal"
                   >
-                    {chat.state.classification.killSwitch ? "остановка" : chat.state.classification.mode}
+                    {chat.state.classification.killSwitch ? t("остановка") : chat.state.classification.mode}
                   </Badge>
                   <span className="text-white/55">
                     {chat.state.classification.killSwitch
-                      ? "kill switch из сообщения"
-                      : chat.state.classification.detail || "классификация"}
-                    {chat.state.classification.deterministic ? " · правило" : ""}
+                      ? t("kill switch из сообщения")
+                      : chat.state.classification.detail || t("классификация")}
+                    {chat.state.classification.deterministic ? ` · ${t("правило")}` : ""}
                   </span>
                 </div>
               ) : null}
@@ -469,7 +471,7 @@ export function OrchestratorWorkspace() {
                     event.preventDefault();
                     send();
                   }}
-                  placeholder="Пиши и во время задачи — interrupt, steer или append"
+                  placeholder={t("Пиши и во время задачи — interrupt, steer или append")}
                   className="min-h-[44px] flex-1 resize-none py-2 text-xs"
                   rows={2}
                 />
@@ -482,24 +484,24 @@ export function OrchestratorWorkspace() {
                   onClick={send}
                 >
                   <Send className="h-3.5 w-3.5" />
-                  {chat.pending ? "…" : "Отправить"}
+                  {chat.pending ? "…" : t("Отправить")}
                 </Button>
               </div>
               <p className="text-[10px] text-white/30">
-                Поле не блокируется на время задачи. Ack — сразу, классификация — следом.
+                {t("Поле не блокируется на время задачи. Ack — сразу, классификация — следом.")}
               </p>
             </div>
           </section>
 
           <aside className="flex w-[340px] shrink-0 flex-col bg-black/30" data-testid="orch-task-panel">
             <div className="border-b border-white/[0.06] px-4 py-3">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-white/40">Агенты</div>
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-white/40">{t("Агенты")}</div>
               <div
                 className="mt-2 grid grid-cols-2 gap-2"
                 role="status"
                 aria-live="polite"
                 aria-atomic="false"
-                aria-label="Статусы агентов"
+                aria-label={t("Статусы агентов")}
               >
                 {chat.state.agents.map((agent) => (
                   <div
@@ -515,16 +517,16 @@ export function OrchestratorWorkspace() {
               </div>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-white/40">Задачи</div>
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-white/40">{t("Задачи")}</div>
               {chat.state.tasks.length === 0 ? (
-                <p className="mt-2 text-[11px] text-white/35">Шаги и чекпоинты появятся вместе с задачей.</p>
+                <p className="mt-2 text-[11px] text-white/35">{t("Шаги и чекпоинты появятся вместе с задачей.")}</p>
               ) : (
                 chat.state.tasks.map((item) => (
                   <div key={item.id} className="mt-3 rounded-xl border border-white/[0.08] bg-card/80 p-3">
                     <div className="flex items-center justify-between gap-2">
                       <div className="truncate text-xs font-semibold text-white/90">{item.title}</div>
                       <Badge variant={statusBadgeVariant(item.status)} className="normal-case tracking-normal">
-                        {TASK_STATUS_LABEL[item.status] ?? item.status}
+                        {t(TASK_STATUS_LABEL[item.status] ?? item.status)}
                       </Badge>
                     </div>
                     {item.summary ? (
@@ -539,7 +541,7 @@ export function OrchestratorWorkspace() {
                         <li key={step.id} className="text-[11px] text-white/75">
                           <span className="text-white/40">{step.status === "running" ? "…" : step.status === "done" ? "●" : "○"}</span>{" "}
                           {step.title}
-                          {step.paid ? " · платный" : ""}
+                          {step.paid ? ` · ${t("платный")}` : ""}
                           {step.note ? ` · ${step.note}` : ""}
                           {step.node ? <NodeDefMarks node={step.node} /> : null}
                         </li>
@@ -547,7 +549,7 @@ export function OrchestratorWorkspace() {
                     </ul>
                     {item.checkpoints.map((checkpoint) => (
                       <div key={checkpoint.id} className="mt-2 rounded-md border border-white/[0.06] px-2 py-1.5 text-[11px] text-white/60">
-                        чекпоинт: {checkpoint.summary}
+                        {t("чекпоинт:")} {checkpoint.summary}
                       </div>
                     ))}
                     {item.validators.map((validator, index) => (
@@ -567,15 +569,15 @@ export function OrchestratorWorkspace() {
       <Dialog open={tokenOpen} onOpenChange={setTokenOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Токен оркестратора</DialogTitle>
+            <DialogTitle>{t("Токен оркестратора")}</DialogTitle>
             <DialogDescription>
-              Bearer из ORCH_API_TOKEN. Хранится в этом браузере и уходит только заголовком Authorization.
+              {t("Bearer из ORCH_API_TOKEN. Хранится в этом браузере и уходит только заголовком Authorization.")}
             </DialogDescription>
           </DialogHeader>
           <Input
             value={tokenDraft}
             onChange={(event) => setTokenDraft(event.target.value)}
-            placeholder="токен"
+            placeholder={t("токен")}
             autoComplete="off"
           />
           <DialogFooter>
@@ -587,7 +589,7 @@ export function OrchestratorWorkspace() {
               }}
               disabled={!tokenDraft.trim()}
             >
-              Сохранить
+              {t("Сохранить")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -596,15 +598,14 @@ export function OrchestratorWorkspace() {
       <Dialog open={killOpen} onOpenChange={setKillOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Остановить оркестратор?</DialogTitle>
+            <DialogTitle>{t("Остановить оркестратор?")}</DialogTitle>
             <DialogDescription>
-              Неплатные шаги отменятся сразу, новые действия будут запрещены. Платный шаг остановится на
-              границе — оборвать оплату посередине нельзя.
+              {t("Неплатные шаги отменятся сразу, новые действия будут запрещены. Платный шаг остановится на границе — оборвать оплату посередине нельзя.")}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setKillOpen(false)}>
-              Не сейчас
+              {t("Не сейчас")}
             </Button>
             <Button
               type="button"
@@ -615,7 +616,7 @@ export function OrchestratorWorkspace() {
                 void chat.kill();
               }}
             >
-              Остановить
+              {t("Остановить")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -635,13 +636,14 @@ function TokenGate({
   onChange: (value: string) => void;
   onSubmit: () => void;
 }) {
+  const t = useT("orchestrator");
   return (
     <div className="flex flex-1 items-center justify-center p-6" data-testid="orch-token-gate">
       <Card className="w-full max-w-md border-white/10 bg-card/95">
         <CardHeader>
-          <CardTitle className="text-base">Доступ к оркестратору</CardTitle>
+          <CardTitle className="text-base">{t("Доступ к оркестратору")}</CardTitle>
           <CardDescription>
-            Запросы /api/orchestrator закрыты Bearer-токеном. Введите его один раз — он сохранится в этом браузере.
+            {t("Запросы /api/orchestrator закрыты Bearer-токеном. Введите его один раз — он сохранится в этом браузере.")}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -661,7 +663,7 @@ function TokenGate({
             }}
           />
           <Button type="button" data-testid="orch-token-submit" onClick={onSubmit} disabled={!value.trim()}>
-            Войти
+            {t("Войти")}
           </Button>
         </CardContent>
       </Card>
@@ -674,10 +676,11 @@ function formatCost(value: number): string {
 }
 
 function PlanList({ steps }: { steps: PlanStepView[] }) {
+  const t = useT("orchestrator");
   const groups = groupPlanSteps(steps);
   return (
     <div className="mt-2" data-testid="orch-plan">
-      <div className="text-[10px] font-semibold uppercase tracking-wider text-white/40">План</div>
+      <div className="text-[10px] font-semibold uppercase tracking-wider text-white/40">{t("План")}</div>
       {groups.map((group) => (
         <div
           key={group.key}
@@ -686,12 +689,12 @@ function PlanList({ steps }: { steps: PlanStepView[] }) {
           data-parallel-group={group.group || undefined}
         >
           {group.parallel ? (
-            <div className="text-[10px] text-info">параллельно · {group.group}</div>
+            <div className="text-[10px] text-info">{t("параллельно")} · {group.group}</div>
           ) : null}
           {group.steps.map((step, index) => (
             <div key={`${group.key}-${index}`} data-testid="orch-plan-step" className="text-[11px] text-white/75">
               {step.action}
-              <span data-testid="orch-plan-risk"> · риск {step.risk}</span>
+              <span data-testid="orch-plan-risk"> · {t("риск {risk}", { risk: step.risk })}</span>
               <span data-testid="orch-plan-cost"> · {formatCost(step.estimatedCost)}</span>
             </div>
           ))}
@@ -702,6 +705,7 @@ function PlanList({ steps }: { steps: PlanStepView[] }) {
 }
 
 function NodeDefMarks({ node }: { node: NodeDef }) {
+  const t = useT("orchestrator");
   const fromDb = node.source === "db";
   if (!fromDb && !node.stale_base) return null;
   const version = typeof node.db_version === "number" ? node.db_version : null;
@@ -709,12 +713,12 @@ function NodeDefMarks({ node }: { node: NodeDef }) {
     <div className="mt-1 flex flex-col items-start gap-1">
       {fromDb ? (
         <Badge data-testid="orch-node-badge" variant="info" className="normal-case tracking-normal">
-          {version != null ? `из БД, v${version}` : "из БД"}
+          {version != null ? t("из БД, v{version}", { version }) : t("из БД")}
         </Badge>
       ) : null}
       {node.stale_base ? (
         <p data-testid="orch-node-stale" className="text-[10px] leading-snug text-warning">
-          git-шаблон изменился после версии в БД
+          {t("git-шаблон изменился после версии в БД")}
         </p>
       ) : null}
     </div>
@@ -744,6 +748,7 @@ function PaidOutcomeCard({
   approval: ApprovalView;
   stepChangeIds: string[];
 }) {
+  const t = useT("orchestrator");
   const fromEvent = approval.stepChangeId;
   const ids = fromEvent ? [fromEvent] : stepChangeIds;
   return (
@@ -756,10 +761,10 @@ function PaidOutcomeCard({
     >
       <div className="text-xs font-semibold text-warning">waiting_approval · paid_outcome_unknown</div>
       <p className="mt-1 text-[11px] leading-relaxed text-warning">
-        Исход платного шага неизвестен. Отката нет.{" "}
+        {t("Исход платного шага неизвестен. Отката нет.")}{" "}
         {fromEvent
-          ? "change_id шага пришёл в approval_required.step_change_id, не из orch-appr."
-          : "change_id шага берётся из checkpoint.change_ids, не из orch-appr."}
+          ? t("change_id шага пришёл в approval_required.step_change_id, не из orch-appr.")
+          : t("change_id шага берётся из checkpoint.change_ids, не из orch-appr.")}
       </p>
       {approval.action ? <p className="mt-1 text-[11px] text-warning/80">{approval.action}</p> : null}
       <ul
@@ -775,7 +780,7 @@ function PaidOutcomeCard({
       </ul>
       {ids.length === 0 ? (
         <p data-testid="orch-paid-step-missing" className="mt-1 text-[11px] text-warning">
-          change_id шага в checkpoint.change_ids нет
+          {t("change_id шага в checkpoint.change_ids нет")}
         </p>
       ) : null}
     </div>
@@ -805,13 +810,16 @@ function ApprovalCard({
   onDecision: (decision: keyof typeof PAID_DECISION_LABEL) => void;
   onClose: () => void;
 }) {
+  const t = useT("orchestrator");
   const [projectDraft, setProjectDraft] = useState("");
   const copy = BLOCK_COPY[approval.reason];
   const terminal = isTerminalBlock(approval.reason);
   const buttons = approvalButtons(approval.reason);
   const decisions = paidDecisionsOf(approval) ?? partialDecisionsOf(approval);
-  const title = copy?.title || approval.title || "Нужно подтверждение";
-  const body = copy?.body || approval.reason || approval.title;
+  const rawTitle = copy?.title || approval.title || "Нужно подтверждение";
+  const title = t(rawTitle);
+  const rawBody = copy?.body || approval.reason || approval.title;
+  const body = rawBody ? t(rawBody) : "";
   const projectId = Number(projectDraft);
   return (
     <div
@@ -839,7 +847,7 @@ function ApprovalCard({
       <div className="mt-2 flex flex-wrap items-center gap-2">
         {terminal ? (
           <Button type="button" size="sm" variant="outline" data-testid="orch-block-close" onClick={onClose}>
-            Закрыть
+            {t("Закрыть")}
           </Button>
         ) : decisions && approvalChangeId(approval.changeId) ? (
           decisions.map((decision) => (
@@ -853,7 +861,7 @@ function ApprovalCard({
               disabled={pending || locked}
               onClick={() => onDecision(decision)}
             >
-              {PAID_DECISION_LABEL[decision]}
+              {t(PAID_DECISION_LABEL[decision])}
             </Button>
           ))
         ) : approval.reason === MISSING_PROJECT ? (
@@ -873,19 +881,19 @@ function ApprovalCard({
               onChange={(event) => setProjectDraft(event.target.value)}
             />
             <Button type="submit" size="sm" data-testid="orch-bind-project" disabled={pending}>
-              Привязать проект
+              {t("Привязать проект")}
             </Button>
           </form>
         ) : approvalChangeId(approval.changeId) && buttons.length > 0 ? (
           <>
             {buttons.includes("approve") ? (
               <Button type="button" size="sm" data-testid="orch-approve" disabled={pending || locked} onClick={onApprove}>
-                {approval.plan.length ? "Подтвердить план" : "Approve"}
+                {approval.plan.length ? t("Подтвердить план") : "Approve"}
               </Button>
             ) : null}
             {buttons.includes("retry_step") ? (
               <Button type="button" size="sm" data-testid="orch-retry" disabled={pending || locked} onClick={onRetry}>
-                Перезапустить шаг
+                {t("Перезапустить шаг")}
               </Button>
             ) : null}
             {buttons.includes("deny") ? (
@@ -896,7 +904,7 @@ function ApprovalCard({
           </>
         ) : (
           <p className="text-[11px] text-white/55" data-testid="orch-approval-noid">
-            Нет change_id формата orch-appr-&lt;задача&gt;-&lt;n&gt; — подтвердить нельзя.
+            {t("Нет change_id формата orch-appr-<задача>-<n> — подтвердить нельзя.")}
           </p>
         )}
       </div>

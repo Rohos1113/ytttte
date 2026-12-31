@@ -133,6 +133,20 @@ def test_normalize_queue_keeps_all_scene_row_fields() -> None:
     assert len(cleaned) == 10
 
 
+def test_normalize_queue_keeps_shot_id() -> None:
+    cleaned = normalize_queue_ops(
+        [{"type": "image_regen_shot", "frame_number": 7, "shot": 1, "shot_id": "S1-K1"}]
+    )
+    assert cleaned == [
+        {
+            "type": "image_regen_shot",
+            "frame_number": 7,
+            "shot": 1,
+            "shot_id": "S1-K1",
+        }
+    ]
+
+
 def test_drop_pending_ops_for_deleted_frame_keeps_neighbors() -> None:
     board = {
         "pending_ops": [

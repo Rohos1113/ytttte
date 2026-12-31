@@ -8,6 +8,7 @@ import { errorMessageFromUnknown } from "@/lib/error-message";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
@@ -32,6 +33,7 @@ export function AiNodeDialog({
 }) {
   const [instruction, setInstruction] = useState("");
   const [composed, setComposed] = useState("");
+  const t = useT("canvas");
 
   const compose = useMutation({
     mutationFn: () =>
@@ -42,7 +44,7 @@ export function AiNodeDialog({
       }),
     onSuccess: (r) => {
       setComposed(r.text);
-      toast.success("Промт собран через GPT");
+      toast.success(t("Промт собран через GPT"));
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
   });
@@ -53,10 +55,10 @@ export function AiNodeDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-violet-400" />
-            ИИ-помощник: {nodeLabel}
+            {t("ИИ-помощник: {name}", { name: nodeLabel })}
           </DialogTitle>
           <DialogDescription>
-            Соберите или уточните промт для этой ноды. Текст уходит в шаблоны prompts/steps и blocks.
+            {t("Соберите или уточните промт для этой ноды. Текст уходит в шаблоны prompts/steps и blocks.")}
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-3">
@@ -64,7 +66,7 @@ export function AiNodeDialog({
             value={instruction}
             onChange={(e) => setInstruction(e.target.value)}
             rows={3}
-            placeholder="Подсказка для GPT (необязательно): «сделай тон веселее», «добавь киберпанк»…"
+            placeholder={t("Подсказка для GPT (необязательно): «сделай тон веселее», «добавь киберпанк»…")}
             className="text-sm"
           />
           <div className="flex gap-2">
@@ -74,7 +76,7 @@ export function AiNodeDialog({
               ) : (
                 <Send className="h-3.5 w-3.5" />
               )}
-              Собрать промт
+              {t("Собрать промт")}
             </Button>
           </div>
           <Textarea
@@ -82,7 +84,7 @@ export function AiNodeDialog({
             onChange={(e) => setComposed(e.target.value)}
             rows={14}
             className="font-mono text-[11px]"
-            placeholder="Здесь появится собранный промт"
+            placeholder={t("Здесь появится собранный промт")}
           />
         </div>
       </DialogContent>
@@ -97,6 +99,7 @@ export function AiNodeButton({
   onClick: (e: React.MouseEvent) => void;
   className?: string;
 }) {
+  const t = useT("canvas");
   return (
     <button
       type="button"
@@ -105,7 +108,7 @@ export function AiNodeButton({
         className,
       )}
       onClick={onClick}
-      title="ИИ-помощник для выбранной ноды"
+      title={t("ИИ-помощник для выбранной ноды")}
     >
       <Sparkles className="h-5 w-5" />
     </button>

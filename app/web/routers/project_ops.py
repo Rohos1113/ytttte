@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-import contextlib
+import io
+import os
 import re
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -37,6 +39,18 @@ from app.web.project_dto import project_to_detail
 from app.web.schemas import ProjectDetail
 
 router = APIRouter(prefix="/projects", tags=["project-ops"])
+
+
+class RegenerateWithPromptBody(BaseModel):
+    """Тело «перегенерировать»: полный новый промт от агента проверки.
+
+    Пусто — прежнее поведение: перерисовать тем, что уже сохранено в
+    карточке/артефакте. Заданный промт сохраняется до генерации, чтобы отказ
+    провайдера не потерял правку.
+    """
+
+    prompt: str | None = None
+
 
 
 def _project_or_404(project: Project | None) -> Project:
@@ -325,37 +339,74 @@ async def reset_project_step(
 
 @router.get("/{project_id}/excel-hero")
 async def get_excel_hero(project_id: int, session: AsyncSession = Depends(get_session)) -> dict:
-    """Текущее состояние excel-hero в project.meta (если есть) с авто-подтяжкой из Entity."""
+    """Текущее состояние excel-hero в project.meta с авто-подтяжкой из Entity.
+
+    Реестр Entity — источник истины: архивные/инактивные карточки и коды,
+    которых больше нет в реестре, выкидываются из сохранённого кэша, иначе
+    счётчик персонажей показывает старые дубли (28 вместо 18).
+    """
+    from sqlalchemy import select
+
+    from app.models import Entity
+    from app.services.db_v2 import archived_character_codes
+    from app.services.excel_characters import characters_from_entities
+
     p = _project_or_404(await session.get(Project, project_id))
     meta = dict(p.meta or {})
     cfg = meta.get("excel_hero") or {}
-    chars = cfg.get("characters") if isinstance(cfg, dict) else None
-    if not chars:
-        from sqlalchemy import select
+    stored = cfg.get("characters") if isinstance(cfg, dict) else None
+    stored = [c for c in stored if isinstance(c, dict)] if isinstance(stored, list) else None
 
-        from app.models import Entity
-        from app.services.excel_characters import characters_from_entities
-
-        ents = list(
-            (
-                await session.execute(
-                    select(Entity)
-                    .where(Entity.project_id == p.id, Entity.type == "character")
-                    .order_by(Entity.sort_key, Entity.id)
-                )
+    ents = list(
+        (
+            await session.execute(
+                select(Entity)
+                .where(Entity.project_id == p.id, Entity.type == "character")
+                .order_by(Entity.sort_key, Entity.id)
             )
-            .scalars()
-            .all()
         )
-        found = characters_from_entities(ents)
-        if found:
-            chars = [c.to_dict() for c in found]
-            meta["excel_hero"] = {"characters": chars, "source": "entity"}
+        .scalars()
+        .all()
+    )
+    archived = await archived_character_codes(session, p.id)
+    active = characters_from_entities(ents)
+    chars: list[dict] | None = stored
+    changed = False
+
+    if stored:
+        archived_filtered = [
+            c for c in stored if str(c.get("id") or "").strip().lower() not in archived
+        ]
+        if active:
+            # Entity — SoT: список и поля берём из реестра, сохраняя только
+            # выбор промта (prompt_name), сделанный для того же кода.
+            by_id = {str(c.get("id") or "").strip().lower(): c for c in archived_filtered}
+            rebuilt: list[dict] = []
+            for ch in active:
+                item = ch.to_dict()
+                prev = by_id.get(str(ch.id).strip().lower())
+                if prev and prev.get("prompt_name") is not None:
+                    item["prompt_name"] = prev.get("prompt_name")
+                rebuilt.append(item)
+            chars = rebuilt
+        else:
+            chars = archived_filtered
+        changed = chars != stored
+
+    if not chars and active:
+        chars = [c.to_dict() for c in active]
+        changed = True
+
+    if changed:
+        if chars:
+            meta["excel_hero"] = {**(cfg if isinstance(cfg, dict) else {}), "characters": chars}
             meta["excel_hero_enabled"] = True
-            p.meta = meta
             if p.hero_mode == "no_hero":
                 p.hero_mode = "hero"
-            await commit_with_retry(session)
+        else:
+            meta.pop("excel_hero", None)
+        p.meta = meta
+        await commit_with_retry(session)
     return {"loaded": bool(chars), "characters": chars or []}
 
 
@@ -494,6 +545,12 @@ async def upload_xlsx(
     session: AsyncSession = Depends(get_session),
 ) -> Project:
     p = _project_or_404(await session.get(Project, project_id))
+    if node_key:
+        from app.web.routers.node_llm import upload_node_llm_table
+
+        await upload_node_llm_table(project_id, node_key, file=file, doc=None, session=session)
+        await session.refresh(p)
+        return p
     if not file.filename or not file.filename.lower().endswith(".xlsx"):
         raise HTTPException(status_code=400, detail="need .xlsx file")
     dest = p.data_dir / "project.xlsx"
@@ -511,10 +568,6 @@ async def upload_xlsx(
         tmp_path.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail=validation_err)
     tmp_path.replace(dest)
-    if node_key:
-        from app.services.node_xlsx_snapshot import clear_bound_snapshot
-
-        clear_bound_snapshot(p, node_key)
     await sync_project_xlsx(session, p, dest)
     await commit_with_retry(session)
     await session.refresh(p)
@@ -1686,6 +1739,42 @@ def _shot_card_of(cards: list[dict], shot_id: str) -> dict:
     return card
 
 
+def _shot_phase_or_400(shot_id: str) -> tuple[str, bool]:
+    text = str(shot_id or "").strip()
+    is_end = text.upper().endswith("-END")
+    return _shot_id_or_400(text[:-4] if is_end else text), is_end
+
+
+def _set_shot_prompt(card: dict, text: str, *, end: bool) -> str:
+    """Записать текст промта в каноническое поле карточки шота.
+
+    Для V2-карточки меняется prompt выбранной фазы (start/end) и
+    required_text этой фазы. Остальные данные и метаданные контракта
+    сохраняются.
+    """
+    phase = "end" if end else "start"
+    contract = card.get("image_prompt")
+    legacy_key = "промт_картинки_конец" if end else "промт_картинки"
+    if isinstance(contract, dict):
+        state = contract.get(phase)
+        if not isinstance(state, dict):
+            raise ValueError(f"у шота нет {phase}-промта")
+        from app.services.plan_cinema.prompt_blocks import normalize_prompt_text
+
+        state["prompt"] = normalize_prompt_text(text, state, card)
+        # Сохранённая правка становится опубликованным текстом: старые
+        # required_text уже не соответствуют ему и блокируют регенерацию.
+        state["required_text"] = [
+            line for line in state["prompt"].splitlines() if line.strip()
+        ]
+        # Держим legacy-поле в том же состоянии, чтобы окна/старые ветки не
+        # показывали прежний текст после правки v2-промта.
+        card[legacy_key] = state["prompt"]
+        return f"image_prompt.{phase}"
+    card[legacy_key] = text
+    return legacy_key
+
+
 @router.post("/{project_id}/montage-board/shot-prompt")
 async def montage_board_shot_prompt(
     project_id: int,
@@ -1694,21 +1783,24 @@ async def montage_board_shot_prompt(
     body: dict = Body(...),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """Сохранить ``промт_картинки`` одного шота (правится прямо на доске)."""
+    """Сохранить промт одного шота: image_prompt.start/end или legacy-поле."""
     from app.services.plan_cinema.apply import write_scene_attrs
 
     p = _project_or_404(await session.get(Project, project_id))
-    card_id = _shot_id_or_400(shot_id)
+    card_id, is_end = _shot_phase_or_400(shot_id)
     frame = await _board_frame_or_404(session, p, frame_number)
     cards = _shot_cards_of(frame)
     card = _shot_card_of(cards, card_id)
     text = str(body.get("prompt") or "").strip()
     if not text:
         raise HTTPException(status_code=400, detail="пустой промт картинки")
-    card["промт_картинки"] = text
+    try:
+        target = _set_shot_prompt(card, text, end=is_end)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     await write_scene_attrs(session, p, str(frame.uuid), {"кадры": cards})
     await commit_with_retry(session)
-    return {"ok": True, "shot_id": card_id, "chars": len(text)}
+    return {"ok": True, "shot_id": card_id, "phase": target, "chars": len(text)}
 
 
 @router.post("/{project_id}/montage-board/shot-image-regen")
@@ -1722,46 +1814,22 @@ async def montage_board_shot_image_regen(
     from app.services.plan_cinema import shots_render
 
     p = _project_or_404(await session.get(Project, project_id))
-    card_id = _shot_id_or_400(shot_id)
-    frame = await _board_frame_or_404(session, p, frame_number)
-    cards = _shot_cards_of(frame)
-    card = _shot_card_of(cards, card_id)
-    prompt = str(card.get("промт_картинки") or "").strip()
-    render_options: dict[str, Any] = {}
-    if "image_prompt_v2" in card:
-        from app.services.plan_cinema.image_prompt_refs_v2 import resolve_card_refs
-
-        try:
-            resolved = await resolve_card_refs(session, p, card)
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        prompt = resolved.prompt
-        refs = resolved.refs
-        render_options = {
-            "preserve_prompt": True,
-            "fingerprint": resolved.fingerprint,
-            "source_fingerprint": resolved.source_fingerprint,
-        }
-    else:
-        if not prompt:
-            raise HTTPException(status_code=400, detail="у шота нет промта картинки")
-        refs = shots_render._ref_files(p, card)
-    path = await shots_render.render_one(
-        session,
-        p,
-        shot_id=card_id,
-        frame_number=frame_number,
-        prompt=prompt,
-        refs=refs,
-        force=True,
-        **render_options,
-    )
+    try:
+        target_id, path = await shots_render.regenerate_shot_image(
+            session, p, frame_number=frame_number, shot_id=shot_id
+        )
+    except shots_render.ShotReferenceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except shots_render.ShotTargetError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     await commit_with_retry(session)
-    if path is None:
-        raise HTTPException(status_code=500, detail="провайдер не вернул картинку")
     return {
         "ok": True,
-        "shot_id": card_id,
+        "shot_id": target_id,
         "path": str(path),
         "preview_url": f"/api/files?path={path}",
     }
@@ -1780,21 +1848,35 @@ async def montage_board_shot_image_upload(
 
     from app.services.plan_cinema.shots_render import shot_path
 
+    from app.services.plan_cinema import shots_render
+    from app.web.routers.projects import _shot_card_prompt
+
     p = _project_or_404(await session.get(Project, project_id))
-    card_id = _shot_id_or_400(shot_id)
+    card_id, is_end = _shot_phase_or_400(shot_id)
+    target_id = f"{card_id}-END" if is_end else card_id
     frame = await _board_frame_or_404(session, p, frame_number)
-    _shot_card_of(_shot_cards_of(frame), card_id)
+    card = _shot_card_of(_shot_cards_of(frame), card_id)
     content = await file.read()
     if not content:
         raise HTTPException(status_code=400, detail="пустой файл")
-    path = shot_path(p, card_id)
+    path = shot_path(p, target_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".part")
     tmp.write_bytes(content)
     _os.replace(tmp, path)
+    await shots_render._record(
+        session,
+        p,
+        shot_id=target_id,
+        frame_number=frame_number,
+        path=path,
+        prompt=_shot_card_prompt(card, end=is_end),
+        refs=[],
+    )
+    await commit_with_retry(session)
     return {
         "ok": True,
-        "shot_id": card_id,
+        "shot_id": target_id,
         "path": str(path),
         "preview_url": f"/api/files?path={path}",
     }
@@ -1811,16 +1893,34 @@ async def montage_board_shot_image_delete(
     from app.services.plan_cinema.shots_render import shot_path
 
     p = _project_or_404(await session.get(Project, project_id))
-    card_id = _shot_id_or_400(shot_id)
+    card_id, is_end = _shot_phase_or_400(shot_id)
+    target_id = f"{card_id}-END" if is_end else card_id
     frame = await _board_frame_or_404(session, p, frame_number)
     _shot_card_of(_shot_cards_of(frame), card_id)
-    path = shot_path(p, card_id)
+    path = shot_path(p, target_id)
     deleted = False
     for target in (path, path.with_name(path.name + ".json")):
         if target.is_file():
             target.unlink()
             deleted = True
-    return {"ok": deleted, "shot_id": card_id}
+    rows = (
+        (
+            await session.execute(
+                select(Artifact).where(
+                    Artifact.project_id == p.id,
+                    Artifact.kind == ArtifactKind.scene_image,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for art in rows:
+        if str((art.meta or {}).get("shot_id") or "").strip() == target_id:
+            await session.delete(art)
+            deleted = True
+    await commit_with_retry(session)
+    return {"ok": deleted, "shot_id": target_id}
 
 
 @router.get("/{project_id}/montage-board/ref-assets")
@@ -1935,6 +2035,42 @@ async def montage_board_delete_ref(
         "ok": deleted,
         "frame_number": frame_number,
         "refs": manual_refs_for_board(p.data_dir, frame),
+    }
+
+
+@router.post("/{project_id}/montage-board/select-ref")
+async def montage_board_select_ref(
+    project_id: int,
+    frame_number: int = Query(..., ge=1),
+    code: str = Query(...),
+    selected: bool = Query(True),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Выбрать/снять реф кадра чекбоксом в окне референсов.
+
+    В отличие от ``delete-ref`` ничего не удаляет: только ставит/снимает
+    ``ref_hidden`` на VO-ячейке, поэтому выбор обратим.
+    """
+    from sqlalchemy import select as _select
+
+    from app.models import Frame
+    from app.services.montage_frame_refs import hidden_ref_ids, set_ref_hidden
+
+    p = _project_or_404(await session.get(Project, project_id))
+    frame = await _board_frame_or_404(session, p, frame_number)
+    frames = list(
+        (
+            await session.execute(_select(Frame).where(Frame.project_id == p.id))
+        ).scalars().all()
+    )
+    hidden = set_ref_hidden(frame, frames, code=code, hidden=not selected)
+    await commit_with_retry(session)
+    return {
+        "ok": True,
+        "frame_number": frame_number,
+        "code": code,
+        "selected": selected,
+        "hidden_refs": hidden,
     }
 
 
@@ -2066,13 +2202,24 @@ async def list_project_assets(
 ) -> list[dict]:
     p = _project_or_404(await session.get(Project, project_id))
     out: list[dict] = []
+    archived_chars: set[str] = set()
+    if kind in ("all", "hero"):
+        from app.services.db_v2 import archived_character_codes
+
+        archived_chars = await archived_character_codes(session, project_id)
 
     # DB artifacts
     if kind in ("all", "hero", "items", "locations", "backgrounds", "images", "videos", "audio", "final"):
         from sqlalchemy import select
 
         arts = (
-            (await session.execute(select(Artifact).where(Artifact.project_id == project_id))).scalars().all()
+            (
+                await session.execute(
+                    select(Artifact)
+                    .where(Artifact.project_id == project_id)
+                    .order_by(Artifact.created_at.desc(), Artifact.id.desc())
+                )
+            ).scalars().all()
         )
         kind_map = {
             "hero": {ArtifactKind.hero_reference},
@@ -2089,6 +2236,12 @@ async def list_project_assets(
                 continue
             if a.kind == ArtifactKind.location_reference and (a.meta or {}).get("archived") is True:
                 continue
+            if a.kind == ArtifactKind.hero_reference:
+                hcode = str(
+                    (a.meta or {}).get("excel_id") or Path(a.path or "").stem
+                ).strip().lower()
+                if hcode in archived_chars:
+                    continue
             rel = _rel_path(a.path) if a.path else None
             out.append(
                 {
@@ -2166,6 +2319,8 @@ async def list_project_assets(
                         ".mp3",
                     }:
                         continue
+                    if k == "hero" and fp.stem.strip().lower() in archived_chars:
+                        continue
                     rel = _rel_path(str(fp))
                     out.append(
                         {
@@ -2180,6 +2335,242 @@ async def list_project_assets(
     return out
 
 
+def _upload_to_png(content: bytes) -> tuple[bytes, tuple[int, int]]:
+    """Проверить загрузку и вернуть PNG-байты + размер. PNG не пережимаем."""
+    from PIL import Image
+
+    with Image.open(io.BytesIO(content)) as image:
+        image.load()
+        size = (int(image.size[0]), int(image.size[1]))
+        if (image.format or "").upper() == "PNG":
+            return content, size
+        if image.mode not in {"1", "L", "LA", "P", "RGB", "RGBA"}:
+            image = image.convert("RGBA" if "A" in image.mode else "RGB")
+        output = io.BytesIO()
+        image.save(output, format="PNG")
+        return output.getvalue(), size
+
+
+def _atomic_write_bytes(target: Path, content: bytes) -> None:
+    tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        tmp.write_bytes(content)
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+async def _unit_artifact_rows(
+    session: AsyncSession, project_id: int, scope: str, code: str
+) -> list[Artifact]:
+    from app.services.image_history import KINDS, artifact_code
+
+    kind = getattr(ArtifactKind, KINDS[scope])
+    rows = (
+        await session.execute(
+            select(Artifact)
+            .where(Artifact.project_id == project_id, Artifact.kind == kind)
+            .order_by(Artifact.id.desc())
+        )
+    ).scalars().all()
+    return [a for a in rows if artifact_code(scope, a.meta, a.path) == code]
+
+
+async def _upload_item_image(
+    session: AsyncSession,
+    p: Project,
+    *,
+    content: bytes,
+    filename: str,
+    content_type: str | None,
+    item_index: int,
+    request_id: str,
+) -> dict:
+    from app.services.image_history import archive_artifact, sha256_file, upload_metadata
+
+    code = f"predmet{int(item_index)}"
+    target = Path(p.data_dir) / "items" / f"{code}_{uuid.uuid4().hex[:8]}.png"
+    rows = await _unit_artifact_rows(session, p.id, "items", code)
+    latest = rows[0] if rows else None
+    png, _size = _upload_to_png(content)
+    _atomic_write_bytes(target, png)
+    upload = upload_metadata(
+        filename,
+        content_type=content_type,
+        original_bytes=content,
+        stored_sha=sha256_file(target),
+        request_id=request_id,
+    )
+    latest_meta = dict(latest.meta or {}) if latest else {}
+    description = str(latest_meta.get("description") or "")
+    descriptions = list(p.item_descriptions or [])
+    if 0 < int(item_index) <= len(descriptions):
+        description = str(descriptions[int(item_index) - 1] or description)
+    meta = dict(latest_meta)
+    meta.update(
+        {
+            **upload,
+            "item_index": int(item_index),
+            "item_id": code,
+            "description": description,
+            "source": "upload",
+        }
+    )
+    artifact = Artifact(
+        project_id=p.id,
+        frame_id=None,
+        kind=ArtifactKind.item_reference,
+        uuid=uuid.uuid4().hex,
+        path=str(target),
+        meta=meta,
+    )
+    session.add(artifact)
+    await session.flush()
+    try:
+        from app.orchestrator.steps.generate_items import _publish_item_aliases
+
+        await _publish_item_aliases(session, p)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[#{}] item upload: алиасы не обновлены ({})", p.id, exc)
+    archive_artifact(p, "items", f"item:{code}", artifact, archived_reason="uploaded")
+    return {
+        "scope": "items",
+        "unit_key": f"item:{code}",
+        "artifact": artifact,
+        "target": target,
+        "upload": upload,
+    }
+
+
+async def _upload_hero_image(
+    session: AsyncSession,
+    p: Project,
+    *,
+    content: bytes,
+    filename: str,
+    content_type: str | None,
+    code: str,
+    request_id: str,
+) -> dict:
+    from app.services.image_history import archive_artifact, archive_file, sha256_file, upload_metadata
+
+    safe_code = "".join(ch for ch in code if ch.isalnum() or ch in "_-")[:24] or "hero"
+    unit_key = f"hero:{safe_code}"
+    target = Path(p.data_dir) / "characters" / f"{safe_code}.png"
+    rows = await _unit_artifact_rows(session, p.id, "heroes", safe_code)
+    latest = rows[0] if rows else None
+    if target.is_file():
+        same = (
+            latest
+            if latest
+            and latest.path
+            and Path(latest.path).resolve() == target.resolve()
+            else None
+        )
+        archive_file(
+            p,
+            "heroes",
+            unit_key,
+            target,
+            artifact_meta=(same.meta if same else None),
+            artifact_id=(same.id if same else None),
+            archived_reason="before_upload",
+        )
+    png, _size = _upload_to_png(content)
+    _atomic_write_bytes(target, png)
+    upload = upload_metadata(
+        filename,
+        content_type=content_type,
+        original_bytes=content,
+        stored_sha=sha256_file(target),
+        request_id=request_id,
+    )
+    meta = dict(latest.meta or {}) if latest else {}
+    meta.setdefault("code", safe_code)
+    meta.update({"source": "upload", **upload})
+    artifact = Artifact(
+        project_id=p.id,
+        frame_id=None,
+        kind=ArtifactKind.hero_reference,
+        uuid=uuid.uuid4().hex,
+        path=str(target),
+        meta=meta,
+    )
+    session.add(artifact)
+    await session.flush()
+    archive_artifact(p, "heroes", unit_key, artifact, archived_reason="uploaded")
+    return {
+        "scope": "heroes",
+        "unit_key": unit_key,
+        "artifact": artifact,
+        "target": target,
+        "upload": upload,
+    }
+
+
+async def _upload_existing_image(
+    session: AsyncSession,
+    p: Project,
+    *,
+    content: bytes,
+    filename: str,
+    content_type: str | None,
+    scope: str,
+    code: str,
+    latest: Artifact,
+    target: str | Path,
+    request_id: str,
+) -> dict:
+    from app.services.image_history import (
+        PREFIX,
+        archive_artifact,
+        archive_file,
+        sha256_file,
+        upload_metadata,
+    )
+
+    target = Path(target)
+    unit_key = f"{PREFIX[scope]}:{code}"
+    if target.is_file():
+        same = (
+            latest
+            if latest.path and Path(latest.path).resolve() == target.resolve()
+            else None
+        )
+        archive_file(
+            p,
+            scope,
+            unit_key,
+            target,
+            artifact_meta=(same.meta if same else None),
+            artifact_id=(same.id if same else None),
+            archived_reason="before_upload",
+        )
+    png, _size = _upload_to_png(content)
+    _atomic_write_bytes(target, png)
+    upload = upload_metadata(
+        filename,
+        content_type=content_type,
+        original_bytes=content,
+        stored_sha=sha256_file(target),
+        request_id=request_id,
+    )
+    meta = dict(latest.meta or {})
+    meta.update({"source": "upload", **upload})
+    latest.meta = meta
+    latest.path = str(target)
+    await session.flush()
+    archive_artifact(p, scope, unit_key, latest, archived_reason="uploaded")
+    return {
+        "scope": scope,
+        "unit_key": unit_key,
+        "artifact": latest,
+        "target": target,
+        "upload": upload,
+    }
+
+
 @router.post("/{project_id}/assets/hero/replace")
 async def replace_hero_image(
     project_id: int,
@@ -2189,12 +2580,13 @@ async def replace_hero_image(
     item_index: int | None = Query(None, ge=1, le=999),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """Заменить reference-картинку персонажа (файл в data/.../characters/).
+    """Заменить картинку ноды загрузкой и сделать её текущей версией.
 
-    `code` — залить референс на место персонажа по его коду (`c01`), даже если
-    картинки ещё нет: тогда файл создаётся как characters/c01.<ext>.
-    `item_index` — то же для предмета: items/predmetN.<ext>.
+    Предмет/герой получают новый артефакт с паспортом загрузки. Кадр/фон
+    обновляют текущий артефакт. Предыдущий файл заранее уходит в общую историю.
     """
+    from app.services.image_history import artifact_code
+
     p = _project_or_404(await session.get(Project, project_id))
     if not file.filename:
         raise HTTPException(status_code=400, detail="empty filename")
@@ -2206,47 +2598,194 @@ async def replace_hero_image(
     if not content:
         raise HTTPException(status_code=400, detail="empty file")
 
-    chars_dir = p.data_dir / ("items" if item_index else "characters")
-    chars_dir.mkdir(parents=True, exist_ok=True)
+    clean_code = "".join(ch for ch in (code or "").strip() if ch.isalnum() or ch in "_-")[:24]
+    request_id = uuid.uuid4().hex
+    result: dict | None = None
+    fallback_dest: Path | None = None
 
-    dest: Path
     if item_index:
-        dest = chars_dir / f"predmet{int(item_index)}{ext}"
-    elif code:
-        safe_code = "".join(ch for ch in code if ch.isalnum() or ch in "_-")[:24] or "hero"
-        dest = chars_dir / f"{safe_code}{ext}"
-    elif replace_path:
-        candidate = Path(replace_path)
-        if not candidate.is_absolute():
-            candidate = Path(settings.data_dir) / replace_path
-        try:
-            candidate.resolve().relative_to(p.data_dir.resolve())
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail="replace_path outside project") from e
-        dest = candidate
-        dest.parent.mkdir(parents=True, exist_ok=True)
+        result = await _upload_item_image(
+            session,
+            p,
+            content=content,
+            filename=file.filename,
+            content_type=file.content_type,
+            item_index=int(item_index),
+            request_id=request_id,
+        )
+    elif clean_code:
+        result = await _upload_hero_image(
+            session,
+            p,
+            content=content,
+            filename=file.filename,
+            content_type=file.content_type,
+            code=clean_code,
+            request_id=request_id,
+        )
     else:
-        stem = Path(file.filename).stem or "hero"
-        dest = chars_dir / f"{stem}{ext}"
+        if replace_path:
+            candidate = Path(replace_path)
+            if not candidate.is_absolute():
+                candidate = Path(settings.data_dir) / replace_path
+            try:
+                candidate.resolve().relative_to(p.data_dir.resolve())
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail="replace_path outside project") from e
+            all_arts = (
+                await session.execute(
+                    select(Artifact).where(Artifact.project_id == p.id)
+                )
+            ).scalars().all()
+            match = next(
+                (
+                    a
+                    for a in all_arts
+                    if a.path and Path(a.path).resolve() == candidate.resolve()
+                ),
+                None,
+            )
+            if match is not None:
+                if match.kind == ArtifactKind.item_reference:
+                    try:
+                        idx = int((match.meta or {}).get("item_index"))
+                    except (TypeError, ValueError):
+                        idx = None
+                    if idx:
+                        result = await _upload_item_image(
+                            session,
+                            p,
+                            content=content,
+                            filename=file.filename,
+                            content_type=file.content_type,
+                            item_index=idx,
+                            request_id=request_id,
+                        )
+                elif match.kind == ArtifactKind.hero_reference:
+                    match_code = artifact_code("heroes", match.meta, match.path)
+                    if match_code:
+                        result = await _upload_hero_image(
+                            session,
+                            p,
+                            content=content,
+                            filename=file.filename,
+                            content_type=file.content_type,
+                            code=match_code,
+                            request_id=request_id,
+                        )
+                elif match.kind == ArtifactKind.scene_image:
+                    match_code = artifact_code("frames", match.meta, match.path)
+                    if match_code:
+                        rows = await _unit_artifact_rows(
+                            session, p.id, "frames", match_code
+                        )
+                        latest = rows[0] if rows else None
+                        if latest and latest.path:
+                            result = await _upload_existing_image(
+                                session,
+                                p,
+                                content=content,
+                                filename=file.filename,
+                                content_type=file.content_type,
+                                scope="frames",
+                                code=match_code,
+                                latest=latest,
+                                target=latest.path,
+                                request_id=request_id,
+                            )
+                elif match.kind == ArtifactKind.background_reference:
+                    match_code = artifact_code("backgrounds", match.meta, match.path)
+                    if match_code:
+                        rows = await _unit_artifact_rows(
+                            session, p.id, "backgrounds", match_code
+                        )
+                        latest = rows[0] if rows else None
+                        if latest:
+                            safe_bg = (
+                                "".join(
+                                    ch
+                                    for ch in match_code
+                                    if ch.isalnum() or ch in "_-"
+                                )[:64]
+                                or "bg"
+                            )
+                            result = await _upload_existing_image(
+                                session,
+                                p,
+                                content=content,
+                                filename=file.filename,
+                                content_type=file.content_type,
+                                scope="backgrounds",
+                                code=match_code,
+                                latest=latest,
+                                target=Path(p.data_dir) / "backgrounds" / f"{safe_bg}.png",
+                                request_id=request_id,
+                            )
+            if result is None:
+                fallback_dest = candidate
+        else:
+            stem = Path(file.filename).stem or "hero"
+            fallback_dest = p.data_dir / "characters" / f"{stem}{ext}"
 
-    dest.write_bytes(content)
+    if fallback_dest is not None:
+        fallback_dest.parent.mkdir(parents=True, exist_ok=True)
+        fallback_dest.write_bytes(content)
+        await publish_project_event(
+            project_id,
+            event_type="project_updated",
+            payload={"hero_replaced": str(fallback_dest.name)},
+        )
+        rel = _rel_path(str(fallback_dest))
+        return {
+            "path": str(fallback_dest),
+            "preview_url": f"/api/files?path={fallback_dest}",
+            "id": rel,
+        }
+
+    if result is None:
+        raise HTTPException(status_code=400, detail="cannot resolve image target")
+    target = Path(result["target"])
+    artifact = result["artifact"]
+    upload = result["upload"]
+    await commit_with_retry(session)
     await publish_project_event(
         project_id,
         event_type="project_updated",
-        payload={"hero_replaced": str(dest.name)},
+        payload={
+            "image_uploaded": result["unit_key"],
+            "hero_replaced": target.name,
+        },
     )
-    rel = _rel_path(str(dest))
+    rel = _rel_path(str(target))
     return {
-        "path": str(dest),
-        "preview_url": f"/api/files?path={dest}",
+        "path": str(target),
+        "preview_url": f"/api/files?path={target}",
         "id": rel,
+        "unit_key": result["unit_key"],
+        "artifact_id": artifact.id if artifact is not None else None,
+        "image_sha256": upload.get("image_sha256"),
+        "upload": upload,
     }
 
 
 async def _wipe_hero_character_media(
     session: AsyncSession, p: Project, code: str
 ) -> tuple[int, list[str]]:
-    """Снести hero_reference артефакты и файлы одного персонажа (`c01`)."""
+    from app.services.image_history import unit_lock
+
+    async with unit_lock(p.id, "heroes", f"hero:{code}"):
+        return await _wipe_hero_character_media_locked(session, p, code)
+
+
+async def _wipe_hero_character_media_locked(
+    session: AsyncSession, p: Project, code: str
+) -> tuple[int, list[str]]:
+    """Снести hero_reference артефакты и файлы одного персонажа (`c01`).
+
+    Сначала каждый файл попадает в общую историю, только потом удаляется.
+    """
+    from app.services.image_history import archive_artifact, archive_file, artifact_code
+
     removed_artifacts = 0
     removed_files: list[str] = []
     arts = (
@@ -2257,33 +2796,67 @@ async def _wipe_hero_character_media(
             )
         )
     ).scalars().all()
-    for a in arts:
+    # Классические герои лежат как hero_1_v1_*.png: имя файла не равно коду,
+    # поэтому единицу берём из meta (excel_id / hero_index), а не из stem.
+    matches = [
+        a
+        for a in arts
+        if artifact_code("heroes", dict(a.meta or {}), a.path) == code
+    ]
+    archived_paths: set[str] = set()
+    for a in matches:
         path = Path(a.path or "")
-        if path.stem != code:
+        archive_artifact(p, "heroes", f"hero:{code}", a, archived_reason="before_wipe")
+        if path.is_file():
+            archived_paths.add(str(path.resolve()))
+
+    # Хвосты на диске, не попавшие в артефакты (старые прогоны, ручные копии).
+    tail_files: list[Path] = []
+    file_patterns = [f"{code}.*"]
+    if code.startswith("c") and code[1:].isdigit():
+        file_patterns.append(f"hero_{int(code[1:])}_*")
+    for sub in ("characters", "hero"):
+        folder = p.data_dir / sub
+        if not folder.is_dir():
             continue
+        for pattern in file_patterns:
+            for f in folder.glob(pattern):
+                if not f.is_file():
+                    continue
+                resolved = str(f.resolve())
+                if resolved in archived_paths:
+                    continue
+                archive_file(
+                    p,
+                    "heroes",
+                    f"hero:{code}",
+                    f,
+                    source="legacy",
+                    archived_reason="before_wipe",
+                )
+                archived_paths.add(resolved)
+                tail_files.append(f)
+
+    for a in matches:
+        path = Path(a.path or "")
         try:
             if path.is_file():
                 path.unlink()
-                removed_files.append(str(path))
+                if str(path) not in removed_files:
+                    removed_files.append(str(path))
         except OSError as e:  # noqa: BLE001
             logger.warning("[#{}] hero {}: файл не удалён ({})", p.id, path, e)
         await session.delete(a)
         removed_artifacts += 1
 
-    # Хвосты на диске, не попавшие в артефакты (старые прогоны, ручные копии).
-    for sub in ("characters", "hero"):
-        folder = p.data_dir / sub
-        if not folder.is_dir():
-            continue
-        for f in folder.glob(f"{code}.*"):
-            if not f.is_file():
-                continue
-            try:
+    for f in tail_files:
+        try:
+            if f.is_file():
                 f.unlink()
                 if str(f) not in removed_files:
                     removed_files.append(str(f))
-            except OSError as e:  # noqa: BLE001
-                logger.warning("[#{}] hero {}: файл не удалён ({})", p.id, f, e)
+        except OSError as e:  # noqa: BLE001
+            logger.warning("[#{}] hero {}: файл не удалён ({})", p.id, f, e)
     return removed_artifacts, removed_files
 
 
@@ -2415,6 +2988,7 @@ async def regenerate_hero_character(
                 "hero",
                 require_node_fsm=True,
                 explicit_ui_start=True,
+                queue_if_busy=True,
             )
             await commit_with_retry(session)
             await session.refresh(p)
@@ -2608,132 +3182,6 @@ async def regenerate_background_image(
     }
 
 
-@router.get("/{project_id}/backgrounds/{code}/views/{view_id}/prompt")
-async def preview_single_background_view_prompt(
-    project_id: int,
-    code: str,
-    view_id: str,
-    session: AsyncSession = Depends(get_session),
-) -> dict:
-    """Preview the selected view contract, including material/light instructions."""
-    from app.services.plan_cinema import apply as plan_apply
-    from app.services.plan_cinema.background_reference import single_view_prompt
-
-    p = _project_or_404(await session.get(Project, project_id))
-    attrs = (await plan_apply.load_backgrounds(session, p)).get(code)
-    if not attrs:
-        raise HTTPException(status_code=404, detail="Локация не найдена")
-    try:
-        return single_view_prompt(p, attrs, view_id, require_reference_ready=False)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@router.post("/{project_id}/backgrounds/{code}/views/{view_id}/regenerate")
-async def generate_single_background_view(
-    project_id: int,
-    code: str,
-    view_id: str,
-    body: RegenerateWithPromptBody | None = Body(default=None),
-    session: AsyncSession = Depends(get_session),
-) -> dict:
-    """Нарисовать одиночный вид фона; новый промт — в принятый вид карточки.
-
-    ``single_view_prompt`` собирает финальный текст из ``виды[view_id]["промт"]``
-    плюс инструкция по референсу и STYLE-блок. Поэтому новый промт кладём
-    ровно туда: следующая генерация (и ручная, и из проверки) возьмёт его.
-    """
-    from sqlalchemy.orm.attributes import flag_modified
-
-    from app.models import Entity
-    from app.services.plan_cinema import apply as plan_apply
-    from app.services.plan_cinema.background_reference import single_view_prompt
-    from app.services.plan_cinema.backgrounds_render import background_path, record_artifact, render_one
-
-    p = _project_or_404(await session.get(Project, project_id))
-    regen_prompt = (body.prompt or "").strip() if body else ""
-    if regen_prompt:
-        entity = (
-            (
-                await session.execute(
-                    select(Entity).where(
-                        Entity.project_id == p.id,
-                        Entity.type == "background",
-                        Entity.code == code,
-                    )
-                )
-            )
-            .scalars()
-            .first()
-        )
-        if entity is None:
-            raise HTTPException(status_code=404, detail="нет принятой локации")
-        attrs_entity = dict(entity.attrs or {})
-        views = [dict(view) if isinstance(view, dict) else view for view in attrs_entity.get("виды") or []]
-        hit = next((view for view in views if isinstance(view, dict) and view.get("id") == view_id), None)
-        if hit is None:
-            raise HTTPException(status_code=404, detail=f"вида {view_id} нет в карточке локации")
-        hit["промт"] = regen_prompt
-        attrs_entity["виды"] = views
-        entity.attrs = attrs_entity
-        flag_modified(entity, "attrs")
-        await commit_with_retry(session)
-        logger.info(
-            "[#{}] фон {} вид {}: новый промт из проверки ({} симв)",
-            p.id,
-            code,
-            view_id,
-            len(regen_prompt),
-        )
-    rows = await plan_apply.load_backgrounds(session, p)
-    attrs = dict(rows.get(code) or {})
-    if not attrs or attrs.get("background_plan_version") != 2:
-        raise HTTPException(status_code=404, detail="нет принятой локации")
-    try:
-        info = single_view_prompt(p, attrs, view_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    output_code = f"{code}-{view_id}"
-    path = background_path(p, output_code)
-    if path.exists():
-        raise HTTPException(status_code=409, detail="одиночный вид уже существует; не перезаписываю автоматически")
-    made = await render_one(session, p, code=output_code, prompt=info["prompt"],
-                            style=info["style"], force=False, preserve_prompt=True,
-                            layout_reference=info["layout_reference"])
-    if made is None:
-        raise HTTPException(status_code=502, detail="не получена картинка одиночного вида")
-    await record_artifact(session, p, code=output_code, path=made, extra={
-        "location_code": code, "view_id": view_id, "source_key": attrs.get("source_key"),
-        "render_contract": "single_view_with_location_reference"})
-    await commit_with_retry(session)
-    await publish_project_event(p.id, event_type="project_updated", payload={"background_view": output_code})
-    return {"ok": True, "code": output_code, "file_path": str(made),
-            "preview_url": f"/api/files?path={made}", "final_prompt": info["prompt"],
-            "view_prompt": info["view_prompt"], "layout_reference": info["layout_reference"]}
-
-
-@router.post("/{project_id}/backgrounds/{code}/topdown")
-async def generate_background_topdown(
-    project_id: int,
-    code: str,
-    session: AsyncSession = Depends(get_session),
-) -> dict:
-    from app.services.plan_cinema import apply as plan_apply
-    from app.services.plan_cinema.background_reference import reference_info
-    from app.services.plan_cinema.background_sheets import expand_sheets
-
-    p = _project_or_404(await session.get(Project, project_id))
-    rows = expand_sheets(await plan_apply.load_backgrounds(session, p))
-    attrs = dict(rows.get(code) or {})
-    if not attrs or attrs.get("background_sheet_version") != 1:
-        raise HTTPException(status_code=404, detail="нет принятой локации для образца сверху")
-    info = reference_info(p, attrs)
-    if not info.get("ready"):
-        raise HTTPException(status_code=409, detail="Локация ещё не создана: запусти отдельную ноду «Локации»")
-    return {"ok": True, "layout_reference": info,
-            "preview_url": f"/api/files?path={info['path']}"}
-
-
 @router.post("/{project_id}/backgrounds/{code}/image")
 async def replace_background_image(
     project_id: int,
@@ -2747,10 +3195,12 @@ async def replace_background_image(
     артефакт ``background_reference``, чтобы UI увидел новую картинку без
     перегенерации.
     """
-    import io
-
-    from PIL import Image
-
+    from app.services.image_history import (
+        archive_file,
+        sha256_file,
+        unit_lock,
+        upload_metadata,
+    )
     from app.services.plan_cinema import apply as plan_apply
     from app.services.plan_cinema.backgrounds_render import (
         background_path,
@@ -2770,27 +3220,62 @@ async def replace_background_image(
     blob = await file.read()
     if not blob:
         raise HTTPException(status_code=400, detail="empty file")
-    path = background_path(p, clean)
-    path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with Image.open(io.BytesIO(blob)) as img:
-            img.load()
-            img.convert("RGBA").save(path, format="PNG")
+        png, _size = _upload_to_png(blob)
     except Exception as e:  # noqa: BLE001 — не-картинка это 400, а не 500
         raise HTTPException(status_code=400, detail=f"not an image: {e}") from e
+    path = background_path(p, clean)
     state = style_state(p)
-    await record_artifact(
-        session,
-        p,
-        code=clean,
-        path=path,
-        extra={"source": "manual", "style": state.get("name") or ""},
-    )
-    await commit_with_retry(session)
+    request_id = uuid.uuid4().hex
+    async with unit_lock(p.id, "backgrounds", f"bg:{clean}"):
+        latest_rows = await _unit_artifact_rows(session, p.id, "backgrounds", clean)
+        latest = latest_rows[0] if latest_rows else None
+        if path.is_file():
+            same = (
+                latest
+                if latest
+                and latest.path
+                and Path(latest.path).resolve() == path.resolve()
+                else None
+            )
+            archive_file(
+                p,
+                "backgrounds",
+                f"bg:{clean}",
+                path,
+                artifact_meta=(same.meta if same else None),
+                artifact_id=(same.id if same else None),
+                archived_reason="before_upload",
+            )
+        _atomic_write_bytes(path, png)
+        upload = upload_metadata(
+            file.filename,
+            content_type=file.content_type,
+            original_bytes=blob,
+            stored_sha=sha256_file(path),
+            request_id=request_id,
+        )
+        await record_artifact(
+            session,
+            p,
+            code=clean,
+            path=path,
+            extra={"source": "upload", "style": state.get("name") or "", **upload},
+        )
+        archive_file(
+            p,
+            "backgrounds",
+            f"bg:{clean}",
+            path,
+            source="upload",
+            extra=upload,
+            archived_reason="uploaded",
+        )
+        await commit_with_retry(session)
     await publish_project_event(
         p.id,
         event_type="project_updated",
-        payload={"background_replaced": clean},
+        payload={"background_replaced": clean, "image_uploaded": f"bg:{clean}"},
     )
     return {
         "ok": True,
@@ -2798,6 +3283,8 @@ async def replace_background_image(
         "path": str(path),
         "preview_url": f"/api/files?path={path}",
         "size": path.stat().st_size,
+        "image_sha256": upload.get("image_sha256"),
+        "upload": upload,
     }
 
 
@@ -2940,7 +3427,20 @@ async def bind_background_style(
 
 
 async def _wipe_item_media(session: AsyncSession, p: Project, index: int) -> tuple[int, list[str]]:
-    """Снести item_reference артефакты и файлы одного предмета (`predmetN`)."""
+    from app.services.image_history import unit_lock
+
+    async with unit_lock(p.id, "items", f"item:predmet{index}"):
+        return await _wipe_item_media_locked(session, p, index)
+
+
+async def _wipe_item_media_locked(session: AsyncSession, p: Project, index: int) -> tuple[int, list[str]]:
+    """Снести item_reference артефакты и файлы одного предмета (`predmetN`).
+
+    Сначала каждый файл попадает в общую историю, только потом удаляется.
+    Glob строго по ``predmet{index}``, иначе ``predmet1*`` задевал предмет 10.
+    """
+    from app.services.image_history import archive_artifact, archive_file
+
     removed_artifacts = 0
     removed_files: list[str] = []
     arts = (
@@ -2951,30 +3451,59 @@ async def _wipe_item_media(session: AsyncSession, p: Project, index: int) -> tup
             )
         )
     ).scalars().all()
-    for a in arts:
-        if (a.meta or {}).get("item_index") != index:
-            continue
+    matches = [a for a in arts if (a.meta or {}).get("item_index") == index]
+    archived_paths: set[str] = set()
+    for a in matches:
+        path = Path(a.path or "")
+        archive_artifact(p, "items", f"item:predmet{index}", a, archived_reason="before_wipe")
+        if path.is_file():
+            archived_paths.add(str(path.resolve()))
+
+    item_files: list[Path] = []
+    items_dir = p.data_dir / "items"
+    if items_dir.is_dir():
+        seen_files: set[str] = set()
+        for pattern in (f"predmet{index}.png", f"predmet{index}_*"):
+            for f in sorted(items_dir.glob(pattern)):
+                if not f.is_file():
+                    continue
+                resolved = str(f.resolve())
+                if resolved in seen_files:
+                    continue
+                seen_files.add(resolved)
+                if resolved not in archived_paths:
+                    archive_file(
+                        p,
+                        "items",
+                        f"item:predmet{index}",
+                        f,
+                        source="legacy",
+                        archived_reason="before_wipe",
+                    )
+                    archived_paths.add(resolved)
+                item_files.append(f)
+
+    for a in matches:
         path = Path(a.path or "")
         try:
             if path.is_file():
                 path.unlink()
-                removed_files.append(str(path))
+                if str(path) not in removed_files:
+                    removed_files.append(str(path))
         except OSError as e:  # noqa: BLE001
             logger.warning("[#{}] item {}: файл не удалён ({})", p.id, path, e)
         await session.delete(a)
         removed_artifacts += 1
 
-    items_dir = p.data_dir / "items"
-    if items_dir.is_dir():
-        for f in items_dir.glob(f"predmet{index}*.png"):
-            if not f.is_file():
-                continue
-            try:
+    # Файлы-алиасы и хвосты, которых нет в артефактах, тоже убираем после снимка.
+    for f in item_files:
+        try:
+            if f.is_file():
                 f.unlink()
                 if str(f) not in removed_files:
                     removed_files.append(str(f))
-            except OSError as e:  # noqa: BLE001
-                logger.warning("[#{}] item {}: файл не удалён ({})", p.id, f, e)
+        except OSError as e:  # noqa: BLE001
+            logger.warning("[#{}] item {}: файл не удалён ({})", p.id, f, e)
     return removed_artifacts, removed_files
 
 
@@ -3400,32 +3929,19 @@ async def upload_excel_gpt_file(
     is_xlsx = ext in {".xlsx", ".xlsm", ".xls"}
     preview = f"/api/files?path={dest}" if is_image or ext in {".mp4", ".webm", ".txt", ".md"} else None
 
-    if is_xlsx:
-        from app.services.node_xlsx_snapshot import clear_bound_snapshot
+    from app.services.node_xlsx_snapshot import clear_bound_snapshot
 
-        clear_bound_snapshot(p, node_key)
+    clear_bound_snapshot(p, node_key)
 
     meta = dict(p.meta or {})
     configs = dict(meta.get("excel_gpt_nodes") or {})
     cur = dict(configs.get(node_key) or {})
     cur["inputSource"] = "image" if is_image else "upload"
     cur["uploadedFileName"] = safe_name
-    prev_names = [str(x) for x in (cur.get("uploadedFileNames") or []) if x]
-    if is_xlsx:
-        # Подмена Excel: один актуальный файл; со стрелок больше не берём —
-        # иначе в списке/GPT остаётся старый project.xlsx.
-        names = [n for n in prev_names if Path(n).suffix.lower() not in {".xlsx", ".xlsm", ".xls"}]
-        names.append(safe_name)
-        cur["takeFromEdges"] = False
-        # Удалить старые xlsx в папке uploads этой ноды (кроме нового).
-        for old in list(dest_dir.iterdir()):
-            if old.is_file() and old.suffix.lower() in {".xlsx", ".xlsm", ".xls"} and old.name != safe_name:
-                with contextlib.suppress(OSError):
-                    old.unlink()
-    else:
-        names = list(prev_names)
-        if safe_name not in names:
-            names.append(safe_name)
+    # Every upload replaces this node's active input. Keep previous files on
+    # disk for backups; only this explicit list participates in resolution.
+    names = [safe_name]
+    cur["takeFromEdges"] = False
     cur["uploadedFileNames"] = names
     cur["uploadedPreviewUrl"] = preview
     cur["transport"] = "api"
@@ -3445,7 +3961,7 @@ async def upload_excel_gpt_file(
         "uploadedFileNames": names,
         "usedAsCheckAgent": False,
         "replacedXlsx": is_xlsx,
-        "takeFromEdges": False if is_xlsx else cur.get("takeFromEdges", True),
+        "takeFromEdges": False,
         "inputSource": cur.get("inputSource"),
     }
 
@@ -3858,13 +4374,11 @@ async def audio_align_status(
 
 
 class MontageCheckRunBody(BaseModel):
-    """Тело POST /montage-board/check/run: всё, кадры, сцена или прогон без регена."""
+    """Тело POST /montage-board/check/run: всё, кадры или сцена."""
 
     frame_numbers: list[int] | None = None
     scene: int | None = None
     kind: str | None = None
-    #: Проверка без перегенерации: вердикты и проблемы считаем, картинки не трогаем.
-    check_only: bool = False
 
 
 class MontageCheckApplyImageBody(BaseModel):
@@ -3872,37 +4386,6 @@ class MontageCheckApplyImageBody(BaseModel):
 
     frame_number: int
     file: str
-
-
-class NodeCheckRunBody(BaseModel):
-    """Тело POST /node-check/{scope}/run: какие единицы проверять и каким агентом."""
-
-    #: Пусто — проверить всё, что есть в ноде.
-    unit_keys: list[str] | None = None
-    #: Вариант агента из ``prompts/check_sheets/<scope>/``; пусто — default.
-    agent: str | None = None
-    #: Пока механика без перегенерации: считаем вердикты и проблемы.
-    check_only: bool = True
-
-
-class RegenerateWithPromptBody(BaseModel):
-    """Тело «перегенерировать»: полный новый промт от агента проверки.
-
-    Пусто — прежнее поведение: перерисовать тем, что уже сохранено в
-    карточке/артефакте. Заданный промт сохраняется до генерации, чтобы отказ
-    провайдера не потерял правку.
-    """
-
-    prompt: str | None = None
-
-
-class NodeCheckApplyBody(BaseModel):
-    """Тело POST /node-check/{scope}/apply: какую единицу и каким промтом перерисовать."""
-
-    #: Ключ единицы из проверки: ``loc:f16``, ``hero:c03``, ``bg:f22``.
-    unit_key: str
-    #: Полный новый промт; пусто — перерисовать сохранённым промтом.
-    regen_prompt: str | None = None
 
 
 def _montage_check_frames(results: dict) -> list[dict]:
@@ -3954,7 +4437,6 @@ async def montage_board_check(
     from app.services.montage_check_meta import (
         list_agents,
         read_history,
-        read_last_run,
         read_results,
         read_settings,
         summary_of,
@@ -3969,9 +4451,6 @@ async def montage_board_check(
         "frames": _montage_check_frames(results),
         "history": _montage_check_history(read_history(p)),
         "summary": summary_of(results),
-        # Итог последнего прогона (а не накопленная meta): по нему UI говорит,
-        # что было в этом прогоне — сколько ждёт команды, сколько переделано.
-        "last_run": read_last_run(p),
     }
 
 
@@ -4009,12 +4488,7 @@ async def montage_board_check_run(
     if job.get("status") == "running":
         return {"started": False, "already_running": True, "job": job}
 
-    spawn_image_check_job(
-        project_id,
-        frame_numbers=payload.frame_numbers,
-        scene=payload.scene,
-        check_only=payload.check_only,
-    )
+    spawn_image_check_job(project_id, frame_numbers=payload.frame_numbers, scene=payload.scene)
     return {
         "started": True,
         "job": {
@@ -4022,7 +4496,6 @@ async def montage_board_check_run(
             "kind": kind,
             "frame_numbers": payload.frame_numbers,
             "scene": payload.scene,
-            "check_only": bool(payload.check_only),
         },
     }
 
@@ -4076,6 +4549,28 @@ async def montage_board_check_cancel(
 
     _project_or_404(await session.get(Project, project_id))
     return {"cancelled": await cancel_image_check_job(project_id)}
+
+
+class NodeCheckRunBody(BaseModel):
+    """Тело POST /node-check/{scope}/run: какие единицы проверять и каким агентом."""
+
+    #: Пусто — проверить всё, что есть в ноде.
+    unit_keys: list[str] | None = None
+    #: Вариант агента из ``prompts/check_sheets/<scope>/``; пусто — default.
+    agent: str | None = None
+    #: Пока механика без перегенерации: считаем вердикты и проблемы.
+    check_only: bool = True
+
+
+
+class NodeCheckApplyBody(BaseModel):
+    """Тело POST /node-check/{scope}/apply: какую единицу и каким промтом перерисовать."""
+
+    #: Ключ единицы из проверки: ``loc:f16``, ``hero:c03``, ``bg:f22``.
+    unit_key: str
+    #: Полный новый промт; пусто — перерисовать сохранённым промтом.
+    regen_prompt: str | None = None
+
 
 
 # --- Проверка картинок по нодам: локации, персонажи, фоны ---
@@ -4167,6 +4662,7 @@ def _node_check_settings_patch(body: Any, scope: str) -> dict[str, Any]:
     «не понял» явно: иначе UI молча покажет не то, что человек ввёл.
     """
     from app.services.node_sheet_check import (
+        CUSTOM_ID_RE,
         MAX_CUSTOM_MECHANICS,
         MAX_CYCLES,
         MAX_RULE_CHARS,
@@ -4186,6 +4682,8 @@ def _node_check_settings_patch(body: Any, scope: str) -> dict[str, Any]:
         "agent",
         "mechanics",
         "severity",
+        "thresholds",
+        "best_variant_mode",
         "rule_texts",
         "custom_mechanics",
     }
@@ -4193,6 +4691,25 @@ def _node_check_settings_patch(body: Any, scope: str) -> dict[str, Any]:
     if unknown:
         raise HTTPException(status_code=400, detail=f"неизвестные поля настроек: {', '.join(unknown)}")
     patch: dict[str, Any] = {}
+    if "best_variant_mode" in body:
+        if body["best_variant_mode"] not in ("auto", "confirm"):
+            raise HTTPException(status_code=400, detail="best_variant_mode: допустимо auto или confirm")
+        patch["best_variant_mode"] = body["best_variant_mode"]
+    if "thresholds" in body:
+        import math
+
+        raw = body["thresholds"]
+        if not isinstance(raw, dict):
+            raise HTTPException(status_code=400, detail="thresholds: нужен объект id → число 0..100")
+        known = {item["id"] for item in MECHANICS.get(scope, [])}
+        thresholds = {}
+        for key, value in raw.items():
+            if key not in known and not CUSTOM_ID_RE.fullmatch(str(key)):
+                raise HTTPException(status_code=400, detail=f"thresholds: неизвестная механика {key}")
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 100:
+                raise HTTPException(status_code=400, detail=f"thresholds.{key}: нужно число 0..100")
+            thresholds[key] = value
+        patch["thresholds"] = thresholds
     if "mode" in body:
         mode = str(body["mode"] or "").strip().lower()
         if mode not in MODES:
@@ -4322,7 +4839,12 @@ def _node_check_settings_patch(body: Any, scope: str) -> dict[str, Any]:
                     detail=f"custom_mechanics.{title}: допустимо {', '.join(SEVERITIES)}",
                 )
             mech_id = str(item.get("id") or "").strip().lower()
-            entry = {"title": title[:120], "rule": rule, "severity": severity}
+            threshold = item.get("threshold", 80)
+            import math
+
+            if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not math.isfinite(threshold) or not 0 <= threshold <= 100:
+                raise HTTPException(status_code=400, detail=f"custom_mechanics.{title}.threshold: нужно число 0..100")
+            entry = {"title": title[:120], "rule": rule, "severity": severity, "threshold": threshold}
             if mech_id:
                 entry["id"] = mech_id
             else:
@@ -4420,6 +4942,73 @@ async def node_check_prompt_set(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+class NodeCheckSelectBody(BaseModel):
+    unit_key: str
+    variant_id: str
+    approve: bool
+
+
+@router.post("/{project_id}/node-check/{scope}/select")
+async def node_check_select(
+    project_id: int,
+    scope: str,
+    body: NodeCheckSelectBody,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    from app.services.node_check_variants import select_variant
+
+    name = _node_check_scope_or_400(scope)
+    project = _project_or_404(await session.get(Project, project_id))
+    try:
+        result = await select_variant(session, project, name, body.unit_key, body.variant_id, body.approve)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await commit_with_retry(session)
+    await publish_project_event(project_id, event_type="project_updated", payload={"node_check_selected": body.unit_key})
+    return result
+
+
+class ImageHistorySelectBody(BaseModel):
+    scope: str
+    unit_key: str
+    image_sha256: str | None = None
+    path: str | None = None
+
+
+@router.post("/{project_id}/image-history/select")
+async def image_history_select(
+    project_id: int,
+    body: ImageHistorySelectBody,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Сделать выбранную прошлую картинку текущей (промт и описание не трогаем)."""
+    from app.services.image_history import scope_for_unit, unit_lock
+    from app.services.image_history_restore import restore_version
+
+    name = _node_check_scope_or_400(body.scope)
+    p = _project_or_404(await session.get(Project, project_id))
+    unit_key = (body.unit_key or "").strip()
+    if scope_for_unit(unit_key) != name:
+        raise HTTPException(status_code=400, detail="unit_key не относится к выбранной ноде")
+    if not body.image_sha256 and not body.path:
+        raise HTTPException(status_code=400, detail="не указана выбранная версия")
+    try:
+        async with unit_lock(p.id, name, unit_key):
+            result = await restore_version(
+                session, p, name, unit_key, body.image_sha256, body.path
+            )
+            await commit_with_retry(session)
+    except ValueError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await publish_project_event(
+        project_id,
+        event_type="project_updated",
+        payload={"image_history_restored": unit_key, "file": result.get("path")},
+    )
+    return result
+
+
 @router.post("/{project_id}/node-check/{scope}/apply")
 async def node_check_apply(
     project_id: int,
@@ -4473,6 +5062,7 @@ async def node_check_apply(
 _NODE_CHECK_HISTORY_KINDS = {
     "locations": "location_reference",
     "heroes": "hero_reference",
+    "items": "item_reference",
     "backgrounds": "background_reference",
     "frames": "scene_image",
 }
@@ -4496,94 +5086,210 @@ async def node_check_history(
     from sqlalchemy import select
 
     from app.models import Artifact
+    from app.services.image_history import (
+        artifact_unit_key,
+        scan_archived,
+        source_from_artifact_meta,
+        upload_fields_from_meta,
+    )
+    from app.services.node_check_variants import sha256
     from app.services.node_sheet_check import _artifact_meta, read_scope_state
 
     name = _node_check_scope_or_400(scope)
     kind = _NODE_CHECK_HISTORY_KINDS[name]
     p = _project_or_404(await session.get(Project, project_id))
-    key_prefix = {"locations": "loc", "heroes": "hero", "backgrounds": "bg"}[name]
     state = read_scope_state(p, name)
-
     rows = (
         (
             await session.execute(
                 select(Artifact)
                 .where(Artifact.project_id == project_id, Artifact.kind == kind)
-                .order_by(Artifact.created_at.desc(), Artifact.id.desc())
+                .order_by(Artifact.id.desc())
             )
         )
         .scalars()
         .all()
     )
 
-    items: list[dict] = []
-    seen_files: set[str] = set()
+    active_paths: dict[str, str] = {}
+    active_shas: dict[str, str] = {}
+    active_artifacts: dict[str, Artifact] = {}
     for art in rows:
         meta = _artifact_meta(art)
-        code = str(
-            meta.get("location_code")
-            or meta.get("background")
-            or meta.get("excel_id")
-            or meta.get("code")
-            or ""
-        ).strip()
-        if not code:
+        key = artifact_unit_key(name, meta, art.path)
+        if not key:
             continue
-        key = f"{key_prefix}:{code}"
-        if unit_key and key != unit_key:
+        if key not in active_artifacts:
+            active_artifacts[key] = art
+            if art.path:
+                active_paths[key] = str(Path(art.path).resolve())
+            file = Path(str(art.path or ""))
+            if file.is_file():
+                active_shas[key] = sha256(file)
+            elif meta.get("image_sha256"):
+                active_shas[key] = str(meta["image_sha256"])
+    if name == "locations":
+        for code, info in ((p.meta or {}).get("published_location_references") or {}).items():
+            if not isinstance(info, dict) or not info.get("path"):
+                continue
+            key = f"loc:{code}"
+            active_paths[key] = str(Path(str(info["path"])).resolve())
+            if info.get("sha256"):
+                active_shas[key] = str(info["sha256"])
+
+    items: list[dict] = []
+    seen_files: set[str] = set()
+    seen_sha: set[str] = set()
+
+    def verdict_for(key: str, digest: str | None) -> dict:
+        if not digest:
+            return {}
+        unit_state = (state["units"].get(key) or {}) if isinstance(state, dict) else {}
+        return next(
+            (v for v in unit_state.get("variants") or [] if v.get("image_sha256") == digest),
+            {},
+        )
+
+    def add_entry(
+        key: str,
+        resolved: str,
+        digest: str,
+        *,
+        created_at: Any,
+        prompt: str,
+        meta: dict,
+        active: bool,
+        archived: bool,
+        source: str,
+        extra: dict | None = None,
+    ) -> None:
+        file = Path(resolved)
+        verdict = verdict_for(key, digest)
+        code = key.split(":", 1)[-1]
+        item = {
+            "unit_key": key,
+            "code": code,
+            "kind": kind,
+            "path": resolved,
+            "url": f"/api/files?path={quote(resolved)}&thumb=1",
+            "full_url": f"/api/files?path={quote(resolved)}",
+            "download_url": f"/api/files?path={quote(resolved)}&download=1",
+            "created_at": created_at,
+            "size": file.stat().st_size,
+            "exists": True,
+            "prompt_chars": len(prompt),
+            "prompt": prompt[:600],
+            "verdict": verdict.get("verdict") or None,
+            "score": verdict.get("score"),
+            "score_percent": verdict.get("score_percent"),
+            "mechanic_scores": verdict.get("mechanic_scores") or [],
+            "checked_at": verdict.get("checked_at") or None,
+            "image_sha256": digest,
+            "active": active,
+            "archived": archived,
+            "source": source,
+            "upload": upload_fields_from_meta(meta),
+            "selectable": True,
+        }
+        if extra:
+            item.update(extra)
+        items.append(item)
+
+    for art in rows:
+        meta = _artifact_meta(art)
+        key = artifact_unit_key(name, meta, art.path)
+        if not key or (unit_key and key != unit_key):
             continue
         raw_path = str(art.path or "").strip()
         if not raw_path:
             continue
         resolved = str(Path(raw_path).resolve())
-        if resolved in seen_files:
+        file = Path(resolved)
+        if not file.is_file() or resolved in seen_files:
+            continue
+        digest = sha256(file)
+        # Разные файлы одного артефактного списка — разные версии, даже если
+        # байты совпали. Дедуп по SHA нужен только для наложения общей истории
+        # и legacy-папок на уже показанные артефакты.
+        seen_files.add(resolved)
+        seen_sha.add(digest)
+        add_entry(
+            key,
+            resolved,
+            digest,
+            created_at=art.created_at.isoformat() if art.created_at else None,
+            prompt=str(meta.get("prompt") or meta.get("hero_prompt") or ""),
+            meta=meta,
+            active=resolved == active_paths.get(key) or digest == active_shas.get(key),
+            archived=bool(meta.get("archived")),
+            source=source_from_artifact_meta(meta),
+            extra={"artifact_id": art.id, "original_path": resolved},
+        )
+
+    for entry in scan_archived(p, name, unit_key or None):
+        key = str(entry.get("unit_key") or "")
+        if not key or (unit_key and key != unit_key):
+            continue
+        resolved = str(Path(entry["path"]).resolve())
+        if not Path(resolved).is_file() or resolved in seen_files:
+            continue
+        digest = str(entry.get("sha256") or "")
+        if not digest or digest in seen_sha:
             continue
         seen_files.add(resolved)
-        file = Path(resolved)
-        exists = file.is_file()
-        prompt = str(meta.get("prompt") or meta.get("hero_prompt") or "")
-        verdict = (state["units"].get(key) or {}) if isinstance(state, dict) else {}
-        items.append(
-            {
-                "unit_key": key,
-                "code": code,
-                "kind": kind,
-                "path": resolved,
-                "url": f"/api/files?path={quote(resolved)}&thumb=1",
-                "full_url": f"/api/files?path={quote(resolved)}",
-                "download_url": f"/api/files?path={quote(resolved)}&download=1",
-                "created_at": art.created_at.isoformat() if art.created_at else None,
-                "size": file.stat().st_size if exists else 0,
-                "exists": exists,
-                "prompt_chars": len(prompt),
-                "prompt": prompt[:600],
-                "verdict": verdict.get("verdict") or None,
-                "score": verdict.get("score"),
-                "checked_at": verdict.get("checked_at") or None,
-            }
+        seen_sha.add(digest)
+        sidecar = entry.get("meta") or {}
+        artifact_meta = sidecar.get("artifact_meta") or {}
+        add_entry(
+            key,
+            resolved,
+            digest,
+            created_at=sidecar.get("created_at"),
+            prompt=str(
+                artifact_meta.get("prompt")
+                or artifact_meta.get("hero_prompt")
+                or sidecar.get("prompt")
+                or ""
+            ),
+            meta=sidecar,
+            active=resolved == active_paths.get(key) or digest == active_shas.get(key),
+            archived=True,
+            source=source_from_artifact_meta(sidecar),
+            extra={
+                "archived_reason": sidecar.get("archived_reason"),
+                "original_path": sidecar.get("original_path"),
+                "history_path": resolved,
+                "artifact_id": sidecar.get("artifact_id"),
+            },
         )
-    # Архивные версии: фон и персонаж рисуются в один файл, поэтому прежние
-    # картинки сохраняются в <каталог>/history и в артефактах их нет. Отдаём их
-    # тем же списком, чтобы панель показывала ВСЕ референсы, а не только текущий.
+
+    # Старые версии: фон и персонаж исторически рисовались в один файл, прежние
+    # картинки лежали в <каталог>/history. Показываем и их, пока они не в архиве.
     import json
     import re
 
     archive_dirs: set[Path] = set()
-    for item in items:
-        archive_dirs.add(Path(item["path"]).parent / "history")
+    for art in rows:
+        if art.path:
+            archive_dirs.add(Path(str(art.path)).parent / "history")
+    prefix = {"locations": "loc", "heroes": "hero", "items": "item", "backgrounds": "bg", "frames": "frame"}[name]
     for directory in sorted(archive_dirs):
         if not directory.is_dir():
             continue
         for file in sorted(directory.glob("*.png")):
             match = re.match(r"^(?P<code>.+?)-\d{8}-\d{6}", file.name)
             code = match.group("code") if match else file.stem
-            key = f"{key_prefix}:{code}"
+            key = f"{prefix}:{code}"
             if unit_key and key != unit_key:
                 continue
             resolved = str(file.resolve())
             if resolved in seen_files:
                 continue
+            digest = sha256(file)
+            if digest in seen_sha:
+                continue
             seen_files.add(resolved)
+            seen_sha.add(digest)
             prompt = ""
             sidecar = file.with_suffix(".json")
             if sidecar.is_file():
@@ -4591,29 +5297,53 @@ async def node_check_history(
                     prompt = str((json.loads(sidecar.read_text(encoding="utf-8")) or {}).get("prompt") or "")
                 except (OSError, ValueError):
                     prompt = ""
-            verdict = (state["units"].get(key) or {}) if isinstance(state, dict) else {}
-            items.append(
-                {
-                    "unit_key": key,
-                    "code": code,
-                    "kind": kind,
-                    "path": resolved,
-                    "url": f"/api/files?path={quote(resolved)}&thumb=1",
-                    "full_url": f"/api/files?path={quote(resolved)}",
-                    "download_url": f"/api/files?path={quote(resolved)}&download=1",
-                    "created_at": None,
-                    "size": file.stat().st_size,
-                    "exists": True,
-                    "prompt_chars": len(prompt),
-                    "prompt": prompt[:600],
-                    "verdict": verdict.get("verdict") or None,
-                    "score": verdict.get("score"),
-                    "checked_at": verdict.get("checked_at") or None,
-                    "archived": True,
-                }
+            add_entry(
+                key,
+                resolved,
+                digest,
+                created_at=None,
+                prompt=prompt,
+                meta={"prompt": prompt},
+                active=False,
+                archived=True,
+                source="legacy",
+                extra={"history_path": resolved},
             )
-    if not unit_key:
-        items.sort(key=lambda row: (row.get("created_at") or "", row["path"]), reverse=True)
+
+    for key, unit_state in state["units"].items():
+        if unit_key and key != unit_key:
+            continue
+        for variant in unit_state.get("variants") or []:
+            raw_path = str(variant.get("path") or "").strip()
+            if not raw_path:
+                continue
+            resolved = str(Path(raw_path).resolve())
+            file = Path(resolved)
+            if not file.is_file() or resolved in seen_files:
+                continue
+            digest = sha256(file)
+            if digest in seen_sha:
+                continue
+            seen_files.add(resolved)
+            seen_sha.add(digest)
+            add_entry(
+                key,
+                resolved,
+                digest,
+                created_at=variant.get("checked_at"),
+                prompt="",
+                meta=variant.get("artifact_meta") or {},
+                active=False,
+                archived=True,
+                source="node_check",
+                extra={
+                    "variant_id": variant["id"],
+                    "history_path": resolved,
+                },
+            )
+
+    items.sort(key=lambda row: row.get("created_at") or "", reverse=True)
+    items.sort(key=lambda row: 0 if row.get("active") else 1)
     page = items[offset : offset + limit]
     return {
         "scope": name,
@@ -4830,3 +5560,131 @@ async def upload_node_background(
 
     preview_url = f"/api/files?path={quote(str(target.resolve()))}"
     return {"ok": True, "preview_url": preview_url}
+
+
+@router.get("/{project_id}/backgrounds/{code}/views/{view_id}/prompt")
+async def preview_single_background_view_prompt(
+    project_id: int,
+    code: str,
+    view_id: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Preview the selected view contract, including material/light instructions."""
+    from app.services.plan_cinema import apply as plan_apply
+    from app.services.plan_cinema.background_reference import single_view_prompt
+
+    p = _project_or_404(await session.get(Project, project_id))
+    attrs = (await plan_apply.load_backgrounds(session, p)).get(code)
+    if not attrs:
+        raise HTTPException(status_code=404, detail="Локация не найдена")
+    try:
+        return single_view_prompt(p, attrs, view_id, require_reference_ready=False)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+
+@router.post("/{project_id}/backgrounds/{code}/views/{view_id}/regenerate")
+async def generate_single_background_view(
+    project_id: int,
+    code: str,
+    view_id: str,
+    body: RegenerateWithPromptBody | None = Body(default=None),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Нарисовать одиночный вид фона; новый промт — в принятый вид карточки.
+
+    ``single_view_prompt`` собирает финальный текст из ``виды[view_id]["промт"]``
+    плюс инструкция по референсу и STYLE-блок. Поэтому новый промт кладём
+    ровно туда: следующая генерация (и ручная, и из проверки) возьмёт его.
+    """
+    from sqlalchemy.orm.attributes import flag_modified
+
+    from app.models import Entity
+    from app.services.plan_cinema import apply as plan_apply
+    from app.services.plan_cinema.background_reference import single_view_prompt
+    from app.services.plan_cinema.backgrounds_render import background_path, record_artifact, render_one
+
+    p = _project_or_404(await session.get(Project, project_id))
+    regen_prompt = (body.prompt or "").strip() if body else ""
+    if regen_prompt:
+        entity = (
+            (
+                await session.execute(
+                    select(Entity).where(
+                        Entity.project_id == p.id,
+                        Entity.type == "background",
+                        Entity.code == code,
+                    )
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if entity is None:
+            raise HTTPException(status_code=404, detail="нет принятой локации")
+        attrs_entity = dict(entity.attrs or {})
+        views = [dict(view) if isinstance(view, dict) else view for view in attrs_entity.get("виды") or []]
+        hit = next((view for view in views if isinstance(view, dict) and view.get("id") == view_id), None)
+        if hit is None:
+            raise HTTPException(status_code=404, detail=f"вида {view_id} нет в карточке локации")
+        hit["промт"] = regen_prompt
+        attrs_entity["виды"] = views
+        entity.attrs = attrs_entity
+        flag_modified(entity, "attrs")
+        await commit_with_retry(session)
+        logger.info(
+            "[#{}] фон {} вид {}: новый промт из проверки ({} симв)",
+            p.id,
+            code,
+            view_id,
+            len(regen_prompt),
+        )
+    rows = await plan_apply.load_backgrounds(session, p)
+    attrs = dict(rows.get(code) or {})
+    if not attrs or attrs.get("background_plan_version") != 2:
+        raise HTTPException(status_code=404, detail="нет принятой локации")
+    try:
+        info = single_view_prompt(p, attrs, view_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    output_code = f"{code}-{view_id}"
+    path = background_path(p, output_code)
+    if path.exists():
+        raise HTTPException(status_code=409, detail="одиночный вид уже существует; не перезаписываю автоматически")
+    made = await render_one(session, p, code=output_code, prompt=info["prompt"],
+                            style=info["style"], force=False, preserve_prompt=True,
+                            layout_reference=info["layout_reference"])
+    if made is None:
+        raise HTTPException(status_code=502, detail="не получена картинка одиночного вида")
+    await record_artifact(session, p, code=output_code, path=made, extra={
+        "location_code": code, "view_id": view_id, "source_key": attrs.get("source_key"),
+        "render_contract": "single_view_with_location_reference"})
+    await commit_with_retry(session)
+    await publish_project_event(p.id, event_type="project_updated", payload={"background_view": output_code})
+    return {"ok": True, "code": output_code, "file_path": str(made),
+            "preview_url": f"/api/files?path={made}", "final_prompt": info["prompt"],
+            "view_prompt": info["view_prompt"], "layout_reference": info["layout_reference"]}
+
+
+
+@router.post("/{project_id}/backgrounds/{code}/topdown")
+async def generate_background_topdown(
+    project_id: int,
+    code: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    from app.services.plan_cinema import apply as plan_apply
+    from app.services.plan_cinema.background_reference import reference_info
+    from app.services.plan_cinema.background_sheets import expand_sheets
+
+    p = _project_or_404(await session.get(Project, project_id))
+    rows = expand_sheets(await plan_apply.load_backgrounds(session, p))
+    attrs = dict(rows.get(code) or {})
+    if not attrs or attrs.get("background_sheet_version") != 1:
+        raise HTTPException(status_code=404, detail="нет принятой локации для образца сверху")
+    info = reference_info(p, attrs)
+    if not info.get("ready"):
+        raise HTTPException(status_code=409, detail="Локация ещё не создана: запусти отдельную ноду «Локации»")
+    return {"ok": True, "layout_reference": info,
+            "preview_url": f"/api/files?path={info['path']}"}

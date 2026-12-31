@@ -50,9 +50,8 @@ async def test_startup_guard_keeps_auto_mode_and_awaits_manual(
     assert stats["auto_await_manual_armed"] >= 1
     assert stats["batches_paused"] == 1
     assert stats["mass_pause_enabled"] is True
-    # Этап 2 (E.1): статус НЕ откатывается — resume с курсора по ▶;
-    # проект помечен осиротевшим.
-    assert running_project.status is ProjectStatus.scripting
+    # Interrupted work is resumable, but must not look actively running.
+    assert running_project.status is ProjectStatus.paused
     assert (running_project.meta or {}).get("orphaned_running") is True
     assert (running_project.meta or {}).get("orphaned_running_status") == "scripting"
     # Пользовательский auto_mode НЕ сбрасываем при рестарте.

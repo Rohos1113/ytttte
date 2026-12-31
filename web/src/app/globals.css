@@ -56,7 +56,7 @@ html body, html body.font-sans { font-family: "Rubik", var(--font-inter), system
   --card-foreground: 240 10% 4%;
   --popover: 0 0% 100%;
   --popover-foreground: 240 10% 4%;
-  --primary: 88 72% 42%;
+  --primary: 169.8 62.1% 44.5%;
   --primary-foreground: 0 0% 4%;
   --secondary: 240 5% 96%;
   --secondary-foreground: 240 10% 10%;
@@ -86,7 +86,7 @@ html body, html body.font-sans { font-family: "Rubik", var(--font-inter), system
   --card-foreground: 0 0% 94%;
   --popover: 0 0% 5%;
   --popover-foreground: 0 0% 94%;
-  --primary: 88 85% 58%;
+  --primary: 169.8 62.1% 44.5%;
   --primary-foreground: 0 0% 4%;
   --secondary: 0 0% 8%;
   --secondary-foreground: 0 0% 88%;
@@ -575,5 +575,28 @@ input[type="text"]:focus-visible {
 .animate-orch-wave-delayed {
   animation: orch-emerald-wave 2s cubic-bezier(0.2, 0.8, 0.25, 1) infinite;
   animation-delay: 0.65s;
+}
+
+.node-execution-progress-running {
+  border-color: rgb(251 191 36 / 0.6);
+  background: rgb(23 20 14 / 0.95);
+  color: rgb(252 211 77);
+  box-shadow: 0 0 18px rgb(245 158 11 / 0.35);
+}
+.node-execution-progress-done {
+  border-color: rgb(16 185 129 / 0.5);
+  background: rgb(13 22 18 / 0.95);
+  color: rgb(110 231 183);
+  box-shadow: 0 0 16px rgb(16 185 129 / 0.25);
+}
+.node-execution-progress-idle {
+  border-color: hsl(var(--foreground) / 0.2);
+  background: hsl(var(--card) / 0.95);
+  color: hsl(var(--muted-foreground));
+}
+.node-execution-progress-failed {
+  border-color: hsl(var(--destructive) / 0.6);
+  background: hsl(var(--card) / 0.95);
+  color: hsl(var(--destructive));
 }
 

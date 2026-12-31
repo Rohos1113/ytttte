@@ -36,7 +36,10 @@ def _excel_hero_chars(project: Project) -> list[dict[str, Any]]:
 
 async def load_character_rows(session: AsyncSession, project: Project) -> list[dict[str, str]]:
     """Entity characters + fallback excel_hero → плоские строки для промта."""
+    from app.services.db_v2 import entity_is_archived
+
     rows: dict[str, dict[str, str]] = {}
+    archived_codes: set[str] = set()
     ents = (
         (
             await session.execute(
@@ -52,6 +55,9 @@ async def load_character_rows(session: AsyncSession, project: Project) -> list[d
         code = (e.code or "").strip().lower()
         if not code:
             continue
+        if entity_is_archived(e):
+            archived_codes.add(code)
+            continue
         attrs = e.attrs if isinstance(e.attrs, dict) else {}
         rows[code] = {
             "id": code,
@@ -63,7 +69,7 @@ async def load_character_rows(session: AsyncSession, project: Project) -> list[d
         }
     for c in _excel_hero_chars(project):
         cid = str(c.get("id") or "").strip().lower()
-        if not cid:
+        if not cid or cid in archived_codes:
             continue
         if cid not in rows:
             rows[cid] = {

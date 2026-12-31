@@ -81,6 +81,12 @@ export function workflowNodeFromCanvas(n: Node): WorkflowNode {
   if (typeof d.reasoningEffort === "string" && d.reasoningEffort.trim()) {
     data.reasoningEffort = d.reasoningEffort.trim();
   }
+  // data.config — контейнер настроек узла (promptSlots/style, excelGpt и т.п.).
+  // Без него сохранение канваса стирало слот стиля и другие настройки ноды.
+  const rawConfig = (d as unknown as Record<string, unknown>).config;
+  if (rawConfig && typeof rawConfig === "object" && !Array.isArray(rawConfig)) {
+    data.config = rawConfig;
+  }
   if (typeof d.customBg === "string" && d.customBg.trim()) data.customBg = d.customBg.trim();
   return {
     id: n.id,

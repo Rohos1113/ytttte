@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +32,168 @@ def list_step_codes() -> list[dict[str, str]]:
             }
         )
     return out
+
+
+async def _clear_logic_on_full_restart(
+    session: AsyncSession, project: Project, step_code: str, node_key: str | None, force_wipe: bool | None
+) -> None:
+    if force_wipe is not True or step_code != "excel_gpt" or not node_key:
+        return
+    from app.services.plan_cinema.nodes import plan_cinema_node_spec
+
+    spec = plan_cinema_node_spec(node_key)
+    if spec is None or spec.kind != "logic":
+        return
+    from app.services.plan_cinema.apply import load_scenes
+
+    for frame in await load_scenes(session, project):
+        attrs = dict(frame.attrs or {})
+        if "логика_сцены" in attrs:
+            attrs.pop("логика_сцены")
+            frame.attrs = attrs
+    await session.flush()
+
+
+MANUAL_QUEUE_KEY = "queued_manual_start"
+#: Проекты с отложенным ручным ▶ — чтобы воркер поднял их сразу после
+#: завершения текущего шага, даже когда статус уже *_ready.
+QUEUED_START_IDS: set[int] = set()
+#: Шаги, которые рисуют картинки. Повторный ▶ по ним во время уже идущей
+#: генерации ставится в очередь: три перегенерации подряд не должны убивать
+#: первую картинку и не должны терять уже снятые версии.
+_IMAGE_GENERATION_STEPS = frozenset({"hero", "loc", "bg", "items", "img"})
+
+
+def _now_iso() -> str:
+    from datetime import UTC, datetime
+
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def manual_start_is_busy(project: Project, step_code: str, node_key: str | None = None) -> bool:
+    """Check the live target before request options can replace its active key."""
+    if not is_running_status(project.status):
+        # Статус мог откатиться после STOP, а старый advance-таск ещё
+        # отменяется в памяти. Раньше такой запуск проходил мимо очереди:
+        # NodeRun создавался, но воркер минутами писал «шаг уже выполняется».
+        # Пока старая задача жива, ручной старт должен идти как параллельный
+        # либо в очередь, а не подменять статус и висеть в 0%.
+        from app.services.step_cancel import is_advance_active
+
+        return bool(is_advance_active(project.id))
+    step = step_by_code(step_code)
+    if step is None and step_code != "excel_gpt":
+        return False
+    target_status = step.running_status if step is not None else ProjectStatus.enriching_1
+    if project.status is not target_status:
+        return True
+    if node_key:
+        from app.services.excel_gpt_node import active_excel_gpt_node_key
+
+        running_node = active_excel_gpt_node_key(project)
+        return bool(running_node) and str(running_node) != str(node_key)
+    return False
+
+
+def queue_manual_start(
+    project: Project,
+    step_code: str,
+    *,
+    node_key: str | None = None,
+    force_wipe: bool | None = None,
+    mode: str = "resume",
+    only_node: bool = False,
+    waiting_step: str | None = None,
+    meta_patch: dict[str, Any] | None = None,
+    keep_chat_owner: bool = False,
+) -> None:
+    """Отложить ручной ▶ до конца текущего шага вместо остановки старой ноды."""
+    meta = dict(project.meta or {}) if isinstance(project.meta, dict) else {}
+    meta[MANUAL_QUEUE_KEY] = {
+        "step_code": str(step_code),
+        "node_key": node_key,
+        "force_wipe": force_wipe,
+        "mode": mode,
+        "only_node": bool(only_node),
+        "waiting_step": waiting_step,
+        "queued_at": _now_iso(),
+        "meta_patch": meta_patch,
+        "keep_chat_owner": keep_chat_owner,
+    }
+    project.meta = meta
+    QUEUED_START_IDS.add(int(getattr(project, "id", 0) or 0))
+    try:
+        from sqlalchemy.orm.attributes import flag_modified
+
+        flag_modified(project, "meta")
+    except Exception:  # noqa: BLE001 — не ORM-объект в тестах
+        pass
+
+
+def pop_queued_manual_start(project: Project) -> dict[str, Any] | None:
+    """Снять отложенный ▶ из meta: он выполняется ровно один раз."""
+    if not isinstance(project.meta, dict):
+        return None
+    queued = project.meta.get(MANUAL_QUEUE_KEY)
+    if not isinstance(queued, dict):
+        return None
+    meta = dict(project.meta)
+    meta.pop(MANUAL_QUEUE_KEY, None)
+    project.meta = meta
+    QUEUED_START_IDS.discard(int(getattr(project, "id", 0) or 0))
+    try:
+        from sqlalchemy.orm.attributes import flag_modified
+
+        flag_modified(project, "meta")
+    except Exception:  # noqa: BLE001
+        pass
+    return queued
+
+
+async def start_queued_manual_start(session: AsyncSession, project: Project) -> str | None:
+    """Запустить отложенный ручной ▶, когда текущий шаг уже не выполняется."""
+    if is_running_status(project.status):
+        return None
+    queued = pop_queued_manual_start(project)
+    if queued is None:
+        return None
+    step_code = str(queued.get("step_code") or "")
+    node_key = queued.get("node_key")
+    meta = dict(project.meta or {})
+    for key, value in (queued.get("meta_patch") or {}).items():
+        if value is None:
+            meta.pop(key, None)
+        else:
+            meta[key] = value
+    if queued.get("only_node") and node_key:
+        meta["excel_gpt_stop_after_key"] = node_key
+    if queued.get("force_wipe") is True and node_key and step_code == "excel_gpt":
+        from app.services.excel_gpt_node import wipe_node_outputs
+
+        meta["active_excel_gpt_node_key"] = str(node_key)
+        project.meta = meta
+        await wipe_node_outputs(session, project, str(node_key))
+    else:
+        project.meta = meta
+    try:
+        status = await start_step(
+            session,
+            project,
+            step_code,
+            node_key=node_key,
+            force_wipe=queued.get("force_wipe"),
+            explicit_ui_start=True,
+            keep_chat_owner=bool(queued.get("keep_chat_owner")),
+        )
+    except ValueError as exc:
+        logger.warning(
+            "[#{}] отложенный ▶ {} не запустился: {}", project.id, step_code, exc
+        )
+        return None
+    logger.info(
+        "[#{}] отложенный ручной ▶ запущен: {} node={}", project.id, step_code, node_key
+    )
+    return status.value
 
 
 async def _preempt_running_for_manual_start(
@@ -78,6 +241,7 @@ async def start_step(
     explicit_ui_start: bool = False,
     force_wipe: bool | None = None,
     keep_chat_owner: bool = False,
+    queue_if_busy: bool = False,
 ) -> ProjectStatus:
     """Перевести проект в running-статус шага — воркер подхватит.
 
@@ -162,6 +326,44 @@ async def start_step(
         raise ValueError(f"unknown step code: {step_code}")
     assert_not_factory_template_for_generation(project)
 
+    # Ручной ▶ по другой ноде НЕ убивает работающую ноду: она ставится в
+    # очередь и стартует сразу после её завершения. Параллельность задаёт
+    # число одновременных шагов (проектов), а не право терять чужой прогресс.
+    busy_other_step = is_running_status(project.status) and project.status is not step.running_status
+    busy_other_node = False
+    if is_running_status(project.status) and node_key:
+        try:
+            from app.services.excel_gpt_node import active_excel_gpt_node_key
+
+            running_node = active_excel_gpt_node_key(project)
+        except Exception:  # noqa: BLE001
+            running_node = None
+        busy_other_node = bool(running_node) and str(running_node) != str(node_key)
+    same_image_step_busy = bool(
+        queue_if_busy
+        and explicit_ui_start
+        and is_running_status(project.status)
+        and project.status is step.running_status
+        and step_code in _IMAGE_GENERATION_STEPS
+    )
+    if queue_if_busy and explicit_ui_start and (
+        busy_other_step or busy_other_node or same_image_step_busy
+    ):
+        queue_manual_start(
+            project,
+            step_code,
+            node_key=node_key,
+            force_wipe=force_wipe,
+            waiting_step=project.status.value,
+        )
+        logger.info(
+            "[#{}] start_step: {} поставлен в очередь после {}",
+            project.id,
+            node_key or step_code,
+            project.status.value,
+        )
+        return project.status
+
     # Ручной ▶: убить хвост предыдущего GPT/xlsx (иначе worker видит
     # is_generation_active и не стартует split, а stale enrich дописывает
     # enrich_1_ready → reconcile ложно красит n_split в done).
@@ -181,6 +383,21 @@ async def start_step(
 
             same_family = slot_from_running_status(project.status) is not None
         if explicit_ui_start and not same_family:
+            if queue_if_busy:
+                queue_manual_start(
+                    project,
+                    step_code,
+                    node_key=node_key,
+                    force_wipe=force_wipe,
+                    waiting_step=project.status.value,
+                )
+                logger.info(
+                    "[#{}] start_step: {} поставлен в очередь после {}",
+                    project.id,
+                    node_key or step_code,
+                    project.status.value,
+                )
+                return project.status
             await _preempt_running_for_manual_start(
                 session,
                 project,
@@ -339,21 +556,13 @@ async def start_step(
                 return project.status
 
     clear_stop(project.id)
-    # Одно правило ручного старта: ▶ человека снимает сон/исчерпанные ретраи
-    # политики падений. Авто-старты (очередь, цепочка) исчерпание не снимают.
-    from app.services.manual_start import release_failure_policy_hold
+    from app.services.step_failure_policy import clear_failure_backoff_for_manual_start
 
-    cleared_failure = release_failure_policy_hold(
-        project,
-        running_key=step.running_status.value,
-        manual=explicit_ui_start,
-    )
-    if cleared_failure:
+    if clear_failure_backoff_for_manual_start(project, running_key=step.running_status.value):
         logger.info(
-            "[#{}] start_step {}: ручной запуск снял блокировки: {}",
+            "[#{}] start_step {}: снята пауза после ошибок (ручной запуск)",
             project.id,
             step_code,
-            ", ".join(cleared_failure),
         )
 
     # Excel → DB только через явный Import (excel_io), не на старте шага.
@@ -460,6 +669,21 @@ async def start_step(
             step_code,
             e,
         )
+    await _clear_logic_on_full_restart(session, project, step_code, node_key, force_wipe)
+    if force_wipe is True and node_key:
+        from app.services.plan_cinema.nodes import plan_cinema_node_spec
+
+        spec = plan_cinema_node_spec(node_key)
+        if spec is not None and spec.kind == "light":
+            from app.services.plan_cinema.location_lights import invalidate_source_keys
+
+            invalidated = invalidate_source_keys(project)
+            logger.info(
+                "[#{}] start_step light: сброшен кэш профилей света ({}) для {}",
+                project.id,
+                invalidated,
+                node_key,
+            )
     # only_agent обязан пережить clear_step_outputs (wipe scene_d).
     if sd_agent_name:
         from app.services.scene_design import runner as sd_runner
@@ -637,6 +861,12 @@ async def start_step(
             meta["locations_retry_run"] = uuid.uuid4().hex
         else:
             meta.pop("locations_retry_run", None)
+        project.meta = meta
+    # Подготовка FSM может обновить meta; выбранная нода должна сохраняться
+    # вместе с running-статусом, иначе overflow-нода попадёт в общий Excel-путь.
+    if prepare_key and (step_code == "excel_gpt" or step_code.startswith("enrich_")):
+        meta = dict(project.meta or {})
+        meta["active_excel_gpt_node_key"] = str(prepare_key)
         project.meta = meta
     project.status = running_status
     project.updated_at = datetime.utcnow()

@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { errorMessageFromUnknown } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 import {
   loadShotMenuTracks,
   saveShotMenuTracks,
@@ -48,6 +49,7 @@ function EditableText({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
   const [busy, setBusy] = useState(false);
+  const tr = useT("canvas");
 
   useEffect(() => setDraft(value), [value]);
 
@@ -100,7 +102,7 @@ function EditableText({
     <span
       role="button"
       tabIndex={0}
-      title="Клик — редактировать"
+      title={tr("Клик — редактировать")}
       className={cn(
         "group/ed relative block cursor-text rounded px-0.5 transition hover:bg-white/[0.06]",
         className,
@@ -130,6 +132,7 @@ export function ShotMenuBoard({
   onClose: () => void;
 }) {
   const qc = useQueryClient();
+  const tr = useT("canvas");
   const q = useQuery({
     queryKey: ["shot-menu", projectId],
     queryFn: () => api.shotMenu(projectId!),
@@ -208,7 +211,7 @@ export function ShotMenuBoard({
       setAddingAt(null);
       setAddText("");
       refresh();
-      toast.success("Ячейка добавлена");
+      toast.success(tr("Ячейка добавлена"));
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
     }
@@ -218,7 +221,7 @@ export function ShotMenuBoard({
     const key = customKey.trim();
     if (!key) return;
     if (active.some((t) => t.key === key)) {
-      toast.error("Такая строка уже есть");
+      toast.error(tr("Такая строка уже есть"));
       return;
     }
     setTracks([
@@ -236,14 +239,15 @@ export function ShotMenuBoard({
     <div className="fixed inset-0 z-[10050] flex flex-col bg-[#0a0a0a] text-white">
       <header className="flex h-[52px] shrink-0 items-center gap-3 border-b border-white/[0.06] bg-[#0f0f0f] px-4">
         <div className="min-w-0 flex-1 leading-tight">
-          <h2 className="text-sm font-semibold tracking-tight">Меню съёмки</h2>
+          <h2 className="text-sm font-semibold tracking-tight">{tr("Меню съёмки")}</h2>
           <p className="text-[10px] text-white/40">
             {q.isError
-              ? "Лента не загрузилась — обновите страницу"
+              ? tr("Лента не загрузилась — обновите страницу")
               : summary
-                ? `${summary.vo_cells} ячеек закадра · ${summary.shots} шотов · ${summary.duration_clock} · ${summary.vo_chars} зн.`
-                : "Лента из БД"}
-            {" · "}клик по тексту — править · «+» между ячейками — новая
+                ? tr("{cells} ячеек закадра · {shots} шотов · {clock} · {chars} зн.", { cells: summary.vo_cells, shots: summary.shots, clock: summary.duration_clock, chars: summary.vo_chars })
+                : tr("Лента из БД")}
+            {" · "}
+            {tr("клик по тексту — править · «+» между ячейками — новая")}
           </p>
         </div>
         <button
@@ -264,10 +268,10 @@ export function ShotMenuBoard({
             disabled={t.pinned}
             title={
               t.pinned
-                ? "Закадр нельзя убрать"
+                ? tr("Закадр нельзя убрать")
                 : t.custom
-                  ? `Своя строка: поле «${t.key}» — убрать`
-                  : "Убрать строку"
+                  ? tr("Своя строка: поле «{key}» — убрать", { key: t.key })
+                  : tr("Убрать строку")
             }
             className={cn(
               "rounded-full border px-2 py-0.5 text-[10px] transition",
@@ -302,7 +306,7 @@ export function ShotMenuBoard({
                 e.target.value = "";
               }}
             >
-              <option value="">Добавить строку…</option>
+              <option value="">{tr("Добавить строку…")}</option>
               {addable.map((t) => (
                 <option key={t.key} value={t.key}>
                   {t.label}
@@ -315,22 +319,22 @@ export function ShotMenuBoard({
           type="button"
           onClick={() => setCustomOpen((v) => !v)}
           className="inline-flex items-center gap-1 rounded-lg border border-dashed border-violet-400/40 bg-violet-500/5 px-2 py-0.5 text-[10px] text-violet-200 hover:bg-violet-500/15"
-          title="Своя строка: любое поле кадра (attrs/колонка)"
+          title={tr("Своя строка: любое поле кадра (attrs/колонка)")}
         >
-          <Plus className="h-3 w-3" /> Своя строка
+          <Plus className="h-3 w-3" /> {tr("Своя строка")}
         </button>
         {customOpen && (
           <span className="inline-flex items-center gap-1">
             <input
               value={customLabel}
               onChange={(e) => setCustomLabel(e.target.value)}
-              placeholder="Название строки"
+              placeholder={tr("Название строки")}
               className="h-7 w-28 rounded-lg border border-white/15 bg-black/40 px-2 text-[10px] text-white/85 outline-none"
             />
             <input
               value={customKey}
               onChange={(e) => setCustomKey(e.target.value)}
-              placeholder="ключ поля (напр. shot01_bg)"
+              placeholder={tr("ключ поля (напр. shot01_bg)")}
               onKeyDown={(e) => e.key === "Enter" && addCustomTrack()}
               className="h-7 w-44 rounded-lg border border-white/15 bg-black/40 px-2 font-mono text-[10px] text-white/85 outline-none"
             />
@@ -349,14 +353,14 @@ export function ShotMenuBoard({
         {q.isLoading ? (
           <div className="flex h-full items-center justify-center text-white/40">
             <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-            Загружаю кадры из БД…
+            {tr("Загружаю кадры из БД…")}
           </div>
         ) : cells.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-3">
             <p className="text-sm text-white/40">
-              В базе ещё нет кадров. Создай первую ячейку:
+              {tr("В базе ещё нет кадров. Создай первую ячейку:")}
             </p>
-            <AddCellButton onClick={() => setAddingAt("end")} label="Первая ячейка" />
+            <AddCellButton onClick={() => setAddingAt("end")} label={tr("Первая ячейка")} />
           </div>
         ) : (
           <div className="flex h-full min-h-0">
@@ -366,7 +370,7 @@ export function ShotMenuBoard({
               style={{ width: LABEL_PX }}
             >
               <div className="h-[72px] border-b border-white/[0.06] px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-white/35">
-                Ячейка
+                {tr("Ячейка")}
               </div>
               {visible.map((t) => (
                 <div
@@ -392,7 +396,7 @@ export function ShotMenuBoard({
                 <AddCellButton
                   onClick={() => setAddingAt(1)}
                   vertical
-                  label="Ячейка в начало"
+                  label={tr("Ячейка в начало")}
                 />
                 {cells.map((cell, i) => (
                   <div key={cell.parent_uuid || cell.index} className="flex">
@@ -406,7 +410,7 @@ export function ShotMenuBoard({
                     <AddCellButton
                       onClick={() => setAddingAt(cell.index + 1)}
                       vertical
-                      label={`Ячейка после ${cell.index}`}
+                      label={tr("Ячейка после {n}", { n: cell.index })}
                     />
                   </div>
                 ))}
@@ -421,19 +425,18 @@ export function ShotMenuBoard({
         <div className="fixed inset-0 z-[10060] flex items-center justify-center bg-black/70 p-4">
           <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#141414] p-4 shadow-2xl">
             <h3 className="text-sm font-semibold">
-              Новая ячейка{" "}
-              {addingAt === "end" ? "в конец ленты" : `перед ячейкой ${addingAt}`}
+              {tr("Новая ячейка")}{" "}
+              {addingAt === "end" ? tr("в конец ленты") : tr("перед ячейкой {n}", { n: addingAt })}
             </h3>
             <p className="mt-1 text-[11px] text-white/40">
-              Пустая ячейка встаёт между соседями (дробный порядок), закадр можно
-              написать сразу или потом кликом по тексту.
+              {tr("Пустая ячейка встаёт между соседями (дробный порядок), закадр можно написать сразу или потом кликом по тексту.")}
             </p>
             <textarea
               value={addText}
               onChange={(e) => setAddText(e.target.value)}
               rows={3}
               autoFocus
-              placeholder="Закадр новой ячейки (можно пусто)"
+              placeholder={tr("Закадр новой ячейки (можно пусто)")}
               className="mt-3 w-full resize-none rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-[13px] text-white/90 outline-none focus:border-white/30"
             />
             <div className="mt-3 flex justify-end gap-2">
@@ -445,7 +448,7 @@ export function ShotMenuBoard({
                 }}
                 className="rounded-xl border border-white/10 px-3 py-1.5 text-[12px] text-white/60 hover:text-white"
               >
-                Отмена
+                {tr("Отмена")}
               </button>
               <button
                 type="button"
@@ -453,7 +456,7 @@ export function ShotMenuBoard({
                 className="rounded-xl px-4 py-1.5 text-[12px] font-semibold text-black"
                 style={{ backgroundColor: ACCENT }}
               >
-                Добавить
+                {tr("Добавить")}
               </button>
             </div>
           </div>
@@ -509,6 +512,7 @@ function CellColumn({
   onSaveVo: (text: string) => Promise<void>;
   onSaveField: (uuid: string | null, field: string, value: string) => Promise<void>;
 }) {
+  const tr = useT("canvas");
   const width = cellWidth(cell);
   return (
     <div
@@ -521,9 +525,9 @@ function CellColumn({
         style={{ background: `hsl(${hue} 45% 14% / 0.9)` }}
       >
         <div className="truncate text-[11px] font-semibold text-white/90">
-          Сцена {cell.index}
+          {tr("Сцена {n}", { n: cell.index })}
           <span className="ml-1 font-normal text-white/55">
-            · {cell.title} (~{cell.duration_sec.toFixed(1)} сек)
+            {tr("· {title} (~{sec} сек)", { title: cell.title, sec: cell.duration_sec.toFixed(1) })}
           </span>
         </div>
         <div className="mt-0.5 line-clamp-2 text-[10px] text-white/50">{cell.layer}</div>
@@ -567,7 +571,7 @@ function CellColumn({
                 >
                   <div className="mb-0.5 font-mono text-[8px] text-white/35">
                     {shot.label}
-                    {t.key === "frame_no" ? "" : ` · ${shot.duration_sec.toFixed(1)}с`}
+                    {t.key === "frame_no" ? "" : ` · ${tr("{sec}с", { sec: shot.duration_sec.toFixed(1) })}`}
                   </div>
                   {editable ? (
                     <EditableText

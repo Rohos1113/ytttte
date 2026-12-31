@@ -4,22 +4,17 @@
  * Общие примитивы админ-панели VIA: карточки, цифры, кнопки, таблицы,
  * выдвижная панель, форматтеры. Стиль — как в студии (тёмный, #2dd4bf).
  */
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { CircleAlert, CircleDashed, X } from "lucide-react";
+
+import { useFormat, useT } from "@/i18n/provider";
+import type { Locale } from "@/i18n";
+import { createCostFormatters, type CostFormatters } from "./admin-costs-format";
 
 export const A = "#2dd4bf";
 export const FONT = { fontFamily: "Rubik, sans-serif" } as const;
 
-/* ─────────── форматтеры ─────────── */
-
-export const fmtNum = (n: number | null | undefined) =>
-  (n ?? 0).toLocaleString("ru-RU", { maximumFractionDigits: 2 });
-
-export const fmtUsd = (n: number | null | undefined, digits = 2) =>
-  `$${(n ?? 0).toLocaleString("ru-RU", { minimumFractionDigits: digits, maximumFractionDigits: 4 })}`;
-
-export const fmtRub = (n: number | null | undefined) =>
-  `${fmtNum(n)} ₽`;
+/* ─────────── форматтеры (локаль и перевод — из useAdminFormat) ─────────── */
 
 /**
  * Парсер даты из бэкенда в UTC.
@@ -53,55 +48,97 @@ export const parseUtcDate = (s?: string | number | null): Date | null => {
   return Number.isNaN(d.getTime()) ? null : d;
 };
 
-export const fmtDate = (s?: string | number | null) => {
-  const d = parseUtcDate(s);
-  if (!d) return s ? String(s).slice(0, 10) : "—";
-  return d.toLocaleDateString("ru-RU", {
-    timeZone: "Europe/Moscow",
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
-};
+export type AdminFormat = {
+  locale: Locale;
+  /** Произвольное число по правилам локали. */
+  number: (value: number, options?: Intl.NumberFormatOptions) => string;
+  num: (n?: number | null) => string;
+  usd: (n?: number | null, digits?: number) => string;
+  rub: (n?: number | null) => string;
+  date: (s?: string | number | null, options?: Intl.DateTimeFormatOptions) => string;
+  dateTime: (s?: string | number | null) => string;
+  /** «5 мин. назад» / «5 min. ago»; старше недели — короткая дата. */
+  relative: (s?: string | number | null) => string;
+  bytes: (n?: number | null) => string;
+  compare: (a: string, b: string) => number;
+} & CostFormatters;
 
-export const fmtDateTime = (s?: string | number | null) => {
-  const d = parseUtcDate(s);
-  if (!d) return s ? String(s).replace("T", " ").slice(0, 16) : "—";
-  return d.toLocaleString("ru-RU", {
-    timeZone: "Europe/Moscow",
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-};
+/**
+ * Форматтеры админки, привязанные к текущей локали и переводчику.
+ * Хук: компоненты вызывают его сами (в т.ч. Pager/Drawer/MiniBars).
+ * Даты бэкенда — UTC, показываем их по Москве (MSK, UTC+3).
+ */
+export function useAdminFormat(): AdminFormat {
+  const fmt = useFormat();
+  const t = useT("admin");
 
-export const timeAgo = (s?: string | number | null) => {
-  const d = parseUtcDate(s);
-  if (!d) return "—";
-  const diff = Date.now() - d.getTime();
-  if (diff < 0 && diff > -60_000) return "только что";
-  if (diff < 60_000) return "только что";
-  const min = Math.floor(diff / 60_000);
-  if (min < 60) return `${min} мин назад`;
-  const h = Math.floor(min / 60);
-  if (h < 24) return `${h} ч назад`;
-  const days = Math.floor(h / 24);
-  if (days < 30) return `${days} дн назад`;
-  return fmtDate(s);
-};
+  return useMemo<AdminFormat>(() => {
+    const num = (n?: number | null): string => fmt.number(n ?? 0, { maximumFractionDigits: 2 });
 
-export const fmtBytes = (n?: number | null) => {
-  if (!n) return "—";
-  const units = ["Б", "КБ", "МБ", "ГБ"];
-  let v = n;
-  let i = 0;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i += 1;
-  }
-  return `${v.toFixed(v >= 10 || i === 0 ? 0 : 1)} ${units[i]}`;
-};
+    const usd = (n?: number | null, digits = 2): string =>
+      `$${fmt.number(n ?? 0, { minimumFractionDigits: digits, maximumFractionDigits: 4 })}`;
+
+    const rub = (n?: number | null): string => `${num(n)} ₽`;
+
+    const date = (s?: string | number | null, options?: Intl.DateTimeFormatOptions): string => {
+      const d = parseUtcDate(s);
+      if (!d) return s ? String(s).slice(0, 10) : "—";
+      return fmt.date(d, {
+        timeZone: "Europe/Moscow",
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        ...options,
+      });
+    };
+
+    const dateTime = (s?: string | number | null): string => {
+      const d = parseUtcDate(s);
+      if (!d) return s ? String(s).replace("T", " ").slice(0, 16) : "—";
+      return fmt.dateTime(d, {
+        timeZone: "Europe/Moscow",
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    };
+
+    const relative = (s?: string | number | null): string => {
+      const d = parseUtcDate(s);
+      if (!d) return "—";
+      if (Date.now() - d.getTime() >= 7 * 24 * 60 * 60 * 1000) return date(s);
+      return fmt.relative(d);
+    };
+
+    const bytes = (n?: number | null): string => {
+      if (!n) return "—";
+      const units = fmt.locale === "en" ? ["B", "KB", "MB", "GB"] : ["Б", "КБ", "МБ", "ГБ"];
+      let v = n;
+      let i = 0;
+      while (v >= 1024 && i < units.length - 1) {
+        v /= 1024;
+        i += 1;
+      }
+      const text = fmt.number(v, { maximumFractionDigits: v >= 10 || i === 0 ? 0 : 1 });
+      return `${text} ${units[i]}`;
+    };
+
+    return {
+      locale: fmt.locale,
+      number: fmt.number,
+      num,
+      usd,
+      rub,
+      date,
+      dateTime,
+      relative,
+      bytes,
+      compare: fmt.compare,
+      ...createCostFormatters({ locale: fmt.locale, number: fmt.number, num }, t),
+    };
+  }, [fmt, t]);
+}
 
 /* ─────────── каркас ─────────── */
 
@@ -315,12 +352,13 @@ export function Spinner({ className = "h-4 w-4" }: { className?: string }) {
 }
 
 export function ErrorBox({ err, retry }: { err: unknown; retry: () => void }) {
+  const t = useT("admin");
   return (
     <div className="flex items-center gap-3 rounded-[12px] bg-red-500/[0.07] px-4 py-3 text-[14px] text-red-300">
       <CircleAlert className="h-4 w-4" />
-      {String((err as Error)?.message || err)}
+      {t(String((err as Error)?.message || err))}
       <div className="flex-1" />
-      <Btn onClick={retry}>Повторить</Btn>
+      <Btn onClick={retry}>{t("Повторить")}</Btn>
     </div>
   );
 }
@@ -344,19 +382,21 @@ export function Pager({
   offset: number;
   onChange: (offset: number) => void;
 }) {
+  const t = useT("admin");
+  const af = useAdminFormat();
   const from = total === 0 ? 0 : offset + 1;
   const to = Math.min(offset + limit, total);
   return (
     <div className="mt-2 flex items-center gap-3 text-[13px] text-zinc-500">
       <span>
-        {fmtNum(from)}–{fmtNum(to)} из {fmtNum(total)}
+        {t("{from}–{to} из {total}", { from: af.num(from), to: af.num(to), total: af.num(total) })}
       </span>
       <div className="flex-1" />
       <Btn disabled={offset <= 0} onClick={() => onChange(Math.max(0, offset - limit))}>
-        Назад
+        {t("Назад")}
       </Btn>
       <Btn disabled={to >= total} onClick={() => onChange(offset + limit)}>
-        Дальше
+        {t("Дальше")}
       </Btn>
     </div>
   );
@@ -381,10 +421,11 @@ export function Drawer({
   width?: number | string;
   extraHeader?: ReactNode;
 }) {
+  const t = useT("admin");
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-[80] flex justify-end" style={FONT}>
-      <button type="button" aria-label="Закрыть" className="absolute inset-0 bg-black/55 backdrop-blur-[2px]" onClick={onClose} />
+      <button type="button" aria-label={t("Закрыть")} className="absolute inset-0 bg-black/55 backdrop-blur-[2px]" onClick={onClose} />
       <aside
         className={`relative flex h-full ${width === "100vw" || width === "100%" ? "w-screen" : "max-w-full"} flex-col overflow-hidden border-l border-white/10 bg-[#141518] shadow-2xl transition-[width] duration-200`}
         style={{ width, animation: "vpDrawerIn .22s ease both" }}
@@ -396,7 +437,7 @@ export function Drawer({
             {subtitle ? <div className="mt-0.5 truncate text-[13px] text-zinc-500">{subtitle}</div> : null}
           </div>
           {extraHeader}
-          <button type="button" onClick={onClose} aria-label="Закрыть" className="flex h-8 w-8 items-center justify-center rounded-[8px] text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-white">
+          <button type="button" onClick={onClose} aria-label={t("Закрыть")} className="flex h-8 w-8 items-center justify-center rounded-[8px] text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-white">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -419,12 +460,13 @@ export function MiniBars({
   format?: (n: number) => string;
   accent?: string;
 }) {
+  const af = useAdminFormat();
   const max = Math.max(1, ...points.map((p) => p.value));
   return (
     <div>
       <div className="flex items-end gap-[2px]" style={{ height }}>
         {points.map((p, i) => (
-          <div key={p.label + i} className="group flex h-full flex-1 flex-col justify-end" title={`${p.label}: ${format ? format(p.value) : fmtNum(p.value)}${p.hint ? " · " + p.hint : ""}`}>
+          <div key={p.label + i} className="group flex h-full flex-1 flex-col justify-end" title={`${p.label}: ${format ? format(p.value) : af.num(p.value)}${p.hint ? " · " + p.hint : ""}`}>
             <div
               className="w-full rounded-[3px] transition-all duration-500 group-hover:opacity-80"
               style={{ height: Math.max(p.value > 0 ? 3 : 1, (p.value / max) * (height - 6)), background: p.value > 0 ? accent : "#3f3f46" }}

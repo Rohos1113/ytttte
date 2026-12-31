@@ -21,8 +21,11 @@
 
 **Задержка на подбор.** Пароль проверяется argon2 — это десятки миллисекунд, и
 поток попыток дорог не столько для подбирающего, сколько для сервера: каждая
-попытка занимает ядро и 64 МиБ. Поэтому счётчик неудач по адресу, и после
-порога — отказ без единого хеширования.
+попытка занимает ядро и 64 МиБ. Поэтому счётчик неудач по адресу (email), и
+после порога — отказ без единого хеширования. Второй, более высокий порог —
+по IP клиента: он ловит перебор по разным адресам и ограничивает ущерб от
+ротации email. Оба словаря живут в памяти процесса, чистятся по TTL и имеют
+жёсткий предел размера.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.access_guard import is_loopback_host
 from app.settings import settings
 from app.web.deps import get_session
 from app.web.identity import COOKIE_NAME
@@ -45,11 +49,67 @@ MAX_ATTEMPTS = 8
 #: Насколько блокируется адрес после порога, секунды.
 LOCKOUT_SEC = 300
 
+#: Порог неудач по IP клиента за окно блокировки. Выше порога по email: один
+#: человек может ошибиться паролем и не должен запирать весь офис/адрес, но
+#: распределённый перебор по разным email с одного IP упирается в этот предел.
+MAX_IP_ATTEMPTS = 40
+
+#: Насколько блокируется IP после его порога, секунды.
+IP_LOCKOUT_SEC = 300
+
+#: Пределы словарей в памяти процесса: защита от раздувания перебором разных
+#: email/IP. Сверх предела сначала выбрасываются протухшие записи, затем самые
+#: старые — счётчик не должен расти бесконечно.
+MAX_TRACKED_EMAILS = 4096
+MAX_TRACKED_IPS = 2048
+
+#: Через сколько секунд запись без новых неудач считается протухшей.
+_ENTRY_TTL_SEC = max(LOCKOUT_SEC, IP_LOCKOUT_SEC) * 2
+
 #: Неудачи по адресу: (число, время последней). В памяти процесса намеренно —
 #: это защита от потока попыток, а не учёт. Перезапуск сбрасывает счётчик, и
 #: это приемлемо: перезапускать сервер на каждой восьмой попытке дороже, чем
 #: подобрать пароль. Настоящая граница — стойкость самого пароля.
 _FAILURES: dict[str, tuple[int, float]] = {}
+
+#: Неудачи по IP клиента: (число, время последней). Отдельно от email, чтобы
+#: не менять форму `_FAILURES`, на которую опираются тесты и разбор инцидентов.
+_IP_FAILURES: dict[str, tuple[int, float]] = {}
+
+
+def _client_ip(request: Request) -> str:
+    """IP клиента для счётчика.
+
+    Напрямую из `request.client`. Если запрос пришёл через локальный обратный
+    прокси (peer — loopback), берём ПОСЛЕДНИЙ хоп `X-Forwarded-For`: его
+    дописывает сам прокси, а присланный клиентом левый адрес остаётся в
+    начале списка. Без прокси заголовок не доверяем — иначе лимит обходится
+    подделкой. В owner-режиме guard и так отклоняет запросы с forward-заголовками.
+    """
+    peer = request.client.host if request.client else ""
+    candidate = peer
+    if is_loopback_host(peer):
+        forwarded = request.headers.get("x-forwarded-for") or ""
+        hops = [h.strip() for h in forwarded.split(",") if h.strip()]
+        if hops:
+            candidate = hops[-1]
+    candidate = candidate.strip()[:64]
+    return candidate or "unknown"
+
+
+def _prune_table(table: dict[str, tuple[int, float]], now: float, cap: int) -> None:
+    cutoff = now - _ENTRY_TTL_SEC
+    for key in [k for k, (_, last) in table.items() if last < cutoff]:
+        table.pop(key, None)
+    overflow = len(table) - cap
+    if overflow > 0:
+        for key, _ in sorted(table.items(), key=lambda item: item[1][1])[:overflow]:
+            table.pop(key, None)
+
+
+def _prune(now: float) -> None:
+    _prune_table(_FAILURES, now, MAX_TRACKED_EMAILS)
+    _prune_table(_IP_FAILURES, now, MAX_TRACKED_IPS)
 
 
 class LoginBody(BaseModel):
@@ -97,13 +157,37 @@ def _locked(email: str) -> int:
     return left
 
 
-def _note_failure(email: str) -> None:
-    count, _ = _FAILURES.get(email, (0, 0.0))
-    _FAILURES[email] = (count + 1, time.time())
+def _ip_locked(ip: str) -> int:
+    """Сколько секунд ещё блокирован IP клиента. Ноль — не блокирован."""
+    count, last = _IP_FAILURES.get(ip, (0, 0.0))
+    if count < MAX_IP_ATTEMPTS:
+        return 0
+    left = int(IP_LOCKOUT_SEC - (time.time() - last))
+    if left <= 0:
+        _IP_FAILURES.pop(ip, None)
+        return 0
+    return left
 
 
-def _note_success(email: str) -> None:
+def _bump(table: dict[str, tuple[int, float]], key: str, cap: int, now: float) -> None:
+    count = table.get(key, (0, 0.0))[0]
+    table[key] = (count + 1, now)
+    if len(table) > cap:
+        _prune_table(table, now, cap)
+
+
+def _note_failure(email: str, ip: str) -> None:
+    now = time.time()
+    _bump(_FAILURES, email, MAX_TRACKED_EMAILS, now)
+    _bump(_IP_FAILURES, ip, MAX_TRACKED_IPS, now)
+
+
+def _note_success(email: str, ip: str) -> None:
+    # Успех снимает счётчик email и обнуляет счётчик IP: человек доказал, что
+    # он не перебирает пароль. Ошибки с других email на том же IP до этого
+    # момента остаются в _IP_FAILURES и учитываются.
     _FAILURES.pop(email, None)
+    _IP_FAILURES.pop(ip, None)
 
 
 def _set_cookie(response: Response, token: str) -> None:
@@ -121,6 +205,7 @@ def _set_cookie(response: Response, token: str) -> None:
 @router.post("/login")
 async def login(
     body: LoginBody,
+    request: Request,
     response: Response,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
@@ -138,7 +223,11 @@ async def login(
         )
 
     email = studio_users.normalize_email(body.email)
+    ip = _client_ip(request)
+    _prune(time.time())
     left = _locked(email)
+    if not left:
+        left = _ip_locked(ip)
     if left:
         raise HTTPException(
             status_code=429,
@@ -149,12 +238,12 @@ async def login(
     try:
         result = await studio_users.authenticate(session, email=email, password=body.password)
     except studio_users.UserError as exc:
-        _note_failure(email)
+        _note_failure(email, ip)
         # 401 и один общий текст: различать «нет адреса» и «не тот пароль»
         # значит превратить форму входа в справочник заведённых аккаунтов.
         raise HTTPException(status_code=401, detail=str(exc)) from exc
 
-    _note_success(email)
+    _note_success(email, ip)
     await session.commit()
 
     token = issue_token(result.identity)

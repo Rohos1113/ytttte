@@ -23,12 +23,10 @@ MAX_SCENES = 40
 SCENE_INSERT = "сцена_вставка"
 SCENE_RETURN_TO = "возврат_к_сцене"
 SCENE_KEEP_BACKGROUND = "продолжение_фона"
-SCENE_MAX_SHOTS = "кадров_макс"
 INSERT_SCENE_KEYS: tuple[str, ...] = (
     SCENE_INSERT,
     SCENE_RETURN_TO,
     SCENE_KEEP_BACKGROUND,
-    SCENE_MAX_SHOTS,
 )
 MAX_INSERT_SHOTS = 2
 
@@ -360,7 +358,7 @@ def parse_scenes_reply(raw: str) -> list[dict]:
     Возвращает нормализованные сцены с ключами
     ``номер, id_плана, место, событие, примечание``. Если модель прислала поля
     врезки (:data:`INSERT_SCENE_KEYS` — ``сцена_вставка``, ``возврат_к_сцене``,
-    ``продолжение_фона``, ``кадров_макс``), они сохраняются как есть; у сцены
+    ``продолжение_фона``), они сохраняются как есть; у сцены
     без них набор ключей прежний.
     Нарушение контракта — :class:`PlanScenesError`.
     """
@@ -425,6 +423,55 @@ def _loads_first_json(raw: str) -> Any:
     if not docs:
         raise PlanScenesError("в ответе модели не нашёл JSON")
     if len(docs) > 1:
+        # Модель иногда присылает два документа подряд: отдельно пункты и
+        # отдельно сцены (или полный объект + дубль сцен). Нельзя выбирать
+        # только «самый полный по сценам»: тогда пункты теряются. Сначала
+        # ищем полный объект с обоими ключами, затем склеиваем дополняющие
+        # документы, и только потом откатываемся к выбору по числу сцен.
+        full = [
+            doc for doc in docs
+            if isinstance(doc, dict)
+            and (("пункты" in doc or "points" in doc)
+                 and ("сцены" in doc or "scenes" in doc))
+        ]
+        if full:
+            best = max(
+                full,
+                key=lambda doc: (
+                    _scene_count(doc),
+                    len(doc.get("пункты") or doc.get("points") or []),
+                ),
+            )
+            logger.warning(
+                "ответ модели содержит %d JSON-документов; беру полный объект с %d сценами",
+                len(docs), _scene_count(best),
+            )
+            return best
+        merged: dict[str, Any] = {}
+        for doc in docs:
+            if isinstance(doc, dict):
+                if "пункты" not in merged:
+                    points = doc.get("пункты") or doc.get("points")
+                    if isinstance(points, list) and points:
+                        merged["пункты"] = points
+                if "сцены" not in merged:
+                    scenes = doc.get("сцены") or doc.get("scenes")
+                    if isinstance(scenes, list) and scenes:
+                        merged["сцены"] = scenes
+            elif isinstance(doc, list) and doc and isinstance(doc[0], dict):
+                if any(key in doc[0] for key in ("номер", "сцена", "событие")):
+                    if "сцены" not in merged:
+                        merged["сцены"] = doc
+                elif "пункты" not in merged:
+                    merged["пункты"] = doc
+        if "пункты" in merged or "сцены" in merged:
+            logger.warning(
+                "ответ модели содержит %d JSON-документов; склеил пункты (%d) и сцены (%d)",
+                len(docs),
+                len(merged.get("пункты") or []),
+                len(merged.get("сцены") or []),
+            )
+            return merged
         best = max(docs, key=_scene_count)
         logger.warning(
             "ответ модели содержит %d JSON-документов; беру документ с %d сценами (первый — с %d)",
@@ -525,15 +572,9 @@ def _normalize_scene(item: Any, pos: int) -> dict:
         if key in item:
             scene[key] = _as_str_list(item, key, pos)
     if any(key in item for key in INSERT_SCENE_KEYS):
-        insert = _as_flag(item, SCENE_INSERT, pos)
-        max_shots = _as_count(item, SCENE_MAX_SHOTS, pos)
-        if insert and max_shots <= 0:
-            # Врезка всегда короткая: модель вправе не указывать число кадров.
-            max_shots = MAX_INSERT_SHOTS
-        scene[SCENE_INSERT] = insert
+        scene[SCENE_INSERT] = _as_flag(item, SCENE_INSERT, pos)
         scene[SCENE_RETURN_TO] = _as_count(item, SCENE_RETURN_TO, pos)
         scene[SCENE_KEEP_BACKGROUND] = _as_flag(item, SCENE_KEEP_BACKGROUND, pos)
-        scene[SCENE_MAX_SHOTS] = max_shots
     return scene
 
 
@@ -635,6 +676,158 @@ def _as_count(item: dict, key: str, pos: int) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Базовая целостность ответа (без смысловых проверок)
+# ---------------------------------------------------------------------------
+
+
+def _basic_text(value: Any) -> str:
+    """Текст поля без отказа: None/объекты/массивы превращаются в пустую строку."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return _collapse(value)
+    if isinstance(value, (int, float, bool)):
+        return str(value)
+    return ""
+
+
+def _basic_str_list(value: Any) -> list[str]:
+    """Список строк без отказа: одиночная строка и не-строки нормализуются."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        return []
+    result: list[str] = []
+    for element in value:
+        text = _basic_text(element)
+        if text:
+            result.append(text)
+    return result
+
+
+def _basic_int(value: Any, default: int = 0) -> int:
+    """Целое без отказа: нечисловое значение заменяется ``default``."""
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return default
+
+
+def _basic_flag(value: Any) -> bool:
+    """Флаг без отказа: нераспознанное значение считается ``False``."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in _TRUE_WORDS
+    return False
+
+
+def _parse_plan_reply_basic(
+    payload: Any,
+) -> tuple[list[tuple[str, str]], list[dict]]:
+    """Базовая целостность: JSON-массив сцен или объект с массивами.
+
+    Допустимы:
+    * JSON-массив объектов — трактуется как ``сцены``;
+    * JSON-объект с ключами ``пункты``/``сцены`` (или ``points``/``scenes``);
+      отсутствующий или ``null`` ключ трактуется как пустой массив.
+
+    Пустые массивы допустимы. Коды пунктов и номера сцен нормализуются в
+    локальные ``P1…Pn`` / ``1…n``, чтобы ``merge_chunk_replies`` не отбраковывал
+    ответ из-за пропусков, дублей или ссылок на неизвестные коды.
+    """
+    if isinstance(payload, list):
+        points_raw, scenes_raw = [], payload
+    elif isinstance(payload, dict):
+        if not any(
+            key in payload for key in ("пункты", "сцены", "points", "scenes")
+        ):
+            raise PlanScenesError("в ответе модели нет ключей «пункты» и «сцены»")
+        points_raw = payload.get("пункты")
+        if points_raw is None:
+            points_raw = payload.get("points")
+        scenes_raw = payload.get("сцены")
+        if scenes_raw is None:
+            scenes_raw = payload.get("scenes")
+    else:
+        raise PlanScenesError(
+            "ответ модели — не JSON-объект и не JSON-массив сцен"
+        )
+    if points_raw is None:
+        points_raw = []
+    if scenes_raw is None:
+        scenes_raw = []
+    if not isinstance(points_raw, list):
+        raise PlanScenesError("«пункты» должен быть списком")
+    if not isinstance(scenes_raw, list):
+        raise PlanScenesError("«сцены» должен быть списком")
+    if any(not isinstance(item, dict) for item in points_raw):
+        raise PlanScenesError("«пункты» должен быть списком объектов")
+    if any(not isinstance(item, dict) for item in scenes_raw):
+        raise PlanScenesError("«сцены» должен быть списком объектов")
+
+    code_map: dict[str, str] = {}
+    points: list[tuple[str, str]] = []
+    for pos, item in enumerate(points_raw, 1):
+        code = f"P{pos}"
+        raw_code = str(item.get("код") or item.get("code") or "").strip().upper()
+        if raw_code and raw_code not in code_map:
+            code_map[raw_code] = code
+        # Даже если модель не прислала код пункта, ссылки P1…Pn из сцен
+        # должны находить канонический локальный код.
+        code_map.setdefault(code, code)
+        text = _basic_text(item.get("текст") if "текст" in item else item.get("text"))
+        points.append((code, text))
+
+    number_map: dict[int, int] = {}
+    for pos, item in enumerate(scenes_raw, 1):
+        raw_number = _basic_int(item.get("номер"), 0)
+        if raw_number > 0 and raw_number not in number_map:
+            number_map[raw_number] = pos
+
+    scenes: list[dict] = []
+    for pos, item in enumerate(scenes_raw, 1):
+        refs: list[str] = []
+        raw_refs = item.get("id_плана")
+        if isinstance(raw_refs, str):
+            raw_refs = [raw_refs]
+        if isinstance(raw_refs, (list, tuple)):
+            for ref in raw_refs:
+                if not isinstance(ref, (str, int)):
+                    continue
+                raw_ref = str(ref).strip().upper()
+                mapped = code_map.get(raw_ref)
+                if mapped is None and raw_ref.isdigit():
+                    mapped = code_map.get(f"P{raw_ref}")
+                if mapped and mapped not in refs:
+                    refs.append(mapped)
+        scene: dict[str, Any] = {
+            "номер": pos,
+            "id_плана": refs,
+            "место": _basic_text(item.get("место")),
+            "персонажи": _basic_str_list(item.get("персонажи")),
+            "предметы": _basic_str_list(item.get("предметы")),
+            "событие": _basic_text(item.get("событие")),
+            "примечание": _basic_text(item.get("примечание")),
+            "сцена": _basic_text(item.get("сцена")),
+            SCENE_INSERT: _basic_flag(item.get(SCENE_INSERT)),
+            SCENE_RETURN_TO: number_map.get(
+                _basic_int(item.get(SCENE_RETURN_TO), 0), 0
+            ),
+            SCENE_KEEP_BACKGROUND: _basic_flag(item.get(SCENE_KEEP_BACKGROUND)),
+        }
+        scenes.append(scene)
+    return points, scenes
+
+
+# ---------------------------------------------------------------------------
 # Мягкая проверка сцен-врезок (правило 13 «Сцен по плану»)
 # ---------------------------------------------------------------------------
 
@@ -667,8 +860,7 @@ def insert_scene_problems(scenes: Sequence[dict] | None) -> list[str]:
 
     Ловится: врезка без возврата, возврат не к той сцене, возврат без
     ``продолжение_фона``, разошедшееся место (другой первый отрезок или другое
-    время суток), ``кадров_макс`` вне 1–2, врезка в самом начале и две врезки
-    подряд.
+    время суток), врезка в самом начале и две врезки подряд.
     """
     scene_list = [scene for scene in (scenes or []) if isinstance(scene, dict)]
     problems: list[str] = []
@@ -678,9 +870,6 @@ def insert_scene_problems(scenes: Sequence[dict] | None) -> list[str]:
         number = int(scene.get("номер") or pos + 1)
         if pos == 0:
             problems.append(f"врезка {number}: она первая — прерывать нечего")
-        max_shots = int(scene.get(SCENE_MAX_SHOTS) or 0)
-        if not 1 <= max_shots <= MAX_INSERT_SHOTS:
-            problems.append(f"врезка {number}: кадров_макс {max_shots}, нужно 1–2")
         if pos + 1 >= len(scene_list):
             problems.append(f"врезка {number}: после неё нет возврата к прерванной сцене")
             continue
@@ -812,14 +1001,18 @@ def parse_plan_reply(
 ) -> tuple[list[tuple[str, str]], list[dict]]:
     """Разобрать ответ ноды «Сцены по плану»: пункты (её разбивка) и сцены.
 
-    Контракт ответа: ``{"пункты": [{"код": "P1", "текст": "…"}, …],
-    "сцены": [...]}``. Пункты — это разбивка сценария, которую делает сама
-    нода: коды P1…Pn подряд, текст пункта — краткий смысл значимого действия.
-    ``require_card`` проверяет полную карточку до нормализации отсутствующих полей.
+    По умолчанию проверяется только базовая целостность ответа: JSON-массив
+    сцен или JSON-объект с массивами ``пункты``/``сцены`` (допустимы
+    ``points``/``scenes``, отсутствие одного ключа и пустые массивы); поля
+    нормализуются значениями по умолчанию. Смысловые правила (покрытие, порядок
+    кодов, полнота карточки, врезки, стиль) здесь не применяются.
+    ``require_card=True`` включает прежний строгий контракт полной карточки.
     Терпимо к markdown-обёртке и тексту вокруг JSON.
     """
 
     payload = _loads_first_json(raw)
+    if not require_card:
+        return _parse_plan_reply_basic(payload)
     if not isinstance(payload, dict):
         raise PlanScenesError(
             "ответ модели — не JSON-объект с ключами «пункты» и «сцены»"
@@ -855,7 +1048,7 @@ def parse_plan_reply(
         required = (
             "номер", "id_плана", "место", "персонажи", "предметы", "событие",
             "примечание", "сцена", "сцена_вставка", "возврат_к_сцене",
-            "продолжение_фона", "кадров_макс",
+            "продолжение_фона",
         )
         for pos, item in enumerate(scenes_raw, 1):
             if not isinstance(item, dict):

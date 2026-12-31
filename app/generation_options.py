@@ -43,9 +43,6 @@ class OptionChoice:
 
 # ---- 1. Генераторы картинок (без Topaz Upscale — это не генератор) ---------
 
-SUNBURST_MODEL_ID = "gpt-image-2.6-sunburst"
-SUNBURST_GENERATOR_ID = "gpt_image_2_6_sunburst"
-
 IMAGE_GENERATORS: list[OptionChoice] = [
     OptionChoice(
         "flux_2_pro",
@@ -60,6 +57,18 @@ IMAGE_GENERATORS: list[OptionChoice] = [
         "Kie · Seedream 5 Pro",
     ),
     OptionChoice(
+        "seedream_5_5",
+        "ByteDance Seedream 5.5",
+        "seedream-5.5",
+        "52pay · Seedream 5.5",
+    ),
+    OptionChoice(
+        "gemini_nano_banana_3",
+        "Gemini Nano Banana 3",
+        "gemini-nano-banana-3",
+        "52pay · Gemini Nano Banana 3",
+    ),
+    OptionChoice(
         "nano_banana_2",
         "+ Nano Banana 2",
         "nano-banana-2",
@@ -70,12 +79,6 @@ IMAGE_GENERATORS: list[OptionChoice] = [
         "+ GPT Image 2",
         "gpt-image-2",
         "Outsee · GPT Image 2",
-    ),
-    OptionChoice(
-        SUNBURST_GENERATOR_ID,
-        "GPT Image 2.6 Sunburst",
-        SUNBURST_MODEL_ID,
-        "52pay · GPT Image 2.6 Sunburst",
     ),
     OptionChoice(
         "gpt_image_2_5",
@@ -113,18 +116,20 @@ ASPECT_RATIOS: list[OptionChoice] = [
 IMAGE_RESOLUTIONS: list[OptionChoice] = [
     OptionChoice("1k", "1K", "1K", "1K — компактное разрешение"),
     OptionChoice("2k", "2K", "2K", "2K — стандартное разрешение"),
+    OptionChoice("4k", "4K", "4K", "4K — максимальное разрешение"),
 ]
 
-# Какие разрешения реально отдает API (сверено с живым /api/v1/models:
-# картинки — только 2K, поэтому 4K убран).
+# Какие разрешения реально отдает API. 4K доступен не всем моделям;
+# у gpt-image-2 он поддержан отдельным 4K-вариантом.
 IMAGE_RESOLUTIONS_BY_GENERATOR: dict[str, tuple[str, ...]] = {
     "nano_banana_2": ("1k", "2k"),
     "gpt_image_1_5": ("2k",),
-    "gpt_image_2": ("1k", "2k"),
-    SUNBURST_GENERATOR_ID: ("1k", "2k"),
+    "gpt_image_2": ("1k", "2k", "4k"),
     "gpt_image_2_5": ("1k",),
     "flux_2_pro": ("1k", "2k"),
     "seedream_5_pro": ("1k", "2k"),
+    "seedream_5_5": ("1k", "2k"),
+    "gemini_nano_banana_3": ("1k", "2k"),
     "qwen3_image": ("1k", "2k"),
 }
 
@@ -147,7 +152,7 @@ IMAGE_QUALITY_DOM_VALUE: dict[str, str] = {
     "Высокое": "high",
 }
 
-GPT_IMAGE_GENERATOR_IDS = frozenset({"gpt_image_1_5", "gpt_image_2", SUNBURST_GENERATOR_ID})
+GPT_IMAGE_GENERATOR_IDS = frozenset({"gpt_image_1_5", "gpt_image_2"})
 
 
 def is_gpt_image_generator(generator_id: str | None) -> bool:
@@ -163,15 +168,12 @@ def clamp_image_resolution_id(
     generator_id: str | None,
     resolution_id: str | None,
 ) -> str:
-    """Точные GPT-модели отклоняют неподдержанное; legacy-модели берут ближайшее."""
+    """Если выбранное разрешение недоступно модели — ближайшее из её списка."""
     allowed = allowed_image_resolution_ids(generator_id)
-    rid = (resolution_id or "2k").strip().lower()
+    rid = (resolution_id or "2k").lower()
     if rid in allowed:
         return rid
-    if generator_id in {"gpt_image_2", SUNBURST_GENERATOR_ID}:
-        model_id = SUNBURST_MODEL_ID if generator_id == SUNBURST_GENERATOR_ID else "gpt-image-2"
-        raise ValueError(f"{model_id}: unsupported resolution {resolution_id!r}; choose 1K or 2K")
-    order = ("1k", "2k")
+    order = ("1k", "2k", "4k")
     try:
         want = order.index(rid) if rid in order else order.index("2k")
     except ValueError:
@@ -382,26 +384,11 @@ def resolve_image_quality_slug(
     generator_id: str | None,
     quality_id: str | None = None,
 ) -> str | None:
-    """Outsee-метка качества или точное API quality для Sunburst.
-
-    Sunburst использует quality, не complexity. UI предлагает low/medium/high;
-    API также допускает явно заданное auto. Отсутствующее качество — medium.
-    """
+    """Метка кнопки качества на outsee (Низкое/Среднее/Высокое) или None."""
     gid = generator_id or DEFAULTS["image_generator"]
     if not is_gpt_image_generator(gid):
         return None
     qid = quality_id or DEFAULTS.get("image_quality", "medium")
-    if gid == SUNBURST_GENERATOR_ID:
-        qid = str(qid).strip().lower()
-        if qid not in {"low", "medium", "high", "auto"}:
-            raise ValueError(f"{SUNBURST_MODEL_ID}: unsupported quality {quality_id!r}")
-        return qid
-    if gid == "gpt_image_2":
-        qid = str(qid).strip().lower()
-        if qid == "auto":
-            return qid
-        if qid not in IMAGE_QUALITIES_BY_ID:
-            raise ValueError(f"gpt-image-2: unsupported quality {quality_id!r}")
     choice = IMAGE_QUALITIES_BY_ID.get(qid)
     return choice.outsee_slug if choice else None
 

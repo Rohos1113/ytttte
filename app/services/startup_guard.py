@@ -81,15 +81,12 @@ async def block_pipeline_autorun_on_startup(session: AsyncSession) -> dict[str, 
                     project.id,
                     exc_info=True,
                 )
-            # Этап 2 (E.1): рестарт БОЛЬШЕ НЕ откатывает статус и не
-            # сбрасывает NodeRun («рестарт = откат» закрыт). Проект
-            # помечается осиротевшим; политика «не продолжать старую
-            # работу автоматически» сохраняется через auto_await — по ▶
-            # шаг стартует с ТОГО ЖЕ running-статуса и доезжает с курсора
-            # (чекпоинты C.*); recovery-скан диск→БД идёт до продолжения.
+            # Keep the interrupted step and its checkpoints for explicit ▶,
+            # but never expose a running project with no live worker.
             meta["orphaned_running"] = True
             meta["orphaned_running_at"] = now
             meta["orphaned_running_status"] = project.status.value
+            project.status = ProjectStatus.paused
             meta["startup_autorun_blocked"] = True
             meta["startup_blocked_at"] = now
             # Legacy-метки отката больше не пишутся.

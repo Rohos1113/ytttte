@@ -44,6 +44,7 @@ import {
   type ModelSettingIcon,
 } from "@/lib/model-settings";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 /** Изумрудный акцент студии; им помечены активные элементы окна генерации. */
 export const GEN_ACCENT = "#2dd4bf";
@@ -176,6 +177,7 @@ export function RefTile({
   onRemove: () => void;
   onPreview?: () => void;
 }) {
+  const t = useT("outsee");
   const isMedia = refItem.kind !== "image";
   return (
     <div data-ref-tile={refItem.field} data-ref-kind={refItem.kind} data-ref-number={showNumber ? refItem.categoryIndex : ""} className="group relative h-[68px] w-[68px] shrink-0 overflow-hidden rounded-lg ring-1 ring-white/15 transition hover:ring-[#2dd4bf]/50">
@@ -202,8 +204,8 @@ export function RefTile({
       <button
         type="button"
         onClick={onRemove}
-        aria-label="Убрать референс"
-        title={`Убрать «${refItem.name}»`}
+        aria-label={t("Убрать референс")}
+        title={t("Убрать «{name}»", { name: refItem.name })}
         className="absolute right-0.5 top-0.5 z-10 flex h-4 w-4 items-center justify-center rounded-full bg-black/70 text-white/85 transition hover:bg-red-500/80"
       >
         <X className="h-2.5 w-2.5" />
@@ -215,7 +217,7 @@ export function RefTile({
       ) : showNumber ? (
         <span
           className="pointer-events-none absolute bottom-0.5 left-0.5 rounded bg-black/60 px-1 font-mono text-[8px] text-white/90"
-          title={`${REF_KIND_LABEL[refItem.kind]} ${refItem.categoryIndex}`}
+          title={`${t(REF_KIND_LABEL[refItem.kind])} ${refItem.categoryIndex}`}
         >
           {refItem.categoryIndex}
         </span>
@@ -229,7 +231,7 @@ export function RefTile({
         <button
           type="button"
           onClick={onPreview}
-          aria-label="Посмотреть крупно"
+          aria-label={t("Посмотреть крупно")}
           className="absolute bottom-1.5 right-1.5 z-10 hidden h-5 w-5 items-center justify-center rounded-full bg-black/55 text-white/85 backdrop-blur group-hover:flex"
         >
           <Eye className="h-3 w-3" />
@@ -262,7 +264,8 @@ export function AddTile({
   onClick: () => void;
   onDropFiles?: (files: File[]) => void;
 }) {
-  const base = label || REF_KIND_LABEL[kind];
+  const t = useT("outsee");
+  const base = label || t(REF_KIND_LABEL[kind]);
   const text = showCount ? `${base} ${count}/${max}` : base;
   return (
     <button
@@ -270,7 +273,15 @@ export function AddTile({
       data-ref-add={kind}
       onClick={onClick}
       disabled={disabled || busy}
-      title={label ? `Добавить: ${label}` : `Добавить ${REF_KIND_LABEL[kind].toLowerCase()} (${count}/${max})`}
+      title={
+        label
+          ? t("Добавить: {label}", { label })
+          : t("Добавить {kind} ({count}/{max})", {
+              kind: t(REF_KIND_LABEL[kind]).toLowerCase(),
+              count,
+              max,
+            })
+      }
       onDragOver={
         onDropFiles
           ? (e) => {
@@ -378,6 +389,7 @@ export function MentionMenuItem({
   onPointerEnter: () => void;
   onPick: () => void;
 }) {
+  const t = useT("outsee");
   return (
     <button
       type="button"
@@ -402,7 +414,7 @@ export function MentionMenuItem({
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[12px] font-medium">{refItem.name}</span>
         <span className="block text-[10px] text-white/40">
-          {REF_KIND_LABEL[refItem.kind]} · №{refItem.categoryIndex}
+          {t(REF_KIND_LABEL[refItem.kind])} · №{refItem.categoryIndex}
         </span>
       </span>
       <span className="shrink-0 rounded bg-white/10 px-1 font-mono text-[9px] text-white/60">
@@ -428,16 +440,17 @@ export function MentionMenu({
   onPick: (refItem: GenRef) => void;
   emptyHint: string;
 }) {
+  const t = useT("outsee");
   if (!open) return null;
   return (
     <div
       className="absolute bottom-full left-0 right-0 z-[1000] mb-2 overflow-hidden rounded-xl border border-white/15 bg-[#121216]/97 shadow-[0_18px_45px_rgba(0,0,0,0.85)] ring-1 ring-white/10 backdrop-blur-2xl"
       role="listbox"
-      aria-label="Вставить референс"
+      aria-label={t("Вставить референс")}
     >
       <div className="flex items-center justify-between border-b border-white/[0.08] px-2.5 py-1.5">
         <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-white/45">
-          Референсы
+          {t("Референсы")}
         </span>
         <span className="font-mono text-[10px] text-white/35">↑↓ Enter Esc</span>
       </div>
@@ -673,6 +686,7 @@ function SettingControl({
   onOpenVoiceModal?: () => void;
   formatVoice?: (value: unknown) => string;
 }) {
+  const t = useT("outsee");
   const d = descriptor;
 
   if (d.kind === "select") {
@@ -696,8 +710,8 @@ function SettingControl({
               className={OPTION_CLASS(active)}
             >
               {isAspect && /^\d+:\d+$/.test(o.id) && <RatioGlyph ratio={o.id} />}
-              <span>{o.label}</span>
-              {hint && <span className="text-[9px] font-normal text-white/35">{hint}</span>}
+              <span>{t(o.label)}</span>
+              {hint && <span className="text-[9px] font-normal text-white/35">{t(hint)}</span>}
             </button>
           );
         })}
@@ -709,8 +723,8 @@ function SettingControl({
     const on = settingIsOn(value);
     return (
       <div className="flex items-center justify-between gap-3 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-2">
-        <span className="text-[11px] leading-tight text-white/75">{d.hint || d.label}</span>
-        <ToggleSwitch on={on} label={d.label} onToggle={() => onChange(d.name, !on)} />
+        <span className="text-[11px] leading-tight text-white/75">{t(d.hint || d.label)}</span>
+        <ToggleSwitch on={on} label={t(d.label)} onToggle={() => onChange(d.name, !on)} />
       </div>
     );
   }
@@ -757,7 +771,7 @@ function SettingControl({
       <div className="flex items-center gap-1.5">
         <button
           type="button"
-          aria-label={`${d.label}: меньше`}
+          aria-label={t("{label}: меньше", { label: t(d.label) })}
           onClick={() => bump(-1)}
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.03] text-[14px] text-white/70 transition hover:border-white/20 hover:text-white"
         >
@@ -774,7 +788,7 @@ function SettingControl({
         />
         <button
           type="button"
-          aria-label={`${d.label}: больше`}
+          aria-label={t("{label}: больше", { label: t(d.label) })}
           onClick={() => bump(1)}
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.03] text-[14px] text-white/70 transition hover:border-white/20 hover:text-white"
         >
@@ -825,7 +839,7 @@ function SettingControl({
     <input
       value={String(value ?? "")}
       onChange={(e) => onChange(d.name, e.target.value)}
-      placeholder={d.hint || "—"}
+      placeholder={d.hint ? t(d.hint) : "—"}
       className="h-8 w-full rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 text-[12px] text-white/85 outline-none placeholder:text-white/25 focus:border-[#2dd4bf]/50"
     />
   );
@@ -862,6 +876,7 @@ export function ModelSettingsDock({
   onPanelOpen?: () => void;
   extras?: ReactNode;
 }) {
+  const t = useT("outsee");
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
 
@@ -904,13 +919,21 @@ export function ModelSettingsDock({
           const value = modelSettingValue(d, values);
           const isVoice = d.kind === "voice";
           const text =
-            isVoice && formatVoice ? formatVoice(value) : formatSettingChip(d, values);
+            d.kind === "toggle"
+              ? d.icon === "sound"
+                ? settingIsOn(value)
+                  ? t("Звук вкл")
+                  : t("Звук выкл")
+                : `${d.label}: ${settingIsOn(value) ? t("вкл") : t("выкл")}`
+              : isVoice && formatVoice
+                ? formatVoice(value)
+                : t(formatSettingChip(d, values));
           return (
             <span key={d.name} data-chip={d.chip}>
               <ParamChip
                 icon={settingIcon(d.icon, value)}
                 value={text}
-                title={d.hint || d.label}
+                title={t(d.hint || d.label)}
                 active={open && !isVoice}
                 onClick={isVoice ? () => onOpenVoiceModal?.() : togglePanel}
               />
@@ -924,11 +947,11 @@ export function ModelSettingsDock({
             className="absolute bottom-full left-0 z-[1000] mb-2 max-h-[70vh] w-[322px] overflow-y-auto rounded-xl border border-white/15 bg-[#121216]/97 p-3 shadow-[0_18px_45px_rgba(0,0,0,0.85)] ring-1 ring-white/10 backdrop-blur-2xl"
           >
             <p className="mb-2 font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-white/45">
-              Параметры
+              {t("Параметры")}
             </p>
 
             {sections.map((section) => (
-              <PaneSection key={section.title} title={section.title}>
+              <PaneSection key={section.title} title={t(section.title)}>
                 <div className="space-y-1.5">
                   {section.items.map((d) => (
                     <SettingControl
@@ -956,7 +979,7 @@ export function ModelSettingsDock({
                   className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-white/55 transition hover:bg-white/[0.06] hover:text-white"
                 >
                   <RotateCcw className="h-3 w-3" />
-                  Сбросить
+                  {t("Сбросить")}
                 </button>
               ) : (
                 <span />
@@ -966,7 +989,7 @@ export function ModelSettingsDock({
                 onClick={() => setOpen(false)}
                 className="rounded-lg bg-[#2dd4bf]/15 px-2.5 py-1 text-[11px] font-medium text-[#2dd4bf] transition hover:bg-[#2dd4bf]/25"
               >
-                Готово
+                {t("Готово")}
               </button>
             </div>
           </div>

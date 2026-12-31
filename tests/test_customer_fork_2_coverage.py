@@ -976,6 +976,12 @@ async def test_items_run_generates_through_shared_image_slot(
     monkeypatch.setattr(generate_items, "generate_image_with_retries", _fake_generate)
     monkeypatch.setattr(generate_items, "http_image_primary", lambda: True)
 
+    async def _prepare(_project, text):
+        return text
+
+    # Текстовый LLM здесь не предмет теста: проверяем слот и артефакт.
+    monkeypatch.setattr("app.services.item_image_prompt.prepare_item_image_prompt", _prepare)
+
     await generate_items.run(session, project, bot=None)
 
     assert slot_used == [True]

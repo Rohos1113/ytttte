@@ -7,6 +7,7 @@
  */
 
 import { useEffect, useState } from "react";
+import { useFormat, useT } from "@/i18n/provider";
 import { Button } from "@/components/ui/button";
 import {
   getOrchAutonomy,
@@ -58,14 +59,9 @@ function saveErrorText(error: unknown): string {
   return "Не удалось сохранить. Проверьте связь и попробуйте ещё раз.";
 }
 
-function formatWhen(iso: string | null): string {
-  if (!iso) return "";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
-}
-
 export function AutonomySection() {
+  const t = useT("orch-extra");
+  const fmt = useFormat();
   const [view, setView] = useState<OrchAutonomyView | null>(null);
   const [draft, setDraft] = useState<OrchAutonomySettings | null>(null);
   const [retriesText, setRetriesText] = useState("");
@@ -141,7 +137,7 @@ export function AutonomySection() {
     return (
       <section data-testid="autonomy-panel" className="mt-3 rounded border border-white/10 p-2 text-xs text-white/80">
         <p role="alert" className="text-amber-200">
-          {loadError}
+          {t(loadError)}
         </p>
       </section>
     );
@@ -150,19 +146,22 @@ export function AutonomySection() {
   if (!view || !draft) {
     return (
       <section data-testid="autonomy-panel" className="mt-3 rounded border border-white/10 p-2 text-xs text-white/50">
-        Загружаю настройки автономии…
+        {t("Загружаю настройки автономии…")}
       </section>
     );
   }
 
   const fixOff = !draft.auto_fix_on_failure;
-  const when = formatWhen(view.updated_at);
+  const rawWhen = view.updated_at;
+  const when =
+    rawWhen && !Number.isNaN(new Date(rawWhen).getTime())
+      ? fmt.dateTime(rawWhen, { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })
+      : "";
 
   return (
     <section data-testid="autonomy-panel" className="mt-3 space-y-2 rounded border border-white/10 p-2 text-xs text-white/80">
       <p className="text-white/60">
-        Что оркестратор делает сам, когда нода падает. Разбор сбоя пишется в чат всегда. Правка промтов и удаление —
-        всегда через карточку подтверждения.
+        {t("Что оркестратор делает сам, когда нода падает. Разбор сбоя пишется в чат всегда. Правка промтов и удаление — всегда через карточку подтверждения.")}
       </p>
       <div className="space-y-1.5">
         {SWITCHES.map((s) => {
@@ -183,12 +182,12 @@ export function AutonomySection() {
                 }}
               />
               <span className="min-w-0">
-                <span className="text-white/90">{s.title}</span>
-                <span className={on ? "text-emerald-300" : "text-white/45"}> · {on ? "автономно" : "с подтверждением"}</span>
-                <span className="block text-[11px] text-white/45">{s.hint}</span>
+                <span className="text-white/90">{t(s.title)}</span>
+                <span className={on ? "text-emerald-300" : "text-white/45"}> · {t(on ? "автономно" : "с подтверждением")}</span>
+                <span className="block text-[11px] text-white/45">{t(s.hint)}</span>
                 {idle ? (
                   <span className="block text-[11px] text-amber-200/80">
-                    Пока выключено автоисправление, этот переключатель ничего не делает сам.
+                    {t("Пока выключено автоисправление, этот переключатель ничего не делает сам.")}
                   </span>
                 ) : null}
               </span>
@@ -198,7 +197,7 @@ export function AutonomySection() {
       </div>
       <div className="flex flex-wrap gap-x-4 gap-y-2">
         <label className="block">
-          Автоповторов подряд на одну ноду
+          {t("Автоповторов подряд на одну ноду")}
           <input
             type="number"
             inputMode="numeric"
@@ -216,11 +215,11 @@ export function AutonomySection() {
             className="ml-2 w-16 rounded border border-white/20 bg-transparent px-1.5 py-1"
           />
           <span className="ml-1 text-white/40">
-            от {retryLimits[0]} до {retryLimits[1]}
+            {t("от {from} до {to}", {from: retryLimits[0], to: retryLimits[1]})}
           </span>
         </label>
         <label className="block">
-          Потолок одного автозапуска, $
+          {t("Потолок одного автозапуска, $")}
           <input
             type="number"
             inputMode="decimal"
@@ -238,18 +237,18 @@ export function AutonomySection() {
             className="ml-2 w-20 rounded border border-white/20 bg-transparent px-1.5 py-1"
           />
           <span className="ml-1 text-white/40">
-            от {spendLimits[0]} до {spendLimits[1]}
+            {t("от {from} до {to}", {from: spendLimits[0], to: spendLimits[1]})}
           </span>
         </label>
       </div>
       <p className="text-[11px] text-white/40">
-        Оценка автозапуска выше потолка или неизвестна — вместо запуска придёт карточка.
+        {t("Оценка автозапуска выше потолка или неизвестна — вместо запуска придёт карточка.")}
       </p>
       {!retriesOk || !spendOk ? (
         <p role="alert" className="text-amber-200">
           {!retriesOk
-            ? `Число автоповторов — целое от ${retryLimits[0]} до ${retryLimits[1]}.`
-            : `Потолок — от ${spendLimits[0]} до ${spendLimits[1]} $.`}
+            ? t("Число автоповторов — целое от {from} до {to}.", {from: retryLimits[0], to: retryLimits[1]})
+            : t("Потолок — от {from} до {to} $.", {from: spendLimits[0], to: spendLimits[1]})}
         </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
@@ -260,7 +259,7 @@ export function AutonomySection() {
           disabled={busy || !dirty || !retriesOk || !spendOk}
           onClick={() => void save()}
         >
-          {busy ? "Сохраняю…" : "Сохранить"}
+          {busy ? t("Сохраняю…") : t("Сохранить")}
         </Button>
         {dirty && !busy ? (
           <Button
@@ -272,16 +271,16 @@ export function AutonomySection() {
               setResult(null);
             }}
           >
-            Отменить правки
+            {t("Отменить правки")}
           </Button>
         ) : null}
         {result ? (
           <span role={result.ok ? "status" : "alert"} className={result.ok ? "text-emerald-300" : "text-amber-200"}>
-            {result.text}
+            {t(result.text)}
           </span>
         ) : null}
       </div>
-      {when ? <p className="text-[11px] text-white/40">Последнее изменение: {when}.</p> : null}
+      {when ? <p className="text-[11px] text-white/40">{t("Последнее изменение: {when}.", {when})}</p> : null}
     </section>
   );
 }

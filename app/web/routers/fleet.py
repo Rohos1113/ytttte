@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hmac
 import json
 import platform
 import subprocess
@@ -47,6 +48,11 @@ def _pipeline_root() -> Path:
     return find_project_root().resolve()
 
 
+def _files_root() -> Path:
+    """S-05: файловые ручки агента видят только data_dir, не весь репозиторий."""
+    return Path(settings.data_dir).resolve()
+
+
 # ── Auth ─────────────────────────────────────────────────────────────────────
 
 
@@ -58,15 +64,22 @@ def _check_agent_token(authorization: str | None = Header(None)) -> None:
     ОБЯЗАТЕЛЬНЫЙ query-параметр: все тринадцать ручек ``/api/fleet/local/*``
     отвечали 422 «query.authorization: Field required» ещё до тела, а токен из
     заголовка (его шлёт ``app/fleet/client``) не читался вовсе.
+
+    S-05: fail-closed. Пустой FLEET_AGENT_TOKEN больше не открывает ручки:
+    без настроенного токена агентский API отвечает 503. Сравнение токена —
+    constant-time, сам токен не логируется.
     """
 
     expected = (settings.fleet_agent_token or "").strip()
     if not expected:
-        return
+        raise HTTPException(
+            status_code=503,
+            detail="fleet agent token is not configured (set FLEET_AGENT_TOKEN)",
+        )
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="missing bearer token")
     token = authorization.removeprefix("Bearer ").strip()
-    if token != expected:
+    if not hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8")):
         raise HTTPException(status_code=403, detail="invalid fleet token")
 
 
@@ -451,28 +464,49 @@ async def pull_project_to_main(node_id: int, project_id: int, body: MontagePull)
     if not blob:
         raise HTTPException(status_code=502, detail="empty bundle from agent")
 
-    async with session_scope() as session:
-        project = await bundle_svc.import_project_bundle(session, bytes(blob), run_assemble=False)
-        meta = dict(project.meta or {})
-        meta["fleet_source_node"] = node.name
-        meta["fleet_source_project_id"] = project_id
-        project.meta = meta
-        queued = False
-        if body.run_assemble:
-            queued = await enqueue_for_montage(session, project, source_node=node.name)
-            await process_montage_queue(session)
-        await commit_with_retry(session)
-        return {"ok": True, "project_id": project.id, "slug": project.slug, "queued": queued}
+    try:
+        async with session_scope() as session:
+            project = await bundle_svc.import_project_bundle(session, bytes(blob), run_assemble=False)
+            meta = dict(project.meta or {})
+            meta["fleet_source_node"] = node.name
+            meta["fleet_source_project_id"] = project_id
+            project.meta = meta
+            queued = False
+            if body.run_assemble:
+                queued = await enqueue_for_montage(session, project, source_node=node.name)
+                await process_montage_queue(session)
+            await commit_with_retry(session)
+            result = {"ok": True, "project_id": project.id, "slug": project.slug, "queued": queued}
+    except ValueError as exc:
+        # S-04: битый/небезопасный бандл — 400, транзакция откатывается
+        # (исключение выходит из session_scope до коммита).
+        raise HTTPException(status_code=400, detail=f"invalid bundle: {exc}") from exc
+    return result
 
 
 # ── Local agent endpoints (на каждой станции) ────────────────────────────────
 
 
 def _safe_path(base: Path, rel: str) -> Path:
-    rel = rel.replace("\\", "/").lstrip("/")
-    target = (base / rel).resolve()
+    """S-05: относительный путь внутри base без выхода через .., диск и симлинки."""
+    if not isinstance(rel, str) or "\x00" in rel:
+        raise HTTPException(status_code=400, detail="invalid path")
+    raw = rel.replace("\\", "/")
+    if raw.startswith("/") or (len(raw) >= 2 and raw[1] == ":"):
+        raise HTTPException(status_code=400, detail="invalid path")
+    if ":" in raw:
+        # drive-буква, UNC/ADS и прочие Windows-трюки
+        raise HTTPException(status_code=400, detail="invalid path")
+    parts: list[str] = []
+    for part in raw.split("/"):
+        if part in {"", "."}:
+            continue
+        if part == "..":
+            raise HTTPException(status_code=400, detail="path escapes sandbox")
+        parts.append(part)
     base_res = base.resolve()
-    if not str(target).startswith(str(base_res)):
+    target = base_res.joinpath(*parts).resolve()
+    if not target.is_relative_to(base_res):
         raise HTTPException(status_code=400, detail="path escapes sandbox")
     return target
 
@@ -488,7 +522,6 @@ _TEXT_VIEW_EXTENSIONS = {
     ".json",
     ".py",
     ".ps1",
-    ".env",
     ".log",
     ".yaml",
     ".yml",
@@ -504,6 +537,10 @@ _TEXT_VIEW_EXTENSIONS = {
     ".toml",
 }
 _MAX_VIEW_BYTES = 512_000
+# S-05: ограничение размера загрузки через агентскую ручку (потоково, без
+# чтения всего файла в память).
+_MAX_UPLOAD_BYTES = 512 * 1024 * 1024
+_UPLOAD_CHUNK = 1024 * 1024
 
 
 def _powershell_stream_argv(user_command: str) -> list[str]:
@@ -797,7 +834,7 @@ async def local_pipeline(_auth: AgentAuth = None) -> dict:
 
 @router.get("/local/files")
 async def local_files(path: str = ".", _auth: AgentAuth = None) -> dict:
-    root = _pipeline_root()
+    root = _files_root()
     target = _safe_path(root, path)
     if not target.exists():
         raise HTTPException(status_code=404, detail="not found")
@@ -821,7 +858,7 @@ async def local_files(path: str = ".", _auth: AgentAuth = None) -> dict:
 
 @router.get("/local/files/download")
 async def local_files_download(path: str, _auth: AgentAuth = None):
-    root = _pipeline_root()
+    root = _files_root()
     target = _safe_path(root, path)
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="file not found")
@@ -834,7 +871,7 @@ async def local_files_download(path: str, _auth: AgentAuth = None):
 
 @router.get("/local/files/content")
 async def local_files_content(path: str, _auth: AgentAuth = None) -> dict:
-    root = _pipeline_root()
+    root = _files_root()
     target = _safe_path(root, path)
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="file not found")
@@ -858,8 +895,10 @@ async def local_files_content(path: str, _auth: AgentAuth = None) -> dict:
 
 @router.delete("/local/files")
 async def local_delete_file(path: str, _auth: AgentAuth = None) -> dict:
-    root = _pipeline_root()
+    root = _files_root()
     target = _safe_path(root, path)
+    if target == root:
+        raise HTTPException(status_code=400, detail="cannot delete files root")
     if not target.exists():
         raise HTTPException(status_code=404, detail="not found")
     if target.is_dir():
@@ -877,12 +916,33 @@ async def local_upload_file(
     file: UploadFile = File(...),
     _auth: AgentAuth = None,
 ) -> dict:
-    root = _pipeline_root()
+    root = _files_root()
     target = _safe_path(root, path)
+    if target == root or target.is_dir():
+        raise HTTPException(status_code=400, detail="invalid upload path")
     target.parent.mkdir(parents=True, exist_ok=True)
-    content = await file.read()
-    target.write_bytes(content)
-    return {"ok": True, "path": _rel_path(root, target), "size": len(content)}
+    total = 0
+    try:
+        with target.open("wb") as out:
+            while True:
+                chunk = await file.read(_UPLOAD_CHUNK)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > _MAX_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"file too large (max {_MAX_UPLOAD_BYTES} bytes)",
+                    )
+                out.write(chunk)
+    except BaseException:
+        # Не оставляем недописанный/пустой файл после отказа или обрыва.
+        try:
+            target.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return {"ok": True, "path": _rel_path(root, target), "size": total}
 
 
 @router.get("/local/logs/stream")

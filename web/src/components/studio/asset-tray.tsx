@@ -19,6 +19,7 @@ import type { AssetTrayKind } from "@/components/canvas/canvas-actions-context";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { useFormat, useT } from "@/i18n/provider";
 
 const KIND_LABELS: Record<AssetTrayKind, string> = {
   hero: "Персонажи",
@@ -44,6 +45,8 @@ export function AssetTray({
   kind: AssetTrayKind;
   onClose: () => void;
 }) {
+  const t = useT("studio-extra");
+  const fmt = useFormat();
   const [index, setIndex] = useState(0);
   const [editing, setEditing] = useState(false);
   const [editText, setEditText] = useState("");
@@ -71,7 +74,7 @@ export function AssetTray({
         kind,
         path: r.file_path,
         preview_url: r.preview_url,
-        label: `Кадр ${r.number}`,
+        label: t("Кадр {n}", { n: r.number }),
         frame_id: r.frame_id,
         voiceover: r.voiceover_text,
         description: r.image_prompt || r.animation_prompt,
@@ -79,7 +82,7 @@ export function AssetTray({
       if (review.length) return review;
     }
     return fromApi.filter((a) => kind === "project" || a.kind === kind);
-  }, [assetsQ.data, mediaReview.data, kind]);
+  }, [assetsQ.data, mediaReview.data, kind, t]);
 
   const current = items[index];
   const previewSrc = current?.preview_url || null;
@@ -104,7 +107,7 @@ export function AssetTray({
       const raw = (current as { frame_id?: number; id?: string }).frame_id ?? current?.id;
       const frameId = typeof raw === "number" ? raw : Number(raw);
       if (!Number.isFinite(frameId)) {
-        throw new Error("Редактирование доступно для кадров с привязкой к БД");
+        throw new Error(t("Редактирование доступно для кадров с привязкой к БД"));
       }
       if (kind === "images" || kind === "videos") {
         return api.patchFrame(projectId, frameId, { image_prompt: editText });
@@ -112,7 +115,7 @@ export function AssetTray({
       return api.patchFrame(projectId, frameId, { voiceover_text: editText });
     },
     onSuccess: () => {
-      toast.success("Сохранено");
+      toast.success(t("Сохранено"));
       setEditing(false);
       qc.invalidateQueries({ queryKey: ["project-assets", projectId, kind] });
       qc.invalidateQueries({ queryKey: ["media-review", projectId, kind] });
@@ -127,11 +130,11 @@ export function AssetTray({
       const match = want
         ? pending.find((h) => h.kind === want) ?? pending[0]
         : pending[0];
-      if (!match) throw new Error("Нет ожидающих проверок для этого типа");
+      if (!match) throw new Error(t("Нет ожидающих проверок для этого типа"));
       return api.submitHitlDecision(match.id, { decision: "approve" });
     },
     onSuccess: () => {
-      toast.success("Одобрено");
+      toast.success(t("Одобрено"));
       qc.invalidateQueries({ queryKey: ["project", projectId] });
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
@@ -142,10 +145,11 @@ export function AssetTray({
       <div className="flex items-center justify-between gap-2 px-4 py-2">
         <div className="flex items-center gap-2">
           <span className="text-xs font-semibold tracking-wide text-foreground">
-            {KIND_LABELS[kind]}
+            {t(KIND_LABELS[kind])}
           </span>
           <span className="rounded-full bg-white/5 px-2 py-0.5 text-[10px] text-muted-foreground">
-            {items.length} файлов
+            {items.length}{" "}
+            {t(fmt.plural(items.length, { one: "файл", few: "файла", many: "файлов", other: "файлов" }))}
           </span>
         </div>
         <Button size="icon" variant="ghost" className="h-7 w-7" onClick={onClose}>
@@ -159,7 +163,7 @@ export function AssetTray({
         </div>
       ) : items.length === 0 ? (
         <p className="px-4 pb-4 text-xs text-muted-foreground">
-          Файлов пока нет — запустите соответствующий шаг пайплайна.
+          {t("Файлов пока нет — запустите соответствующий шаг пайплайна.")}
         </p>
       ) : (
         <div className="flex min-h-0 flex-1 gap-0">
@@ -249,7 +253,7 @@ export function AssetTray({
                 <div className="flex h-40 items-center justify-center p-4 text-center text-xs text-muted-foreground">
                   {(current as { voiceover?: string })?.voiceover ||
                     (current as { description?: string })?.description ||
-                    "Нет превью"}
+                    t("Нет превью")}
                 </div>
               )}
             </div>
@@ -260,11 +264,11 @@ export function AssetTray({
                   onChange={(e) => setEditText(e.target.value)}
                   rows={5}
                   className="text-[11px]"
-                  placeholder="Закадровый текст или описание"
+                  placeholder={t("Закадровый текст или описание")}
                 />
               ) : (
                 <p className="line-clamp-4 text-[11px] leading-relaxed text-muted-foreground">
-                  {editText || "Нет описания"}
+                  {editText || t("Нет описания")}
                 </p>
               )}
             </div>
@@ -282,7 +286,7 @@ export function AssetTray({
                   ) : (
                     <Save className="h-3 w-3" />
                   )}
-                  Сохранить
+                  {t("Сохранить")}
                 </Button>
               ) : (
                 <Button
@@ -292,7 +296,7 @@ export function AssetTray({
                   onClick={() => setEditing(true)}
                 >
                   <Edit3 className="h-3 w-3" />
-                  Редактировать
+                  {t("Редактировать")}
                 </Button>
               )}
               <Button
@@ -307,16 +311,16 @@ export function AssetTray({
                 ) : (
                   <Check className="h-3 w-3" />
                 )}
-                Одобрить
+                {t("Одобрить")}
               </Button>
               <Button
                 size="sm"
                 variant="ghost"
                 className="h-8 gap-1 text-xs text-destructive"
-                onClick={() => toast.message("Удаление файла — через папку проекта")}
+                onClick={() => toast.message(t("Удаление файла — через папку проекта"))}
               >
                 <Trash2 className="h-3 w-3" />
-                Удалить
+                {t("Удалить")}
               </Button>
             </div>
           </div>

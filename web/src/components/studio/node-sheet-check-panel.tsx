@@ -19,9 +19,13 @@ import {
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { CheckRulesEditor, MechanicsSettings } from "@/components/studio/check-mechanics-settings";
+import { BestVariantMode, MechanicScores, NodeCheckVariants, scoreLabel } from "@/components/studio/node-check-variants";
 import { api } from "@/lib/api";
 import { errorMessageFromUnknown } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
+import { useFormat, useT } from "@/i18n/provider";
+import type { FormatApi } from "@/i18n/format";
+import type { TFunction } from "@/i18n";
 import type {
   NodeCheckHistoryItem,
   NodeCheckHistoryResponse,
@@ -37,6 +41,7 @@ const SCOPE_LABELS: Record<NodeCheckScope, string> = {
   locations: "Локации",
   backgrounds: "Фоны",
   frames: "Картинки",
+  items: "Предметы",
 };
 
 const JOB_LABELS: Record<NodeCheckResponse["job"]["status"], string> = {
@@ -90,10 +95,10 @@ function clampCycles(value: number): number {
   return Math.min(MAX_CYCLES, Math.max(MIN_CYCLES, Math.round(value)));
 }
 
-function verdictLabel(verdict: NodeCheckUnit["verdict"]): string {
+function verdictLabel(verdict: NodeCheckUnit["verdict"], t: TFunction): string {
   if (verdict === "pass") return "pass";
   if (verdict === "fail") return "fail";
-  return "не проверено";
+  return t("не проверено");
 }
 
 function verdictChipClass(verdict: NodeCheckUnit["verdict"]): string {
@@ -112,11 +117,11 @@ function thumbOf(unit: NodeCheckUnit): string | null {
   return unit.image_url ?? unit.images?.find((image) => image.url)?.url ?? null;
 }
 
-function shortDate(iso?: string | null): string {
+function shortDate(iso: string | null | undefined, fmt: FormatApi): string {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString("ru-RU", {
+  return fmt.dateTime(iso, {
     day: "2-digit",
     month: "2-digit",
     hour: "2-digit",
@@ -124,26 +129,38 @@ function shortDate(iso?: string | null): string {
   });
 }
 
-function formatSize(bytes?: number | null): string {
+function formatSize(bytes: number | null | undefined, t: TFunction): string {
   if (bytes == null || bytes <= 0) return "—";
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
-  if (bytes >= 1024) return `${Math.round(bytes / 1024)} КБ`;
-  return `${bytes} Б`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} ${t("МБ")}`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} ${t("КБ")}`;
+  return `${bytes} ${t("Б")}`;
 }
 
 /** Дата референса или пометка «архив» (у архивных created_at пустой). */
-function historyWhen(item: NodeCheckHistoryItem): string {
-  const date = shortDate(item.created_at);
+function historyWhen(item: NodeCheckHistoryItem, fmt: FormatApi, t: TFunction): string {
+  const date = shortDate(item.created_at, fmt);
   if (date) return date;
-  return item.archived ? "архив" : "дата неизвестна";
+  return item.archived ? t("архив") : t("дата неизвестна");
 }
 
-function refsWord(count: number): string {
-  const mod10 = count % 10;
-  const mod100 = count % 100;
-  if (mod10 === 1 && mod100 !== 11) return "референс";
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return "референса";
-  return "референсов";
+function historySourceLabel(source: string | null | undefined, t: TFunction): string {
+  if (!source) return "";
+  if (source === "upload") return t("загрузка");
+  if (source === "generation") return t("генерация");
+  if (source === "node_check") return t("проверка");
+  if (source === "legacy") return t("старый архив");
+  if (source === "unknown") return t("неизвестно");
+  return source;
+}
+
+/** Имя файла и id загрузки: по ним видно, какая именно загрузка дала версию. */
+function historyUpload(item: NodeCheckHistoryItem): string {
+  const upload = item.upload;
+  if (!upload) return "";
+  const name = upload.upload_original_filename ? String(upload.upload_original_filename) : "";
+  const id = upload.upload_id || upload.request_id;
+  const parts = [name, id ? `#${String(id).slice(0, 8)}` : ""].filter(Boolean);
+  return parts.join(" · ");
 }
 
 /**
@@ -179,8 +196,10 @@ export function NodeSheetCheckPanel({
   /** Компактный вид для шапки ноды на канвасе: только «Проверка» + «История». */
   compact?: boolean;
 }) {
+  const t = useT("studio");
+  const fmt = useFormat();
   const queryClient = useQueryClient();
-  const label = title ?? SCOPE_LABELS[scope];
+  const label = title ?? t(SCOPE_LABELS[scope]);
 
   const [dialogOpen, setDialogOpen] = useState(false);
   /** Галерея истории референсов (все версии картинок ноды). */
@@ -262,12 +281,12 @@ export function NodeSheetCheckPanel({
     if (prev !== "running") return;
     if (status === "done") {
       const fails = (data?.units ?? []).filter((unit) => unit.verdict === "fail").length;
-      if (fails > 0) toast.message(`Проверка «${label}»: проблем ${fails}`);
-      else toast.success(`Проверка «${label}»: всё ок`);
+      if (fails > 0) toast.message(t("Проверка «{label}»: проблем {n}", { label, n: fails }));
+      else toast.success(t("Проверка «{label}»: всё ок", { label }));
     } else if (status === "error") {
-      toast.error(data?.job?.error || `Проверка «${label}» не удалась`);
+      toast.error(data?.job?.error || t("Проверка «{label}» не удалась", { label }));
     }
-  }, [data, label]);
+  }, [data, label, t]);
 
   // Polling после «перегенерировать»: как только у карточки обновился вердикт — хватит.
   useEffect(() => {
@@ -322,15 +341,15 @@ export function NodeSheetCheckPanel({
       api.runNodeCheck(projectId, scope, opts.unitKeys, mode === "notify"),
     onSuccess: (res, opts) => {
       if (res.already_running) {
-        toast.message("Проверка уже выполняется");
+        toast.message(t("Проверка уже выполняется"));
         void checkQ.refetch();
         return;
       }
       const count = opts.unitKeys?.length ?? 0;
       toast.message(
         count > 0
-          ? `Проверка ${count} карточек «${label}» запущена`
-          : `Проверка «${label}» запущена`,
+          ? t("Проверка {n} карточек «{label}» запущена", { n: count, label })
+          : t("Проверка «{label}» запущена", { label }),
       );
       if (count > 0) setSelected([]);
       void checkQ.refetch();
@@ -342,7 +361,7 @@ export function NodeSheetCheckPanel({
     mutationFn: () => api.cancelNodeCheck(projectId, scope),
     onSuccess: (res) => {
       toast.message(
-        res.cancelled ? "Останавливаем проверку…" : "Проверка уже не выполняется",
+        res.cancelled ? t("Останавливаем проверку…") : t("Проверка уже не выполняется"),
       );
       void checkQ.refetch();
     },
@@ -358,8 +377,8 @@ export function NodeSheetCheckPanel({
     onSuccess: (res, unit) => {
       toast.message(
         res.started
-          ? `Перегенерация «${unit.title}» запущена — ждём новый вердикт`
-          : "Перегенерация уже выполняется",
+          ? t("Перегенерация «{title}» запущена — ждём новый вердикт", { title: unit.title })
+          : t("Перегенерация уже выполняется"),
       );
       setWatch((current) => ({
         ...current,
@@ -386,9 +405,9 @@ export function NodeSheetCheckPanel({
   const copyPrompt = async (text: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      toast.success("Промт скопирован в буфер обмена");
+      toast.success(t("Промт скопирован в буфер обмена"));
     } catch {
-      toast.error("Не удалось скопировать промт");
+      toast.error(t("Не удалось скопировать промт"));
     }
   };
 
@@ -434,8 +453,17 @@ export function NodeSheetCheckPanel({
   const badgeText =
     failCount > 0 ? `fail ${failCount}` : passCount > 0 ? `pass ${passCount}` : "—";
   const badgeTitle = running
-    ? `Проверка «${label}» идёт: ${job?.units_done ?? 0}/${job?.units_total ?? units.length}`
-    : `Проверка «${label}»: pass ${passCount}, fail ${failCount}, без вердикта ${uncheckedCount}`;
+    ? t("Проверка «{label}» идёт: {done}/{total}", {
+        label,
+        done: job?.units_done ?? 0,
+        total: job?.units_total ?? units.length,
+      })
+    : t("Проверка «{label}»: pass {pass}, fail {fail}, без вердикта {n}", {
+        label,
+        pass: passCount,
+        fail: failCount,
+        n: uncheckedCount,
+      });
 
   const hasChecked = Boolean(data?.checked_at) || units.some((unit) => unit.verdict != null);
   const total = job?.units_total ?? units.length;
@@ -443,7 +471,14 @@ export function NodeSheetCheckPanel({
   const progressPct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
   const cycle = job?.cycle ?? null;
   const cycleOf = job?.cycle_of ?? null;
-  const progressLabel = `${cycle != null ? `цикл ${cycle}${cycleOf != null ? `/${cycleOf}` : ""}, ` : ""}проверено ${done}/${total}`;
+  const progressLabel =
+    cycle != null
+      ? t("цикл {cycle}, проверено {done}/{total}", {
+          cycle: cycleOf != null ? `${cycle}/${cycleOf}` : String(cycle),
+          done,
+          total,
+        })
+      : t("проверено {done}/{total}", { done, total });
 
   return (
     <>
@@ -455,7 +490,7 @@ export function NodeSheetCheckPanel({
           variant="outline"
           className="h-7 gap-1.5 px-2 text-[11px]"
           title={badgeTitle}
-          aria-label={`Проверка: ${label}`}
+          aria-label={t("Проверка: {label}", { label })}
           onClick={() => {
             setDialogOpen(true);
             void checkQ.refetch();
@@ -467,7 +502,7 @@ export function NodeSheetCheckPanel({
           ) : (
             <ShieldCheck className="h-3.5 w-3.5" />
           )}
-          Проверка
+          {t("Проверка")}
           <span
             className={cn(
               "rounded-full border px-1.5 py-0 text-[10px] font-medium leading-4",
@@ -481,7 +516,7 @@ export function NodeSheetCheckPanel({
         {compact ? null : (
           <div
             role="group"
-            aria-label="Режим запуска проверки"
+            aria-label={t("Режим запуска проверки")}
             className="flex items-center overflow-hidden rounded-md border border-white/15"
           >
             {RUN_MODE_CHOICES.map((choice) => {
@@ -492,7 +527,7 @@ export function NodeSheetCheckPanel({
                   type="button"
                   aria-pressed={active}
                   disabled={saveMut.isPending}
-                  title={choice.hint}
+                  title={t(choice.hint)}
                   onClick={() => {
                     if (active) return;
                     saveMut.mutate({ auto_check: choice.id === "auto" });
@@ -504,7 +539,7 @@ export function NodeSheetCheckPanel({
                       : "text-white/50 hover:bg-white/5 hover:text-white/75",
                   )}
                 >
-                  {choice.label}
+                  {t(choice.label)}
                 </button>
               );
             })}
@@ -516,15 +551,15 @@ export function NodeSheetCheckPanel({
           size="sm"
           variant="outline"
           className="h-7 gap-1.5 px-2 text-[11px]"
-          title={`История референсов: все версии картинок «${label}»`}
-          aria-label={`История референсов: ${label}`}
+          title={t("История референсов: все версии картинок «{label}»", { label })}
+          aria-label={t("История референсов: {label}", { label })}
           onClick={() => {
             setHistoryOpen(true);
             void checkQ.refetch();
           }}
         >
           <History className="h-3.5 w-3.5" />
-          История
+          {t("История")}
         </Button>
       </div>
 
@@ -544,7 +579,7 @@ export function NodeSheetCheckPanel({
           <DialogHeader>
             <DialogTitle className="flex items-center gap-1.5 text-sm">
               <ShieldCheck className="h-4 w-4" />
-              Проверка: {label}
+              {t("Проверка: {label}", { label })}
             </DialogTitle>
           </DialogHeader>
 
@@ -552,15 +587,15 @@ export function NodeSheetCheckPanel({
             {/* Статус джобы, счётчики вердиктов и прогресс прогона */}
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg border border-border px-2 py-1.5 text-[11px]">
               <span>
-                статус:{" "}
-                <span className="font-medium">{JOB_LABELS[job?.status ?? "idle"]}</span>
+                {t("статус:")}{" "}
+                <span className="font-medium">{t(JOB_LABELS[job?.status ?? "idle"])}</span>
               </span>
               <span className="text-white/30">·</span>
               <span className="text-emerald-300">pass {passCount}</span>
               <span className="text-white/30">·</span>
               <span className="text-red-300">fail {failCount}</span>
               <span className="text-white/30">·</span>
-              <span className="text-muted-foreground">без вердикта {uncheckedCount}</span>
+              <span className="text-muted-foreground">{t("без вердикта {n}", { n: uncheckedCount })}</span>
               {total > 0 ? (
                 <span className="ml-auto text-[10px] text-amber-200">{progressLabel}</span>
               ) : null}
@@ -569,11 +604,11 @@ export function NodeSheetCheckPanel({
             {/* Вариант проверки + число циклов */}
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-border px-2 py-1.5">
               <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                вариант
+                {t("вариант")}
               </span>
               <div
                 role="group"
-                aria-label="Вариант проверки"
+                aria-label={t("Вариант проверки")}
                 className="flex overflow-hidden rounded-md border border-white/15"
               >
                 {CHECK_MODE_CHOICES.map((choice) => (
@@ -582,7 +617,7 @@ export function NodeSheetCheckPanel({
                     type="button"
                     aria-pressed={mode === choice.id}
                     disabled={saveMut.isPending}
-                    title={choice.hint}
+                    title={t(choice.hint)}
                     onClick={() => saveMut.mutate({ mode: choice.id, max_cycles: maxCycles })}
                     className={cn(
                       "h-6 px-2 text-[10px] leading-none transition-colors disabled:opacity-50",
@@ -591,15 +626,15 @@ export function NodeSheetCheckPanel({
                         : "text-white/50 hover:bg-white/5 hover:text-white/75",
                     )}
                   >
-                    {choice.label}
+                    {t(choice.label)}
                   </button>
                 ))}
               </div>
               <label
                 className="flex items-center gap-1 text-[10px] text-muted-foreground"
-                title="Сколько циклов «проверка → перегенерация → повторная проверка» делать за прогон (1..5)"
+                title={t("Сколько циклов «проверка → перегенерация → повторная проверка» делать за прогон (1..5)")}
               >
-                циклов
+                {t("циклов")}
                 <input
                   type="number"
                   inputMode="numeric"
@@ -608,7 +643,7 @@ export function NodeSheetCheckPanel({
                   step={1}
                   value={cyclesDraft}
                   disabled={saveMut.isPending}
-                  aria-label="Число циклов проверки"
+                  aria-label={t("Число циклов проверки")}
                   onChange={(event) => setCyclesDraft(event.target.value)}
                   onBlur={commitCycles}
                   onKeyDown={(event) => {
@@ -619,17 +654,19 @@ export function NodeSheetCheckPanel({
               </label>
               <span className="ml-auto text-[10px] text-muted-foreground">
                 {mode === "notify"
-                  ? "только вердикты, картинки не меняются"
-                  : `перегенерация + повторная проверка, циклов ${maxCycles}`}
+                  ? t("только вердикты, картинки не меняются")
+                  : t("перегенерация + повторная проверка, циклов {n}", { n: maxCycles })}
               </span>
             </div>
+
+            <BestVariantMode projectId={projectId} scope={scope} />
 
             {/* Механики и правила: свёрнуты, открываются по клику */}
             <details className="rounded-lg border border-border px-2 py-1.5">
               <summary className="cursor-pointer list-none text-[11px] font-medium">
-                Механики проверки
+                {t("Механики проверки")}
                 <span className="ml-1.5 text-[10px] font-normal text-muted-foreground">
-                  реальный текст проверки, три реакции на ошибку
+                  {t("реальный текст проверки и порог 0–100")}
                 </span>
               </summary>
               <div className="mt-1.5">
@@ -639,7 +676,7 @@ export function NodeSheetCheckPanel({
 
             <details className="rounded-lg border border-border px-2 py-1.5">
               <summary className="cursor-pointer list-none text-[11px] font-medium">
-                Правила проверки (промт агента)
+                {t("Правила проверки (промт агента)")}
               </summary>
               <div className="mt-1.5">
                 <CheckRulesEditor projectId={projectId} scope={scope} />
@@ -654,9 +691,9 @@ export function NodeSheetCheckPanel({
                 className="h-7 text-[11px]"
                 disabled={running || runMut.isPending || validSelected.length === 0}
                 onClick={() => runMut.mutate({ unitKeys: validSelected })}
-                title="Проверить только отмеченные карточки"
+                title={t("Проверить только отмеченные карточки")}
               >
-                Проверить выбранные
+                {t("Проверить выбранные")}
                 {validSelected.length > 0 ? ` (${validSelected.length})` : ""}
               </Button>
               <Button
@@ -666,9 +703,9 @@ export function NodeSheetCheckPanel({
                 className="h-7 text-[11px]"
                 disabled={running || runMut.isPending}
                 onClick={() => runMut.mutate({ unitKeys: null })}
-                title="Проверить все карточки ноды"
+                title={t("Проверить все карточки ноды")}
               >
-                Проверить всё
+                {t("Проверить всё")}
               </Button>
               {running ? (
                 <Button
@@ -679,7 +716,7 @@ export function NodeSheetCheckPanel({
                   disabled={cancelMut.isPending}
                   onClick={() => cancelMut.mutate()}
                 >
-                  Стоп
+                  {t("Стоп")}
                 </Button>
               ) : (
                 <Button
@@ -689,8 +726,8 @@ export function NodeSheetCheckPanel({
                   className="h-7 px-2"
                   disabled={checkQ.isFetching}
                   onClick={() => void checkQ.refetch()}
-                  title="Обновить данные проверки"
-                  aria-label="Обновить данные проверки"
+                  title={t("Обновить данные проверки")}
+                  aria-label={t("Обновить данные проверки")}
                 >
                   {checkQ.isFetching ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -703,14 +740,14 @@ export function NodeSheetCheckPanel({
 
             {checkQ.isError ? (
               <p className="text-[11px] text-destructive">
-                Не удалось прочитать проверку: {errorMessageFromUnknown(checkQ.error)}
+                {t("Не удалось прочитать проверку: {err}", { err: errorMessageFromUnknown(checkQ.error) })}
               </p>
             ) : null}
 
             {running ? (
               <div className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-2 py-1.5">
                 <p className="text-[11px] text-amber-200">
-                  Проверка идёт · {progressLabel}
+                  {t("Проверка идёт")}{" · "}{progressLabel}
                 </p>
                 {total > 0 ? (
                   <div className="mt-1 h-1 overflow-hidden rounded bg-black/40">
@@ -738,7 +775,7 @@ export function NodeSheetCheckPanel({
             {/* Пустой стейт: проверок ещё не было */}
             {!hasChecked && (job?.status ?? "idle") === "idle" ? (
               <p className="text-[11px] text-muted-foreground">
-                Проверка ещё не запускалась.
+                {t("Проверка ещё не запускалась.")}
               </p>
             ) : null}
 
@@ -751,20 +788,20 @@ export function NodeSheetCheckPanel({
                   checked={allSelected}
                   disabled={units.length === 0}
                   onChange={toggleAllSelected}
-                  aria-label="Выбрать все карточки для проверки"
+                  aria-label={t("Выбрать все карточки для проверки")}
                 />
-                выбрать все
+                {t("выбрать все")}
               </label>
               <span className="text-[10px] text-muted-foreground">
-                выбрано {validSelected.length} из {units.length}
+                {t("выбрано {n} из {total}", { n: validSelected.length, total: units.length })}
               </span>
             </div>
 
             {checkQ.isLoading ? (
-              <p className="text-[11px] text-muted-foreground">Загрузка проверки…</p>
+              <p className="text-[11px] text-muted-foreground">{t("Загрузка проверки…")}</p>
             ) : units.length === 0 ? (
               <p className="text-[11px] text-muted-foreground">
-                В этой ноде пока нет карточек для проверки.
+                {t("В этой ноде пока нет карточек для проверки.")}
               </p>
             ) : (
               <ul className="flex flex-col gap-1.5">
@@ -790,13 +827,13 @@ export function NodeSheetCheckPanel({
                           className="h-3.5 w-3.5 shrink-0 accent-amber-400"
                           checked={selectedSet.has(unit.key)}
                           onChange={() => toggleSelected(unit.key)}
-                          aria-label={`Выбрать «${unit.title}» для проверки`}
+                          aria-label={t("Выбрать «{title}» для проверки", { title: unit.title })}
                         />
                         <button
                           type="button"
                           className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                           aria-expanded={open}
-                          title={open ? "Свернуть карточку" : "Ошибки, промт и история циклов"}
+                          title={open ? t("Свернуть карточку") : t("Ошибки, промт и история циклов")}
                           onClick={() =>
                             setExpanded((current) => ({ ...current, [unit.key]: !open }))
                           }
@@ -812,7 +849,7 @@ export function NodeSheetCheckPanel({
                             />
                           ) : (
                             <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-dashed border-white/15 text-[8px] uppercase leading-none text-white/30">
-                              нет
+                              {t("нет")}
                             </span>
                           )}
                           <span className="min-w-0 flex-1">
@@ -821,15 +858,14 @@ export function NodeSheetCheckPanel({
                             </span>
                             <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0 text-[10px] text-muted-foreground">
                               <span className="font-mono">{unit.key}</span>
-                              {unit.score != null ? (
-                                <span>оценка {unit.score.toFixed(2)}</span>
-                              ) : null}
+                              <span>{t("общая оценка {score}", { score: scoreLabel(unit.score_percent) })}</span>
+                              {unit.needs_variant_approval ? <span className="text-amber-300">{t("нужно подтверждение варианта")}</span> : null}
                               {unit.prompt_match === false ? (
-                                <span className="text-red-300">не совпал с промтом</span>
+                                <span className="text-red-300">{t("не совпал с промтом")}</span>
                               ) : null}
-                              {unit.checked_at ? <span>{shortDate(unit.checked_at)}</span> : null}
+                              {unit.checked_at ? <span>{shortDate(unit.checked_at, fmt)}</span> : null}
                               {unit.missing ? (
-                                <span className="text-amber-300">картинки нет</span>
+                                <span className="text-amber-300">{t("картинки нет")}</span>
                               ) : null}
                             </span>
                           </span>
@@ -839,7 +875,7 @@ export function NodeSheetCheckPanel({
                               verdictChipClass(unit.verdict),
                             )}
                           >
-                            {verdictLabel(unit.verdict)}
+                            {verdictLabel(unit.verdict, t)}
                           </span>
                           <ChevronDown
                             className={cn(
@@ -854,11 +890,11 @@ export function NodeSheetCheckPanel({
                           variant="outline"
                           className="h-6 w-6 shrink-0 p-0"
                           disabled={running || applying}
-                          aria-label={`Перегенерировать «${unit.title}»`}
+                          aria-label={t("Перегенерировать «{title}»", { title: unit.title })}
                           title={
                             running
-                              ? "Проверка идёт — дождись окончания"
-                              : "Перегенерировать по промту агента и перепроверить"
+                              ? t("Проверка идёт — дождись окончания")
+                              : t("Перегенерировать по промту агента и перепроверить")
                           }
                           onClick={() => applyMut.mutate(unit)}
                         >
@@ -873,8 +909,14 @@ export function NodeSheetCheckPanel({
                       {/* Аккордеон: ошибки, промт перегенерации, история циклов */}
                       {open ? (
                         <div className="flex flex-col gap-1.5 border-t border-white/10 px-2 py-1.5">
+                          <p className="text-[11px] font-semibold">{t("Общая оценка {score}", { score: scoreLabel(unit.score_percent) })}</p>
+                          <MechanicScores scores={unit.mechanic_scores} mechanics={data?.mechanics} />
+                          <details className="rounded border border-white/10 p-1.5">
+                            <summary className="cursor-pointer text-[11px]">{t("Варианты всех перегенераций ({n})", { n: unit.variants?.length ?? 0 })}{unit.needs_variant_approval ? <>{" · "}{t("нужно подтверждение")}</> : null}</summary>
+                            <div className="mt-1.5"><NodeCheckVariants projectId={projectId} scope={scope} unit={unit} mechanics={data?.mechanics} disabled={running || applying} /></div>
+                          </details>
                           <div>
-                            <p className="text-[10px] font-semibold text-red-200">ошибки</p>
+                            <p className="text-[10px] font-semibold text-red-200">{t("ошибки")}</p>
                             {problems.length > 0 ? (
                               <ul className="mt-0.5 list-disc space-y-0.5 pl-4 text-[10px] text-red-200/80">
                                 {problems.map((problem, i) => (
@@ -884,8 +926,8 @@ export function NodeSheetCheckPanel({
                             ) : (
                               <p className="mt-0.5 text-[10px] text-muted-foreground">
                                 {unit.verdict === "pass"
-                                  ? "Ошибок нет — карточка прошла проверку."
-                                  : "Ошибок нет (карточка ещё не проверялась)."}
+                                  ? t("Ошибок нет — карточка прошла проверку.")
+                                  : t("Ошибок нет (карточка ещё не проверялась).")}
                               </p>
                             )}
                           </div>
@@ -893,7 +935,7 @@ export function NodeSheetCheckPanel({
                           <div>
                             <div className="flex items-center justify-between gap-2">
                               <p className="text-[10px] font-semibold text-amber-200">
-                                промт для перегенерации
+                                {t("промт для перегенерации")}
                               </p>
                               <Button
                                 type="button"
@@ -901,11 +943,11 @@ export function NodeSheetCheckPanel({
                                 variant="outline"
                                 className="h-5 gap-1 px-1.5 text-[9px]"
                                 disabled={!unit.regen_prompt}
-                                title="Скопировать промт в буфер обмена"
+                                title={t("Скопировать промт в буфер обмена")}
                                 onClick={() => void copyPrompt(unit.regen_prompt ?? "")}
                               >
                                 <Copy className="h-2.5 w-2.5" />
-                                копировать
+                                {t("копировать")}
                               </Button>
                             </div>
                             {unit.regen_prompt ? (
@@ -914,14 +956,13 @@ export function NodeSheetCheckPanel({
                               </p>
                             ) : (
                               <p className="mt-0.5 text-[10px] text-muted-foreground">
-                                Агент не вернул промт — перегенерация пойдёт по исходному промту
-                                карточки.
+                                {t("Агент не вернул промт — перегенерация пойдёт по исходному промту карточки.")}
                               </p>
                             )}
                           </div>
 
                           <div>
-                            <p className="text-[10px] font-semibold">история циклов</p>
+                            <p className="text-[10px] font-semibold">{t("история циклов")}</p>
                             {history.length > 0 ? (
                               <ul className="mt-0.5 flex flex-col gap-1">
                                 {history.map((item, i) => (
@@ -931,7 +972,7 @@ export function NodeSheetCheckPanel({
                                   >
                                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                                       <span className="font-mono text-white/70">
-                                        цикл {item.cycle ?? i + 1}
+                                        {t("цикл {n}", { n: item.cycle ?? i + 1 })}
                                       </span>
                                       <span
                                         className={cn(
@@ -939,16 +980,16 @@ export function NodeSheetCheckPanel({
                                           verdictChipClass(item.verdict ?? null),
                                         )}
                                       >
-                                        {verdictLabel(item.verdict ?? null)}
+                                        {verdictLabel(item.verdict ?? null, t)}
                                       </span>
                                       {item.score != null ? (
                                         <span className="text-muted-foreground">
-                                          оценка {item.score.toFixed(2)}
+                                          {t("оценка {score}", { score: item.score.toFixed(2) })}
                                         </span>
                                       ) : null}
                                       {item.checked_at ? (
                                         <span className="text-muted-foreground">
-                                          {shortDate(item.checked_at)}
+                                          {shortDate(item.checked_at, fmt)}
                                         </span>
                                       ) : null}
                                     </div>
@@ -962,7 +1003,7 @@ export function NodeSheetCheckPanel({
                               </ul>
                             ) : (
                               <p className="mt-0.5 text-[10px] text-muted-foreground">
-                                Истории циклов нет — она появится после перегенераций.
+                                {t("Истории циклов нет — она появится после перегенераций.")}
                               </p>
                             )}
                           </div>
@@ -996,7 +1037,7 @@ export function NodeSheetCheckPanel({
  * лайтбокс с полным файлом, ←/→ листают, Esc закрывает. Скачивание — прямой
  * `download_url` (сервер отдаёт Content-Disposition: attachment).
  */
-function NodeCheckHistoryDialog({
+export function NodeCheckHistoryDialog({
   open,
   onOpenChange,
   projectId,
@@ -1004,6 +1045,7 @@ function NodeCheckHistoryDialog({
   label,
   units,
   onJumpToUnit,
+  initialUnitKey = null,
 }: {
   open: boolean;
   onOpenChange: (next: boolean) => void;
@@ -1012,10 +1054,19 @@ function NodeCheckHistoryDialog({
   label: string;
   units: NodeCheckUnit[];
   onJumpToUnit: (unitKey: string) => void;
+  /** Открыть сразу на конкретной единице (картинке), а не на всех. */
+  initialUnitKey?: string | null;
 }) {
-  const [unitFilter, setUnitFilter] = useState("");
+  const t = useT("studio");
+  const fmt = useFormat();
+  const [unitFilter, setUnitFilter] = useState(initialUnitKey ?? "");
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const lastErrorRef = useRef<string | null>(null);
+  const queryClient = useQueryClient();
+
+  useEffect(() => {
+    if (open) setUnitFilter(initialUnitKey ?? "");
+  }, [open, initialUnitKey]);
 
   const historyQ = useQuery<NodeCheckHistoryResponse>({
     queryKey: ["node-check-history", projectId, scope, unitFilter],
@@ -1027,6 +1078,26 @@ function NodeCheckHistoryDialog({
 
   const items = historyQ.data?.items ?? [];
   const total = historyQ.data?.total ?? items.length;
+
+  const selectHistory = useMutation({
+    mutationFn: (item: NodeCheckHistoryItem) =>
+      api.selectImageHistory(projectId, {
+        scope,
+        unit_key: item.unit_key,
+        image_sha256: item.image_sha256 ?? null,
+        path: item.path ?? null,
+      }),
+    onSuccess: (data) => {
+      if (data.unchanged) toast.message(t("Эта версия уже текущая"));
+      else toast.success(t("Версия из истории сделана текущей"));
+      setLightboxIndex(null);
+      void queryClient.invalidateQueries({ queryKey: ["node-check-history", projectId, scope] });
+      void queryClient.invalidateQueries({ queryKey: ["node-check", projectId, scope] });
+      void queryClient.invalidateQueries({ queryKey: ["project-assets", projectId] });
+      void queryClient.invalidateQueries({ queryKey: ["project", projectId] });
+    },
+    onError: (error) => toast.error(errorMessageFromUnknown(error)),
+  });
 
   const unitTitles = useMemo(() => {
     const map = new Map<string, string>();
@@ -1128,7 +1199,7 @@ function NodeCheckHistoryDialog({
           <DialogHeader>
             <DialogTitle className="flex items-center gap-1.5 text-sm">
               <History className="h-4 w-4" />
-              История референсов: {label}
+              {t("История референсов: {label}", { label })}
             </DialogTitle>
           </DialogHeader>
 
@@ -1136,17 +1207,17 @@ function NodeCheckHistoryDialog({
             {/* Фильтр по единице + обновление + счётчики */}
             <div className="flex flex-wrap items-center gap-1.5">
               <label className="flex items-center gap-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">
-                единица
+                {t("единица")}
                 <select
                   value={unitFilter}
-                  aria-label="Фильтр истории по единице ноды"
+                  aria-label={t("Фильтр истории по единице ноды")}
                   className="h-7 max-w-[260px] rounded-lg border border-white/10 bg-black/40 px-2 text-[11px] normal-case tracking-normal text-white"
                   onChange={(event) => {
                     setUnitFilter(event.target.value);
                     setLightboxIndex(null);
                   }}
                 >
-                  <option value="">все ({unitOptions.length})</option>
+                  <option value="">{t("все ({n})", { n: unitOptions.length })}</option>
                   {unitOptions.map(([key, title]) => (
                     <option key={key} value={key}>
                       {key} — {title}
@@ -1155,7 +1226,9 @@ function NodeCheckHistoryDialog({
                 </select>
               </label>
               <span className="text-[10px] text-muted-foreground">
-                {historyQ.isLoading ? "загружаем…" : `${items.length} из ${total}`}
+                {historyQ.isLoading
+                  ? t("загружаем…")
+                  : t("{shown} из {total}", { shown: items.length, total })}
               </span>
               <Button
                 type="button"
@@ -1164,20 +1237,20 @@ function NodeCheckHistoryDialog({
                 className="ml-auto h-7 gap-1 px-2 text-[11px]"
                 disabled={historyQ.isFetching}
                 onClick={() => void historyQ.refetch()}
-                title="Обновить историю референсов"
+                title={t("Обновить историю референсов")}
               >
                 {historyQ.isFetching ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <RefreshCw className="h-3.5 w-3.5" />
                 )}
-                обновить
+                {t("обновить")}
               </Button>
             </div>
 
             {historyQ.isError ? (
               <p className="rounded-lg border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-[11px] text-destructive">
-                Не удалось прочитать историю: {errorMessageFromUnknown(historyQ.error)}
+                {t("Не удалось прочитать историю: {err}", { err: errorMessageFromUnknown(historyQ.error) })}
               </p>
             ) : null}
 
@@ -1193,8 +1266,8 @@ function NodeCheckHistoryDialog({
             ) : items.length === 0 ? (
               <p className="rounded-lg border border-border px-2 py-3 text-center text-[11px] text-muted-foreground">
                 {unitFilter
-                  ? "У этой единицы референсов пока нет."
-                  : "Референсов пока нет — они появятся после генерации или перегенерации карточек."}
+                  ? t("У этой единицы референсов пока нет.")
+                  : t("Референсов пока нет — они появятся после генерации или перегенерации карточек.")}
               </p>
             ) : (
               <div className="flex flex-col gap-3">
@@ -1204,7 +1277,7 @@ function NodeCheckHistoryDialog({
                       <button
                         type="button"
                         className="font-mono text-[11px] text-amber-200 hover:underline"
-                        title="Показать эту карточку в панели проверки"
+                        title={t("Показать эту карточку в панели проверки")}
                         onClick={() => onJumpToUnit(unitKey)}
                       >
                         {unitKey}
@@ -1216,7 +1289,8 @@ function NodeCheckHistoryDialog({
                         {unitTitles.get(unitKey) ?? groupItems[0]?.code ?? ""}
                       </span>
                       <span className="text-[10px] text-muted-foreground">
-                        · {groupItems.length} {refsWord(groupItems.length)}
+                        {" · "}{groupItems.length}{" "}
+                        {t(fmt.plural(groupItems.length, { one: "референс", few: "референса", many: "референсов", other: "референсов" }))}
                       </span>
                     </div>
                     <div className="grid grid-cols-2 gap-2 min-[520px]:grid-cols-3 min-[820px]:grid-cols-4">
@@ -1230,13 +1304,13 @@ function NodeCheckHistoryDialog({
                             <button
                               type="button"
                               className="block w-full"
-                              title="Открыть крупно"
-                              aria-label={`Открыть крупно ${item.unit_key} ${item.code}`}
+                              title={t("Открыть крупно")}
+                              aria-label={t("Открыть крупно {unit} {code}", { unit: item.unit_key, code: item.code })}
                               onClick={() => setLightboxIndex(flatIndex >= 0 ? flatIndex : null)}
                             >
                               {item.exists === false ? (
                                 <span className="flex h-24 w-full items-center justify-center text-[10px] text-amber-300">
-                                  файла нет
+                                  {t("файла нет")}
                                 </span>
                               ) : (
                                 <img
@@ -1251,14 +1325,18 @@ function NodeCheckHistoryDialog({
                               href={item.download_url ?? item.full_url ?? item.url}
                               download
                               className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded border border-white/20 bg-black/70 text-white/80 hover:bg-black/90 hover:text-white"
-                              title="Скачать референс"
-                              aria-label={`Скачать референс ${item.code}`}
+                              title={t("Скачать референс")}
+                              aria-label={t("Скачать референс {code}", { code: item.code })}
                             >
                               <Download className="h-3 w-3" />
                             </a>
-                            {item.archived ? (
+                            {item.active ? (
+                              <span className="absolute left-1 top-1 rounded border border-emerald-400/50 bg-emerald-600/80 px-1 text-[9px] leading-4 text-white">
+                                {t("текущая")}
+                              </span>
+                            ) : item.archived ? (
                               <span className="absolute left-1 top-1 rounded border border-white/20 bg-black/70 px-1 text-[9px] leading-4 text-white/70">
-                                архив
+                                {t("архив")}
                               </span>
                             ) : null}
                             <div className="px-1.5 py-1">
@@ -1267,7 +1345,7 @@ function NodeCheckHistoryDialog({
                                   className="truncate text-[10px] text-white/70"
                                   title={item.created_at ?? undefined}
                                 >
-                                  {historyWhen(item)}
+                                  {historyWhen(item, fmt, t)}
                                 </span>
                                 {item.verdict ? (
                                   <span
@@ -1276,14 +1354,14 @@ function NodeCheckHistoryDialog({
                                       verdictChipClass(item.verdict),
                                     )}
                                   >
-                                    {verdictLabel(item.verdict)}
+                                    {verdictLabel(item.verdict, t)}
                                   </span>
                                 ) : null}
                               </div>
                               <div className="flex items-center justify-between gap-1 text-[9px] text-muted-foreground">
-                                <span>{formatSize(item.size)}</span>
+                                <span>{formatSize(item.size, t)}</span>
                                 {item.score != null ? (
-                                  <span>оценка {item.score.toFixed(2)}</span>
+                                  <span>{t("оценка {score}", { score: item.score.toFixed(2) })}</span>
                                 ) : null}
                               </div>
                               <p
@@ -1292,6 +1370,31 @@ function NodeCheckHistoryDialog({
                               >
                                 {item.code}
                               </p>
+                              {item.source || historyUpload(item) ? (
+                                <p
+                                  className="truncate text-[9px] text-white/50"
+                                  title={historyUpload(item) || undefined}
+                                >
+                                  {historySourceLabel(item.source, t)}
+                                  {historyUpload(item)
+                                    ? `${item.source ? " · " : ""}${historyUpload(item)}`
+                                    : ""}
+                                </p>
+                              ) : null}
+                              {item.selectable !== false && !item.active ? (
+                                <button
+                                  type="button"
+                                  className="mt-1 flex w-full items-center justify-center rounded border border-emerald-400/40 bg-emerald-500/10 px-1.5 py-1 text-[9px] text-emerald-100 hover:bg-emerald-500/20 disabled:opacity-50"
+                                  disabled={selectHistory.isPending}
+                                  title={t("Сделать эту версию текущей картинкой ноды")}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    selectHistory.mutate(item);
+                                  }}
+                                >
+                                  {t("сделать текущей")}
+                                </button>
+                              ) : null}
                             </div>
                           </div>
                         );
@@ -1310,33 +1413,58 @@ function NodeCheckHistoryDialog({
             <div
               role="dialog"
               aria-modal="true"
-              aria-label={`Просмотр референса ${current.unit_key} ${current.code}`}
+              aria-label={t("Просмотр референса {unit} {code}", { unit: current.unit_key, code: current.code })}
               // Radix держит body {pointer-events:none}: без явного auto портал не кликается.
               style={{ pointerEvents: "auto" }}
               className="fixed inset-0 z-[10130] flex flex-col bg-black/95"
             >
               <div className="flex flex-wrap items-center gap-2 px-3 py-2">
                 <span className="min-w-0 flex-1 truncate text-[11px] text-white/80">
-                  {current.unit_key} · {current.code} · {historyWhen(current)}
-                  {current.archived ? " · архив" : ""} · {formatSize(current.size)}
-                  {current.checked_at ? ` · проверен ${shortDate(current.checked_at)}` : ""}
+                  {current.unit_key} · {current.code} · {historyWhen(current, fmt, t)}
+                  {current.active
+                    ? ` · ${t("текущая")}`
+                    : current.archived
+                      ? ` · ${t("архив")}`
+                      : ""}
+                  {current.source ? ` · ${historySourceLabel(current.source, t)}` : ""}
+                  {historyUpload(current) ? ` · ${historyUpload(current)}` : ""}
+                  {" · "}{formatSize(current.size, t)}
+                  {current.checked_at ? ` · ${t("проверен {date}", { date: shortDate(current.checked_at, fmt) })}` : ""}
                 </span>
+                {current.selectable !== false && !current.active ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 gap-1 px-2 text-[11px]"
+                    disabled={selectHistory.isPending}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      selectHistory.mutate(current);
+                    }}
+                  >
+                    {selectHistory.isPending ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : null}
+                    {t("сделать текущей")}
+                  </Button>
+                ) : null}
                 <a
                   href={current.download_url ?? current.full_url ?? current.url}
                   download
                   className="flex h-7 items-center gap-1 rounded-md border border-white/20 px-2 text-[11px] text-white/80 hover:border-white/40 hover:text-white"
-                  title="Скачать референс"
+                  title={t("Скачать референс")}
                 >
                   <Download className="h-3.5 w-3.5" />
-                  скачать
+                  {t("скачать")}
                 </a>
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
                   className="h-7 w-7 p-0"
-                  aria-label="Закрыть просмотр"
-                  title="Закрыть (Esc)"
+                  aria-label={t("Закрыть просмотр")}
+                  title={t("Закрыть (Esc)")}
                   onClick={() => setLightboxIndex(null)}
                 >
                   <X className="h-3.5 w-3.5" />
@@ -1351,8 +1479,8 @@ function NodeCheckHistoryDialog({
                   <button
                     type="button"
                     className="absolute left-2 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-white/20 bg-black/60 text-white/80 hover:bg-black/80 hover:text-white"
-                    aria-label="Предыдущий референс"
-                    title="Предыдущий (←)"
+                    aria-label={t("Предыдущий референс")}
+                    title={t("Предыдущий (←)")}
                     onClick={(event) => {
                       event.stopPropagation();
                       stepLightbox(-1);
@@ -1371,8 +1499,8 @@ function NodeCheckHistoryDialog({
                   <button
                     type="button"
                     className="absolute right-2 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full border border-white/20 bg-black/60 text-white/80 hover:bg-black/80 hover:text-white"
-                    aria-label="Следующий референс"
-                    title="Следующий (→)"
+                    aria-label={t("Следующий референс")}
+                    title={t("Следующий (→)")}
                     onClick={(event) => {
                       event.stopPropagation();
                       stepLightbox(1);
@@ -1384,9 +1512,9 @@ function NodeCheckHistoryDialog({
               </div>
 
               <div className="px-3 pb-2 text-center text-[10px] text-white/45">
-                {(lightboxIndex ?? 0) + 1} / {flat.length} · ← → листать · Esc закрыть
+                {(lightboxIndex ?? 0) + 1} / {flat.length}{" · ← → "}{t("листать")}{" · Esc "}{t("закрыть")}
                 {current.prompt
-                  ? ` · промт ${current.prompt_chars ?? current.prompt.length} симв.`
+                  ? ` · ${t("промт {n} симв.", { n: current.prompt_chars ?? current.prompt.length })}`
                   : ""}
               </div>
             </div>,

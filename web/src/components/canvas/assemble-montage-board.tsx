@@ -38,6 +38,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useFormat, useT } from "@/i18n/provider";
 import {
   api,
   subscribeWS,
@@ -95,6 +96,8 @@ import {
   type CoverageMenuGroup,
 } from "@/components/canvas/montage-scene-cells";
 import { FrameRefsStrip } from "@/components/canvas/montage-frame-refs";
+import { FrameRefsCorner } from "@/components/canvas/montage-frame-refs-window";
+import { refsForImage } from "@/lib/montage-image-refs";
 import { MontageVariablesPanel } from "@/components/canvas/montage-variables-panel";
 import { useMontagePlacements, applyPlacements } from "@/lib/montage-placement";
 import {
@@ -228,11 +231,28 @@ type ShotPromptState = {
   initialText: string;
 } | null;
 
+/** «Редакция рассуждением» для шота: инструкция + переген ровно этого шота. */
+type ShotAiChangeState = {
+  frameNumber: number;
+  shotId: string;
+  initialText?: string;
+} | null;
+
 type AiChangeModalState = {
   kind: "image" | "video";
   frameNumber: number;
   shot: 1 | 2;
   initialText?: string;
+  reasoning?: boolean;
+} | null;
+
+/** «Описание изменения»: инструкция и актуальный промт выбранного слота. */
+type FreeDescribeModalState = {
+  frameNumber: number;
+  shot: 1 | 2;
+  shotId?: string;
+  slot?: "parent";
+  prompt: string;
 } | null;
 
 function trimKey(frameNumber: number, shot: 1 | 2): string {
@@ -241,9 +261,16 @@ function trimKey(frameNumber: number, shot: 1 | 2): string {
 
 /** Ключ слота: image → `N:imageS`, video → `N:S`. */
 function slotKeyFromOp(
-  op: Pick<MontagePendingOp, "type" | "frame_number" | "shot" | "slot">,
+  op: Pick<MontagePendingOp, "type" | "frame_number" | "shot" | "shot_id" | "slot">,
 ): string {
   const t = String(op.type || "");
+  if (
+    t === "image_regen_shot" ||
+    t === "image_ai_change_shot" ||
+    (t === "image_free_describe" && op.shot_id)
+  ) {
+    return `${op.frame_number}:shot:${op.shot_id || ""}`;
+  }
   if (t === "coverage_plan") return `${op.frame_number}:plan`;
   if (t === "coverage_action") return `${op.frame_number}:action`;
   if (t === "coverage_angle") return `${op.frame_number}:angle`;
@@ -271,22 +298,6 @@ function slotKeyFromOp(
 /** Один живой тост очереди вместо стопки на каждый клик по чипу. */
 const QUEUE_TOAST_ID = "montage-queue";
 
-function editsWord(n: number): string {
-  const ones = n % 10;
-  const tens = n % 100;
-  if (ones === 1 && tens !== 11) return "правка";
-  if (ones >= 2 && ones <= 4 && (tens < 10 || tens > 20)) return "правки";
-  return "правок";
-}
-
-function framesWord(n: number): string {
-  const ones = n % 10;
-  const tens = n % 100;
-  if (ones === 1 && tens !== 11) return "кадр";
-  if (ones >= 2 && ones <= 4 && (tens < 10 || tens > 20)) return "кадра";
-  return "кадров";
-}
-
 function toastQueued(text: string): void {
   toast.message(text, { id: QUEUE_TOAST_ID });
 }
@@ -295,8 +306,19 @@ function opSelectKey(op: MontagePendingOp): string {
   return montageOpSelectKey(op);
 }
 
-function describePendingOp(op: MontagePendingOp): string {
-  const n = op.shot === 2 ? `#${op.frame_number}.2` : `#${op.frame_number}`;
+function describePendingOp(
+  op: MontagePendingOp,
+  tr: ReturnType<typeof useT>,
+): string {
+  const n =
+    (op.type === "image_regen_shot" ||
+      op.type === "image_ai_change_shot" ||
+      op.type === "image_free_describe") &&
+    op.shot_id
+      ? `#${op.frame_number} · ${op.shot_id}`
+      : op.shot === 2
+        ? `#${op.frame_number}.2`
+        : `#${op.frame_number}`;
   const value =
     op.sense ||
     op.visual_type ||
@@ -343,12 +365,29 @@ function describePendingOp(op: MontagePendingOp): string {
     image_regen: "переген картинки",
     image_regen_prompt: "промт картинки",
     image_regen_correction: "правка картинки",
-    image_ai_change: op.instruction ? "ИИзменение по тексту" : "ИИзменение картинки",
+    image_regen_shot: "переген картинки шота",
+    image_ai_change_shot: op.instruction
+      ? "Редакция рассуждением шота по тексту"
+      : "Редакция рассуждением шота",
+    image_ai_change: op.reasoning
+      ? op.instruction
+        ? "Редакция рассуждением по тексту"
+        : "Редакция рассуждением картинки"
+      : op.instruction
+        ? "ИИзменение по тексту"
+        : "ИИзменение картинки",
+    image_free_describe: "Описание изменения",
     video_regen: "переген видео",
     video_regen_prompt: "промт видео",
-    video_ai_change: op.instruction ? "ИИзменение видео по тексту" : "ИИзменение видео",
+    video_ai_change: op.reasoning
+      ? op.instruction
+        ? "Редакция рассуждением видео по тексту"
+        : "Редакция рассуждением видео"
+      : op.instruction
+        ? "ИИзменение видео по тексту"
+        : "ИИзменение видео",
   };
-  const title = labels[op.type] || op.type;
+  const title = tr(labels[op.type] || op.type);
   return value ? `${n} · ${title}: ${value}` : `${n} · ${title}`;
 }
 
@@ -627,6 +666,7 @@ function PromptModalBody({
   onSubmit: (text: string) => void;
   busy: boolean;
 }) {
+  const tr = useT("canvas-results");
   const [text, setText] = useState(state.initialText);
 
   return createPortal(
@@ -640,18 +680,18 @@ function PromptModalBody({
       >
         <h3 className="text-sm font-semibold">{state.title}</h3>
         <p className="mt-1 text-[11px] text-muted-foreground">
-          Исходный промт кадра — отредактируйте и поставьте в очередь.
+          {tr("Исходный промт кадра — отредактируйте и поставьте в очередь.")}
         </p>
         <textarea
           className="mt-3 min-h-[160px] w-full rounded-lg border border-white/15 bg-black/30 p-3 text-sm"
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Промт исходника не найден — вставьте текст вручную…"
+          placeholder={tr("Промт исходника не найден — вставьте текст вручную…")}
           autoFocus
         />
         <div className="mt-3 flex justify-end gap-2">
           <Button type="button" variant="outline" size="sm" onClick={onClose} disabled={busy}>
-            Отмена
+            {tr("Отмена")}
           </Button>
           <Button
             type="button"
@@ -659,7 +699,7 @@ function PromptModalBody({
             disabled={busy || !text.trim()}
             onClick={() => onSubmit(text.trim())}
           >
-            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : "В очередь"}
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : tr("В очередь")}
           </Button>
         </div>
       </div>
@@ -688,6 +728,24 @@ function lastAiInstruction(
   return "";
 }
 
+function lastShotAiInstruction(
+  ops: MontagePendingOp[],
+  frameNumber: number,
+  shotId: string,
+): string {
+  for (let i = ops.length - 1; i >= 0; i -= 1) {
+    const op = ops[i];
+    if (
+      op.type === "image_ai_change_shot" &&
+      op.frame_number === frameNumber &&
+      String(op.shot_id || "") === shotId
+    ) {
+      return String(op.instruction || "").trim();
+    }
+  }
+  return "";
+}
+
 function AiChangeModal({
   state,
   onClose,
@@ -699,12 +757,19 @@ function AiChangeModal({
   onAutomatic: (text: string) => void;
   onWithText: (text: string) => void;
 }) {
+  const tr = useT("canvas-results");
   const [text, setText] = useState(state?.initialText ?? "");
   useEffect(() => {
     setText(state?.initialText ?? "");
-  }, [state?.kind, state?.frameNumber, state?.shot, state?.initialText]);
+  }, [
+    state?.kind,
+    state?.frameNumber,
+    state?.shot,
+    state?.initialText,
+    state?.reasoning,
+  ]);
   if (!state) return null;
-  const kindLabel = state.kind === "image" ? "изображение" : "видео";
+  const kindLabel = state.kind === "image" ? tr("изображение") : tr("видео");
   return createPortal(
     <div
       className="fixed inset-0 z-[10110] flex items-center justify-center bg-black/70 p-4"
@@ -715,23 +780,33 @@ function AiChangeModal({
         onMouseDown={(e) => e.stopPropagation()}
       >
         <h3 className="text-sm font-semibold">
-          ИИзменение · кадр #{state.frameNumber} · {kindLabel} {state.shot}
+          {state.reasoning
+            ? tr("Редакция рассуждением · кадр #{n} · {kind} {shot}", {
+                n: state.frameNumber,
+                kind: kindLabel,
+                shot: state.shot,
+              })
+            : tr("ИИзменение · кадр #{n} · {kind} {shot}", {
+                n: state.frameNumber,
+                kind: kindLabel,
+                shot: state.shot,
+              })}
         </h3>
         <p className="mt-1 text-[11px] text-muted-foreground">
-          Автоматически — агент картинок пишет промт по карточке и закадру, как
-          сейчас. Если в окне есть текст — агент обрабатывает его и из этого
-          получается промт генерации.
+          {state.reasoning
+            ? tr("Редакция рассуждением: модель с повышенным уровнем рассуждений перепишет промт по карточке и закадру. Если в окне есть текст — учтёт его. Правка уйдёт в очередь.")
+            : tr("Автоматически — агент картинок пишет промт по карточке и закадру, как сейчас. Если в окне есть текст — агент обрабатывает его и из этого получается промт генерации.")}
         </p>
         <textarea
           className="mt-3 min-h-[140px] w-full rounded-lg border border-white/15 bg-black/30 p-3 text-sm"
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Пусто = автоматически. Или напишите, что изменить: крупнее руки, холодный свет…"
+          placeholder={tr("Пусто = автоматически. Или напишите, что изменить: крупнее руки, холодный свет…")}
           autoFocus
         />
         <div className="mt-3 flex flex-wrap justify-end gap-2">
           <Button type="button" variant="outline" size="sm" onClick={onClose}>
-            Отмена
+            {tr("Отмена")}
           </Button>
           <Button
             type="button"
@@ -739,7 +814,7 @@ function AiChangeModal({
             size="sm"
             onClick={() => onAutomatic(text.trim())}
           >
-            Автоматически
+            {tr("Автоматически")}
           </Button>
           <Button
             type="button"
@@ -747,7 +822,92 @@ function AiChangeModal({
             disabled={!text.trim()}
             onClick={() => onWithText(text.trim())}
           >
-            По тексту
+            {tr("По тексту")}
+          </Button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+function FreeDescribeModal({
+  state,
+  busy,
+  onClose,
+  onSubmit,
+}: {
+  state: FreeDescribeModalState;
+  busy?: boolean;
+  onClose: () => void;
+  onSubmit: (text: string) => void;
+}) {
+  const tr = useT("canvas-results");
+  const [text, setText] = useState("");
+  useEffect(() => {
+    setText("");
+  }, [state?.frameNumber, state?.shot, state?.shotId, state?.slot]);
+  if (!state) return null;
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[10110] flex items-center justify-center bg-black/70 p-4"
+      onMouseDown={onClose}
+    >
+      <div
+        className="w-full max-w-3xl rounded-xl border border-white/15 bg-card p-4 shadow-xl"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <h3 className="text-sm font-semibold">
+          {state.shotId
+            ? tr("Описание изменения · шот {shotId} · кадр #{n}", {
+                shotId: state.shotId,
+                n: state.frameNumber,
+              })
+            : tr("Описание изменения · кадр #{n} · изображение {shot}", {
+                n: state.frameNumber,
+                shot: state.shot,
+              })}
+        </h3>
+        <p className="mt-1 text-[11px] text-muted-foreground">
+          {tr("GPT 6.1 обновит актуальный промт с учётом описания и текущих референсов. Референсы сохраняются, если вы не указали иное.")}
+        </p>
+        <div className="mt-3 grid gap-3 md:grid-cols-2">
+          <div className="flex min-w-0 flex-col">
+            <div className="mb-1 text-[11px] font-medium text-muted-foreground">
+              {tr("Ваше описание")}
+            </div>
+            <textarea
+              className="min-h-[220px] w-full rounded-lg border border-white/15 bg-black/30 p-3 text-sm"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder={tr("Например: крупнее лицо героя, холодный свет из окна, дождь за стеклом…")}
+              autoFocus
+            />
+          </div>
+          <div className="flex min-w-0 flex-col">
+            <div className="mb-1 text-[11px] font-medium text-muted-foreground">
+              {tr("Текущий промт (будет переписан)")}
+            </div>
+            <div className="max-h-[260px] min-h-[220px] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-white/15 bg-black/20 p-3 text-xs leading-relaxed">
+              {state.prompt ||
+                tr("Промта пока нет — LLM напишет его с нуля по описанию и мастерпромту.")}
+            </div>
+          </div>
+        </div>
+        <p className="mt-2 text-[11px] text-muted-foreground">
+          {tr("Описание попадёт в очередь. После «Применить правки» GPT 6.1 перепишет актуальный промт, затем изображение перегенерируется.")}
+        </p>
+        <div className="mt-3 flex flex-wrap justify-end gap-2">
+          <Button type="button" variant="outline" size="sm" onClick={onClose}>
+            {tr("Отмена")}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            disabled={!text.trim() || busy}
+            onClick={() => onSubmit(text.trim())}
+          >
+            {tr("В очередь")}
           </Button>
         </div>
       </div>
@@ -1058,13 +1218,18 @@ function SceneBackgroundCell({
   tall?: boolean;
   tallAspect?: string | null;
 }) {
+  const tr = useT("canvas-results");
+  const fmt = useFormat();
   const bg = frames.find((fr) => fr.background_ref)?.background_ref ?? null;
   if (!bg) {
     return <span className="block text-[10px] text-muted-foreground/30">—</span>;
   }
   const mediaBox = tall ? tallMediaStyle(tallAspect) : undefined;
   return (
-    <figure className="w-full min-w-0" title={`${bg.name} · кадров в сцене: ${frames.length}`}>
+    <figure
+      className="w-full min-w-0"
+      title={tr("{name} · кадров в сцене: {count}", { name: bg.name, count: frames.length })}
+    >
       {bg.image_url ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
@@ -1089,7 +1254,17 @@ function SceneBackgroundCell({
       )}
       <figcaption className="mt-1 flex items-center justify-between gap-2 text-[10px] text-muted-foreground/70">
         <span className="truncate font-mono">{bg.name}</span>
-        <span className="shrink-0 text-muted-foreground/50">{frames.length} кадр(ов)</span>
+        <span className="shrink-0 text-muted-foreground/50">
+          {tr(
+            fmt.plural(frames.length, {
+              one: "{count} кадр",
+              few: "{count} кадра",
+              many: "{count} кадров",
+              other: "{count} кадров",
+            }),
+            { count: frames.length },
+          )}
+        </span>
       </figcaption>
     </figure>
   );
@@ -1105,12 +1280,13 @@ function RowGrip({
   active: boolean;
   onStart: (rowKey: string, event: ReactMouseEvent<HTMLElement>) => void;
 }) {
+  const tr = useT("canvas-results");
   return (
     <span
       role="button"
       tabIndex={0}
-      aria-label="Перетащить строку"
-      title="Потяни, чтобы поднять/опустить строку"
+      aria-label={tr("Перетащить строку")}
+      title={tr("Потяни, чтобы поднять/опустить строку")}
       onMouseDown={(event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -1136,11 +1312,12 @@ function RowResizer({
   onMouseDown: (event: ReactMouseEvent<HTMLElement>) => void;
   onReset: () => void;
 }) {
+  const tr = useT("canvas-results");
   return (
     <span
       role="separator"
-      aria-label="Высота строки"
-      title="Потяни вниз/вверх: высота строки · двойной клик — сброс"
+      aria-label={tr("Высота строки")}
+      title={tr("Потяни вниз/вверх: высота строки · двойной клик — сброс")}
       onMouseDown={onMouseDown}
       onDoubleClick={onReset}
       className={cn(
@@ -1205,6 +1382,7 @@ function InsertGutter({
   mergeDisabled?: boolean;
   gap?: "scene" | "shot";
 }) {
+  const tr = useT("canvas-results");
   const scene = gap === "scene";
   const plusBtn = (
     <button
@@ -1237,7 +1415,7 @@ function InsertGutter({
       {onMerge ? (
         <button
           type="button"
-          title={mergeLabel || "Объединить ячейки в одну сцену"}
+          title={mergeLabel || tr("Объединить ячейки в одну сцену")}
           disabled={mergeDisabled}
           onClick={onMerge}
           className="flex h-6 w-6 items-center justify-center rounded-md text-white/45 transition hover:bg-[rgba(209,254,23,0.2)] hover:text-[rgba(209,254,23,1)] disabled:opacity-40"
@@ -1294,6 +1472,7 @@ function VoiceoverCell({
   unusedAfter?: string;
   unusedBetween?: string[];
 }) {
+  const tr = useT("canvas-results");
   const source = voiceoverForFrame(frame);
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(source);
@@ -1347,7 +1526,7 @@ function VoiceoverCell({
               setEditing(false);
             }}
           >
-            Отмена
+            {tr("Отмена")}
           </Button>
           <Button
             type="button"
@@ -1356,7 +1535,7 @@ function VoiceoverCell({
             disabled={saving || busy}
             onClick={() => void save()}
           >
-            {saving ? <Loader2 className="h-3 w-3 animate-spin" /> : "Сохранить"}
+            {saving ? <Loader2 className="h-3 w-3 animate-spin" /> : tr("Сохранить")}
           </Button>
         </div>
       </div>
@@ -1376,11 +1555,11 @@ function VoiceoverCell({
       <button
         type="button"
         className="min-w-0 w-full whitespace-pre-wrap text-left text-xs leading-snug text-foreground/90 hover:text-white"
-        title="Клик — править закадр"
+        title={tr("Клик — править закадр")}
         disabled={busy}
         onClick={() => setEditing(true)}
       >
-        {source || <span className="text-muted-foreground">— добавить закадр</span>}
+        {source || <span className="text-muted-foreground">— {tr("добавить закадр")}</span>}
       </button>
       </div>
       <button
@@ -1391,12 +1570,12 @@ function VoiceoverCell({
             ? "text-amber-200 hover:bg-amber-500/15"
             : "text-white/30 hover:bg-rose-500/15 hover:text-rose-200",
         )}
-        title={frame.удалён ? "Вернуть кадр в ленту" : "Удалить кадр"}
+        title={frame.удалён ? tr("Вернуть кадр в ленту") : tr("Удалить кадр")}
         disabled={busy}
         onClick={onDelete}
       >
         {frame.удалён ? (
-          <span className="px-0.5 text-[10px] font-semibold">вернуть</span>
+          <span className="px-0.5 text-[10px] font-semibold">{tr("вернуть")}</span>
         ) : (
           <Trash2 className="h-3.5 w-3.5" />
         )}
@@ -1416,6 +1595,7 @@ function AddFrameModal({
   onClose: () => void;
   onSubmit: (voiceover: string) => void;
 }) {
+  const tr = useT("canvas-results");
   const [text, setText] = useState("");
   return createPortal(
     <div
@@ -1426,21 +1606,22 @@ function AddFrameModal({
         className="w-full max-w-md rounded-xl border border-white/15 bg-card p-4 shadow-xl"
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <h3 className="text-sm font-semibold">Новая сцена {afterLabel}</h3>
+        <h3 className="text-sm font-semibold">
+          {tr("Новая сцена {label}", { label: afterLabel })}
+        </h3>
         <p className="mt-1 text-[11px] text-muted-foreground">
-          Это новая ячейка закадра, не шот внутри текущей сцены. Шот внутри
-          сцены — плюс справа от номера кадра.
+          {tr("Это новая ячейка закадра, не шот внутри текущей сцены. Шот внутри сцены — плюс справа от номера кадра.")}
         </p>
         <textarea
           className="mt-3 min-h-[88px] w-full rounded-lg border border-white/15 bg-black/30 p-3 text-sm"
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Закадр новой ячейки (можно пусто)"
+          placeholder={tr("Закадр новой ячейки (можно пусто)")}
           autoFocus
         />
         <div className="mt-3 flex justify-end gap-2">
           <Button type="button" variant="outline" size="sm" onClick={onClose} disabled={busy}>
-            Отмена
+            {tr("Отмена")}
           </Button>
           <Button
             type="button"
@@ -1448,7 +1629,7 @@ function AddFrameModal({
             disabled={busy}
             onClick={() => onSubmit(text.trim())}
           >
-            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : "Добавить"}
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : tr("Добавить")}
           </Button>
         </div>
       </div>
@@ -1463,13 +1644,14 @@ function MontageExtrasPopover({
 }: {
   projectId: number | null | undefined;
 }) {
+  const tr = useT("canvas-results");
   const [open, setOpen] = useState(false);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button type="button" size="sm" variant="outline" className="h-9 gap-1.5 text-xs">
           <Settings2 className="h-4 w-4" />
-          Доп. функции
+          {tr("Доп. функции")}
         </Button>
       </PopoverTrigger>
       <PopoverContent
@@ -1478,14 +1660,14 @@ function MontageExtrasPopover({
       >
         {open ? (
           <>
-            <h3 className="mb-3 text-sm font-semibold">Настройки сборки</h3>
+            <h3 className="mb-3 text-sm font-semibold">{tr("Настройки сборки")}</h3>
             {projectId != null ? (
               <>
                 <MontageMediaExtras
                   onVoiceUpload={async (file) => {
                     try {
                       await api.uploadMontageVoice(projectId, file);
-                      toast.success("Озвучка загружена → audio/voice_full.*");
+                      toast.success(tr("Озвучка загружена → audio/voice_full.*"));
                     } catch (e) {
                       toast.error(errorMessageFromUnknown(e));
                     }
@@ -1493,7 +1675,7 @@ function MontageExtrasPopover({
                   onMusicUpload={async (file) => {
                     try {
                       await api.uploadMontageMusic(projectId, file);
-                      toast.success("Музыка загружена → music/bgm.*");
+                      toast.success(tr("Музыка загружена → music/bgm.*"));
                     } catch (e) {
                       toast.error(errorMessageFromUnknown(e));
                     }
@@ -1502,7 +1684,7 @@ function MontageExtrasPopover({
                 <NodeStepParamsPanel projectId={projectId} nodeType="assemble" />
               </>
             ) : (
-              <p className="text-xs text-muted-foreground">Проект не выбран</p>
+              <p className="text-xs text-muted-foreground">{tr("Проект не выбран")}</p>
             )}
           </>
         ) : null}
@@ -1518,15 +1700,16 @@ function MontageMediaExtras({
   onVoiceUpload: (file: File) => void;
   onMusicUpload: (file: File) => void;
 }) {
+  const tr = useT("canvas-results");
   const voiceRef = useRef<HTMLInputElement>(null);
   const musicRef = useRef<HTMLInputElement>(null);
 
   return (
     <div className="mb-4 space-y-2 rounded-lg border border-white/10 bg-black/20 p-3">
-      <p className="text-xs font-medium text-foreground">Замена озвучки и музыки</p>
+      <p className="text-xs font-medium text-foreground">{tr("Замена озвучки и музыки")}</p>
       <p className="text-[11px] leading-snug text-muted-foreground">
-        Сохраняются как <code className="text-[10px]">audio/voice_full.*</code> и{" "}
-        <code className="text-[10px]">music/bgm.*</code> (имена для монтажа).
+        {tr("Сохраняются как")} <code className="text-[10px]">audio/voice_full.*</code>{" "}
+        {tr("и")} <code className="text-[10px]">music/bgm.*</code> {tr("(имена для монтажа).")}
       </p>
       <div className="flex flex-wrap gap-2">
         <Button
@@ -1537,7 +1720,7 @@ function MontageMediaExtras({
           onClick={() => voiceRef.current?.click()}
         >
           <Upload className="mr-1 h-3.5 w-3.5" />
-          Голос с компьютера
+          {tr("Голос с компьютера")}
         </Button>
         <Button
           type="button"
@@ -1547,7 +1730,7 @@ function MontageMediaExtras({
           onClick={() => musicRef.current?.click()}
         >
           <Upload className="mr-1 h-3.5 w-3.5" />
-          Музыка с компьютера
+          {tr("Музыка с компьютера")}
         </Button>
       </div>
       <input
@@ -1592,6 +1775,7 @@ function MediaLightbox({
     return () => window.removeEventListener("keydown", onKey);
   }, [preview, onClose]);
 
+  const tr = useT("canvas-results");
   if (!preview) return null;
 
   return createPortal(
@@ -1603,7 +1787,7 @@ function MediaLightbox({
         type="button"
         className="absolute right-4 top-4 rounded-full bg-black/60 p-2 text-white hover:bg-black/80"
         onClick={onClose}
-        aria-label="Закрыть просмотр"
+        aria-label={tr("Закрыть просмотр")}
       >
         <X className="h-5 w-5" />
       </button>
@@ -1642,6 +1826,7 @@ const MediaActionBar = memo(function MediaActionBar({
   onRegen,
   onEditPrompt,
   onAiChange,
+  onFreeDescribe,
   onRegenWithCorrection,
   onDelete,
   onUpload,
@@ -1654,7 +1839,9 @@ const MediaActionBar = memo(function MediaActionBar({
   actions?: { label: string; action: () => void }[];
   onRegen: () => void;
   onEditPrompt: () => void;
-  onAiChange: () => void;
+  onAiChange: (mode?: "reasoning") => void;
+  /** «Описание изменения» — только для картинок. */
+  onFreeDescribe?: () => void;
   onRegenWithCorrection?: () => void;
   onDelete: () => void;
   onUpload: (file: File) => void;
@@ -1663,19 +1850,25 @@ const MediaActionBar = memo(function MediaActionBar({
   swapSelected?: boolean;
   swapBusy?: boolean;
 }) {
+  const tr = useT("canvas-results");
   const inputRef = useRef<HTMLInputElement>(null);
   const imageActions = [
-    { label: "Перегенерация без редакции", action: onRegen },
-    { label: "Редактировать промт", action: onEditPrompt },
-    { label: "ИИзменение", action: onAiChange },
+    { label: tr("Перегенерация без редакции"), action: onRegen },
+    { label: tr("Редактировать промт"), action: onEditPrompt },
+    { label: tr("ИИзменение"), action: () => onAiChange() },
+    { label: tr("Редакция рассуждением"), action: () => onAiChange("reasoning") },
+    ...(onFreeDescribe
+      ? [{ label: tr("Описание изменения"), action: onFreeDescribe }]
+      : []),
     ...(onRegenWithCorrection
-      ? [{ label: "Перегенерация существующего изображения", action: onRegenWithCorrection }]
+      ? [{ label: tr("Перегенерация существующего изображения"), action: onRegenWithCorrection }]
       : []),
   ];
   const videoActions = [
-    { label: "Перегенерация без редакции", action: onRegen },
-    { label: "Редактировать промт", action: onEditPrompt },
-    { label: "ИИзменение", action: onAiChange },
+    { label: tr("Перегенерация без редакции"), action: onRegen },
+    { label: tr("Редактировать промт"), action: onEditPrompt },
+    { label: tr("ИИзменение"), action: () => onAiChange() },
+    { label: tr("Редакция рассуждением"), action: () => onAiChange("reasoning") },
   ];
   const actions =
     actionsOverride ??
@@ -1697,8 +1890,8 @@ const MediaActionBar = memo(function MediaActionBar({
           )}
           title={
             swapSelected
-              ? "Выбрано — нажмите ↔ на другом слоте того же типа"
-              : "Обмен: нажмите ↔ на двух слотах (картинка↔картинка или видео↔видео)"
+              ? tr("Выбрано — нажмите ↔ на другом слоте того же типа")
+              : tr("Обмен: нажмите ↔ на двух слотах (картинка↔картинка или видео↔видео)")
           }
           onClick={onSwapPick}
         >
@@ -1713,7 +1906,7 @@ const MediaActionBar = memo(function MediaActionBar({
         <DropdownMenuTrigger asChild>
           <Button type="button" variant="outline" size="sm" className="h-7 flex-1 px-2 text-[10px]">
             <MoreHorizontal className="mr-1 h-3.5 w-3.5" />
-            Действия
+            {tr("Действия")}
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="z-[10060] min-w-[14rem]">
@@ -1729,7 +1922,7 @@ const MediaActionBar = memo(function MediaActionBar({
         variant="outline"
         size="icon"
         className="h-7 w-7 shrink-0 text-destructive/80"
-        title="Удалить"
+        title={tr("Удалить")}
         onClick={onDelete}
       >
         <Trash2 className="h-3.5 w-3.5" />
@@ -1739,7 +1932,7 @@ const MediaActionBar = memo(function MediaActionBar({
         variant="outline"
         size="icon"
         className="h-7 w-7 shrink-0"
-        title="Загрузить с компьютера"
+        title={tr("Загрузить с компьютера")}
         onClick={() => inputRef.current?.click()}
       >
         <Upload className="h-3.5 w-3.5" />
@@ -1767,35 +1960,57 @@ const MediaActionBar = memo(function MediaActionBar({
  * (`shot-image-regen` / `shot-prompt` / `shot-image-upload` / `shot-image-delete`).
  */
 function ShotMediaBar({
+  label,
   busy,
   disabled,
   onRegen,
   onEditPrompt,
+  onAiChange,
+  onFreeDescribe,
   onUpload,
   onDelete,
 }: {
+  label?: string;
   busy: boolean;
   disabled?: boolean;
   onRegen: () => void;
-  onEditPrompt: () => void;
+  /** Нет end-промта на доске — не показываем пункт, чтобы не открыть стартовый. */
+  onEditPrompt?: () => void;
+  /** «Редакция рассуждением»: GPT перепишет промт этого шота и перерисует его. */
+  onAiChange?: () => void;
+  onFreeDescribe?: () => void;
   onUpload: (file: File) => void;
   onDelete: () => void;
 }) {
+  const tr = useT("canvas-results");
   const inputRef = useRef<HTMLInputElement>(null);
   const off = busy || disabled;
   // Та же полоса, что в кадровой сетке: меню «Действия», корзина, загрузка.
   // У шота просто другой набор пунктов и ручек — вид не меняется.
   return (
     <div className={cn(off && "opacity-60")}>
+      {label ? (
+        <div className="mt-1 font-mono text-[9px] uppercase leading-none tracking-wide text-white/35">
+          {label}
+        </div>
+      ) : null}
       <MediaActionBar
         kind="image"
         actions={[
-          { label: "Перегенерация без редакции", action: onRegen },
-          { label: "Редактировать промт", action: onEditPrompt },
+          { label: tr("Перегенерация без редакции"), action: onRegen },
+          ...(onEditPrompt
+            ? [{ label: tr("Редактировать промт"), action: onEditPrompt }]
+            : []),
+          ...(onAiChange
+            ? [{ label: tr("Редакция рассуждением"), action: onAiChange }]
+            : []),
+          ...(onFreeDescribe
+            ? [{ label: tr("Описание изменения"), action: onFreeDescribe }]
+            : []),
         ]}
         onRegen={onRegen}
-        onEditPrompt={onEditPrompt}
-        onAiChange={onEditPrompt}
+        onEditPrompt={onEditPrompt ?? onRegen}
+        onAiChange={onEditPrompt ?? onRegen}
         onDelete={onDelete}
         onUpload={onUpload}
       />
@@ -1838,6 +2053,7 @@ function ShotPromptModalBody({
   onClose: () => void;
   onSubmit: (text: string) => void;
 }) {
+  const tr = useT("canvas-results");
   const [text, setText] = useState(state.initialText);
   return createPortal(
     <div
@@ -1849,22 +2065,24 @@ function ShotPromptModalBody({
         onMouseDown={(e) => e.stopPropagation()}
       >
         <h3 className="text-sm font-semibold">
-          Промт картинки · шот {state.shotId} · кадр #{state.frameNumber}
+          {tr("Промт картинки · шот {shotId} · кадр #{n}", {
+            shotId: state.shotId,
+            n: state.frameNumber,
+          })}
         </h3>
         <p className="mt-1 text-[11px] text-muted-foreground">
-          Сохраняется в план шотов сразу. Картинку перерисует кнопка
-          «Перерисовать» — отдельного шага в очереди кадра для шота нет.
+          {tr("Сохраняется в план шотов сразу. Картинку перерисует кнопка «Перерисовать» — отдельного шага в очереди кадра для шота нет.")}
         </p>
         <textarea
           className="mt-3 min-h-[220px] w-full rounded-lg border border-white/15 bg-black/30 p-3 text-xs leading-snug"
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Промт картинки шота не найден — вставьте текст вручную…"
+          placeholder={tr("Промт картинки шота не найден — вставьте текст вручную…")}
           autoFocus
         />
         <div className="mt-3 flex justify-end gap-2">
           <Button type="button" variant="outline" size="sm" onClick={onClose} disabled={busy}>
-            Отмена
+            {tr("Отмена")}
           </Button>
           <Button
             type="button"
@@ -1872,7 +2090,62 @@ function ShotPromptModalBody({
             disabled={busy || !text.trim()}
             onClick={() => onSubmit(text.trim())}
           >
-            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : "Сохранить"}
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : tr("Сохранить")}
+          </Button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+/** «Редакция рассуждением» по шоту: инструкция уходит в очередь, не в промт сразу. */
+function ShotAiChangeModal({
+  state,
+  onClose,
+  onSubmit,
+}: {
+  state: ShotAiChangeState;
+  onClose: () => void;
+  onSubmit: (text: string) => void;
+}) {
+  const tr = useT("canvas-results");
+  const [text, setText] = useState(state?.initialText ?? "");
+  useEffect(() => {
+    setText(state?.initialText ?? "");
+  }, [state?.frameNumber, state?.shotId, state?.initialText]);
+  if (!state) return null;
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[10110] flex items-center justify-center bg-black/70 p-4"
+      onMouseDown={onClose}
+    >
+      <div
+        className="w-full max-w-lg rounded-xl border border-white/15 bg-card p-4 shadow-xl"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <h3 className="text-sm font-semibold">
+          {tr("Редакция рассуждением · шот {shotId} · кадр #{n}", {
+            shotId: state.shotId,
+            n: state.frameNumber,
+          })}
+        </h3>
+        <p className="mt-1 text-[11px] text-muted-foreground">
+          {tr("Модель с повышенным уровнем рассуждений перепишет промт картинки выбранного шота по агенту img_pr, закадру и действию, затем картинка этого шота перегенерируется. Пустое поле — по карточке шота; текст — что изменить. Правка уйдёт в очередь.")}
+        </p>
+        <textarea
+          className="mt-3 min-h-[160px] w-full rounded-lg border border-white/15 bg-black/30 p-3 text-sm"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder={tr("Пусто = по карточке и закадру. Или напишите, что изменить: крупнее руки, холодный свет…")}
+          autoFocus
+        />
+        <div className="mt-3 flex flex-wrap justify-end gap-2">
+          <Button type="button" variant="outline" size="sm" onClick={onClose}>
+            {tr("Отмена")}
+          </Button>
+          <Button type="button" size="sm" onClick={() => onSubmit(text.trim())}>
+            {tr("Переписать")}
           </Button>
         </div>
       </div>
@@ -1934,6 +2207,7 @@ const ClickableMedia = memo(function ClickableMedia({
   onRegen,
   onEditPrompt,
   onAiChange,
+  onFreeDescribe,
   onRegenWithCorrection,
   onDelete,
   onUpload,
@@ -1956,7 +2230,9 @@ const ClickableMedia = memo(function ClickableMedia({
   onPreview: (p: MediaPreview) => void;
   onRegen: () => void;
   onEditPrompt: () => void;
-  onAiChange: () => void;
+  onAiChange: (mode?: "reasoning") => void;
+  /** «Описание изменения» — только для картинок. */
+  onFreeDescribe?: () => void;
   onRegenWithCorrection?: () => void;
   onDelete: () => void;
   onUpload: (file: File) => void;
@@ -1985,6 +2261,7 @@ const ClickableMedia = memo(function ClickableMedia({
   // Не монтировать сотни <video>/<img> сразу — Chrome зависает на 150×2 клипах.
   const [inView, setInView] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const tr = useT("canvas-results");
   const canDropImage = kind === "image" && !!imageSlot && !!onImageDrop;
 
   useEffect(() => {
@@ -2061,7 +2338,7 @@ const ClickableMedia = memo(function ClickableMedia({
             )}
             style={mediaBox}
           >
-            {dragOver ? "отпустить сюда" : canDropImage ? "нет файла · можно бросить" : "нет файла"}
+            {dragOver ? tr("отпустить сюда") : canDropImage ? tr("нет файла · можно бросить") : tr("нет файла")}
           </div>
           {overlayBar}
         </div>
@@ -2071,6 +2348,7 @@ const ClickableMedia = memo(function ClickableMedia({
           onRegen={onRegen}
           onEditPrompt={onEditPrompt}
           onAiChange={onAiChange}
+          onFreeDescribe={onFreeDescribe}
           onRegenWithCorrection={onRegenWithCorrection}
           onDelete={onDelete}
           onUpload={onUpload}
@@ -2107,7 +2385,7 @@ const ClickableMedia = memo(function ClickableMedia({
           )}
           style={mediaBox}
           onClick={open}
-          title={`Открыть ${label}`}
+          title={tr("Открыть {label}", { label })}
         >
           {inView ? (
             <video
@@ -2124,7 +2402,7 @@ const ClickableMedia = memo(function ClickableMedia({
             </div>
           )}
           <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/25 text-xs font-medium text-white opacity-0 transition group-hover:opacity-100">
-            ▶ Открыть
+            ▶ {tr("Открыть")}
           </span>
         </button>
       ) : (
@@ -2139,8 +2417,8 @@ const ClickableMedia = memo(function ClickableMedia({
           onClick={open}
           title={
             imageSlot
-              ? `Открыть ${label} · перетащи в другую ячейку (в т.ч. пустую)`
-              : `Открыть ${label}`
+              ? tr("Открыть {label} · перетащи в другую ячейку (в т.ч. пустую)", { label })
+              : tr("Открыть {label}", { label })
           }
           onDragStart={(e) => {
             if (!imageSlot) return;
@@ -2239,6 +2517,7 @@ function DualRangeSlider({
   trim: VideoTrim;
   onTrimChange: (next: VideoTrim) => void;
 }) {
+  const tr = useT("canvas-results");
   const trackRef = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState<"start" | "end" | null>(null);
 
@@ -2295,7 +2574,7 @@ function DualRangeSlider({
             active === "start" && "scale-125 ring-2 ring-amber-400/50",
           )}
           style={{ left: `${startPct}%` }}
-          aria-label="Начало фрагмента"
+          aria-label={tr("Начало фрагмента")}
           onPointerDown={(e) => {
             e.preventDefault();
             setActive("start");
@@ -2308,7 +2587,7 @@ function DualRangeSlider({
             active === "end" && "scale-125 ring-2 ring-amber-400/50",
           )}
           style={{ left: `${endPct}%` }}
-          aria-label="Конец фрагмента"
+          aria-label={tr("Конец фрагмента")}
           onPointerDown={(e) => {
             e.preventDefault();
             setActive("end");
@@ -2330,10 +2609,11 @@ function VideoTrimSlider({
   trim: VideoTrim | undefined;
   onTrimChange: (next: VideoTrim) => void;
 }) {
+  const tr = useT("canvas-results");
   if (sceneUse == null) {
     return (
       <p className="mt-2 text-xs text-muted-foreground">
-        Нет меток озвучки для расчёта длительности сцены
+        {tr("Нет меток озвучки для расчёта длительности сцены")}
       </p>
     );
   }
@@ -2345,10 +2625,10 @@ function VideoTrimSlider({
   return (
     <div className="mt-2 rounded-xl border border-zinc-800 bg-zinc-950/70 p-2.5 pb-3 shadow-inner">
       <p className="text-xs text-zinc-300 font-medium">
-        В сцене:{" "}
+        {tr("В сцене:")}{" "}
         <span className="font-mono font-bold text-amber-300">{formatSecShort(usedLen)}</span>{" "}
-        из{" "}
-        <span className="font-mono font-bold text-zinc-100">{formatSecShort(sceneUse)}</span> с
+        {tr("из")}{" "}
+        <span className="font-mono font-bold text-zinc-100">{formatSecShort(sceneUse)}</span> {tr("с")}
       </p>
       <DualRangeSlider
         fileMax={fileMax}
@@ -2387,7 +2667,7 @@ const VideoMediaCell = memo(function VideoMediaCell({
   onTrimChange: (next: VideoTrim) => void;
   onRegen: () => void;
   onEditPrompt: () => void;
-  onAiChange: () => void;
+  onAiChange: (mode?: "reasoning") => void;
   onDelete: () => void;
   onUpload: (file: File) => void;
   slotTone?: SlotTone;
@@ -2397,14 +2677,15 @@ const VideoMediaCell = memo(function VideoMediaCell({
   swapSelected?: boolean;
   swapBusy?: boolean;
 }) {
+  const tr = useT("canvas-results");
   const isShot2 = shot === 2;
   const sceneUse = isShot2 ? fr.shot2_use_seconds : fr.shot1_use_seconds;
   const fileDur = isShot2 ? fr.video_shot2_duration : fr.video_shot1_duration;
-  const label = `Видео ${shot} · кадр #${fr.number}`;
+  const label = tr("Видео {shot} · кадр #{n}", { shot, n: fr.number });
 
   if (isShot2 && !fr.has_shot2) {
     return (
-      <p className="text-xs text-muted-foreground">Второй кадр не задан</p>
+      <p className="text-xs text-muted-foreground">{tr("Второй кадр не задан")}</p>
     );
   }
 
@@ -2438,6 +2719,7 @@ const VideoMediaCell = memo(function VideoMediaCell({
 });
 
 function TimestampCell({ fr }: { fr: MontageBoardFrame }) {
+  const tr = useT("canvas-results");
   return (
     <div className="rounded-lg border border-white/10 bg-black/20 px-2.5 py-2">
       <div className="font-mono text-xs font-semibold text-amber-300">
@@ -2445,7 +2727,7 @@ function TimestampCell({ fr }: { fr: MontageBoardFrame }) {
       </div>
       {fr.duration_seconds != null ? (
         <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">
-          {fr.duration_seconds.toFixed(1)} с
+          {tr("{seconds} с", { seconds: fr.duration_seconds.toFixed(1) })}
         </div>
       ) : null}
     </div>
@@ -2500,6 +2782,8 @@ export function AssembleMontageBoard({
   montageBusy?: boolean;
   onClose: () => void;
 }) {
+  const tr = useT("canvas-results");
+  const fmt = useFormat();
   const queryClient = useQueryClient();
   const [preview, setPreview] = useState<MediaPreview | null>(null);
   const [collapsedRows, setCollapsedRows] = useState<Set<RowKey>>(new Set());
@@ -2511,8 +2795,16 @@ export function AssembleMontageBoard({
   const [pendingOps, setPendingOps] = useState<MontagePendingOp[]>([]);
   const [promptModal, setPromptModal] = useState<PromptModalState>(null);
   const [aiChangeModal, setAiChangeModal] = useState<AiChangeModalState>(null);
+  const [freeDescribeModal, setFreeDescribeModal] =
+    useState<FreeDescribeModalState>(null);
+  const freeDescribeRequestRef = useRef(0);
+  useEffect(() => {
+    freeDescribeRequestRef.current += 1;
+    setFreeDescribeModal(null);
+  }, [open, projectId]);
   /** Действия картинки шота в режиме «колонка = шот». */
   const [shotPrompt, setShotPrompt] = useState<ShotPromptState>(null);
+  const [shotAiChange, setShotAiChange] = useState<ShotAiChangeState>(null);
   const [shotBusyKey, setShotBusyKey] = useState<string | null>(null);
   const [selectedOpKeys, setSelectedOpKeys] = useState<Set<string>>(new Set());
   const [highlights, setHighlights] = useState<string[]>([]);
@@ -2575,6 +2867,24 @@ export function AssembleMontageBoard({
     // остаются на кнопке «Применить правки» при переключении.
   });
 
+  // END-промт уже отдаётся media-review вместе с картинкой шота. Тот же ключ,
+  // что у рабочего пространства, поэтому обычно это чтение готового кэша.
+  const shotMediaReview = useQuery({
+    queryKey: ["media-review", projectId, "images"],
+    queryFn: () => api.listMediaReview(projectId!, "images"),
+    enabled: open && projectId != null,
+    staleTime: 30_000,
+  });
+  const shotEndPrompts = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const row of shotMediaReview.data ?? []) {
+      const id = (row.label || "").trim();
+      const prompt = (row.image_prompt || "").trim();
+      if (id.endsWith("-END") && prompt) map[id] = prompt;
+    }
+    return map;
+  }, [shotMediaReview.data]);
+
   // Пустая доска сама наполняется: шаги создают кадры в фоне, поэтому пока
   // кадров нет — тянем доску раз в 5 с. Иначе только что открытый проект
   // выглядит «монтаж не работает, там ничего нет».
@@ -2630,6 +2940,8 @@ export function AssembleMontageBoard({
     setRecoverRunning(false);
     setPromptModal(null);
     setAiChangeModal(null);
+    setShotAiChange(null);
+    setFreeDescribeModal(null);
     setSelectedOpKeys(new Set());
     setPreview(null);
     setSwapPick(null);
@@ -2681,13 +2993,23 @@ export function AssembleMontageBoard({
   const frameAspect = board.data?.frame_aspect ?? null;
   const colRem = coverageOn ? frameColRem(frameAspect) : FRAME_COL_REM;
   const gridRows = useMemo(() => {
-    if (!coverageOn) return GRID_ROWS;
-    // 18:49: строки тела — Кадры, Закадр кадра, Действие кадра, Видео 1,
-    // Таймкоды. Отдельной строки «Сцена» нет (её вернули в task-17 — убрали).
-    const frameRow = GRID_ROWS.filter((r) => r.key === "image1");
-    const rest = GRID_ROWS.filter((r) => r.key !== "image1" && r.key !== "voiceover");
-    return [...frameRow, ...SCENE_SHOT_ROWS, ...rest];
-  }, [coverageOn]);
+    if (!shotMode) {
+      if (!coverageOn) return GRID_ROWS;
+      // 18:49: строки тела — Кадры, Закадр кадра, Действие кадра, Видео 1,
+      // Таймкоды. Отдельной строки «Сцена» нет (её вернули в task-17 — убрали).
+      const frameRow = GRID_ROWS.filter((r) => r.key === "image1");
+      const rest = GRID_ROWS.filter((r) => r.key !== "image1" && r.key !== "voiceover");
+      return [...frameRow, ...SCENE_SHOT_ROWS, ...rest];
+    }
+    if (!coverageOn) {
+      return GRID_ROWS;
+    }
+    return [
+      ...GRID_ROWS.filter((r) => r.key === "image1"),
+      ...SCENE_SHOT_ROWS,
+      ...GRID_ROWS.filter((r) => r.key !== "image1" && r.key !== "voiceover"),
+    ];
+  }, [coverageOn, shotMode]);
 
   // Видимость строк доски: ключ строки → false значит «скрыта». Нет ключа —
   // строка видима (дефолт для новых строк и для проекта без meta).
@@ -2703,7 +3025,7 @@ export function AssembleMontageBoard({
 
   const rowsVisibility = useMutation({
     mutationFn: (next: Record<string, boolean>) => {
-      if (projectId == null) throw new Error("проект не выбран");
+      if (projectId == null) throw new Error(tr("проект не выбран"));
       return api.patchProject(projectId, { meta: { montage_rows_visible: next } });
     },
     onMutate: async (next) => {
@@ -2751,7 +3073,7 @@ export function AssembleMontageBoard({
       montage_rows_order?: string[];
       montage_row_heights?: Record<string, number>;
     }) => {
-      if (projectId == null) throw new Error("проект не выбран");
+      if (projectId == null) throw new Error(tr("проект не выбран"));
       return api.patchProject(projectId, { meta: patch });
     },
     onMutate: async (patch) => {
@@ -3087,7 +3409,7 @@ export function AssembleMontageBoard({
     }
     const specialVisible = visibleGridRows.map((row) => ({
       key: row.key,
-      label: row.label,
+      label: tr(row.label),
       visible: true,
       hint: specialNodesByRow.get(row.key)?.join(" · "),
     }));
@@ -3095,7 +3417,7 @@ export function AssembleMontageBoard({
       .filter((row) => rowsVisible[row.key] === false)
       .map((row) => ({
         key: row.key,
-        label: row.label,
+        label: tr(row.label),
         visible: false,
         hint: specialNodesByRow.get(row.key)?.join(" · "),
       }));
@@ -3169,6 +3491,9 @@ export function AssembleMontageBoard({
         t !== "image_regen_prompt" &&
         t !== "image_regen_correction" &&
         t !== "image_ai_change" &&
+        t !== "image_free_describe" &&
+        t !== "image_regen_shot" &&
+        t !== "image_ai_change_shot" &&
         t !== "video_regen" &&
         t !== "video_regen_prompt" &&
         t !== "video_ai_change" &&
@@ -3185,8 +3510,11 @@ export function AssembleMontageBoard({
         shot,
       };
       if (typeof rec.prompt === "string") item.prompt = rec.prompt;
+      if (rec.slot === "parent") item.slot = "parent";
+      if (typeof rec.shot_id === "string" && rec.shot_id) item.shot_id = rec.shot_id;
       if (typeof rec.correction === "string") item.correction = rec.correction;
       if (typeof rec.instruction === "string") item.instruction = rec.instruction;
+      if (rec.reasoning === true) item.reasoning = true;
       if (typeof rec.plan === "string") item.plan = rec.plan;
       if (typeof rec.action === "string") item.action = rec.action;
       if (typeof rec.template === "string") item.template = rec.template;
@@ -3335,9 +3663,9 @@ export function AssembleMontageBoard({
         persistQueue(next);
         return next;
       });
-      toastQueued("Операция в очереди — нажмите «Применить правки»");
+      toastQueued(tr("Операция в очереди — нажмите «Применить правки»"));
     },
-    [persistQueue],
+    [persistQueue, tr],
   );
 
   const queueCoverageAndRegen = useCallback(
@@ -3389,9 +3717,9 @@ export function AssembleMontageBoard({
         persistQueue(next);
         return next;
       });
-      toastQueued("Операция в очереди — нажмите «Применить правки»");
+      toastQueued(tr("Операция в очереди — нажмите «Применить правки»"));
     },
-    [persistQueue, frames],
+    [persistQueue, frames, tr],
   );
 
   const applyCoverageNow = useCallback(
@@ -3458,10 +3786,10 @@ export function AssembleMontageBoard({
         void queryClient.invalidateQueries({ queryKey: ["montage-board", projectId] });
         toast.success(
           needsImage
-            ? `Кадр #${numbers[0]}: записано · картинка в «Применить правки»`
+            ? tr("Кадр #{n}: записано · картинка в «Применить правки»", { n: numbers[0] })
             : ops[0].type === "coverage_anchors"
-              ? "Якоря записаны"
-              : `Кадр #${numbers[0]}: записано`,
+              ? tr("Якоря записаны")
+              : tr("Кадр #{n}: записано", { n: numbers[0] }),
         );
       } catch (err) {
         toast.error(errorMessageFromUnknown(err));
@@ -3469,7 +3797,7 @@ export function AssembleMontageBoard({
         setFrameEditBusy(false);
       }
     },
-    [frames, persistQueue, projectId, queryClient],
+    [frames, persistQueue, projectId, queryClient, tr],
   );
 
   /** Настройки пишутся сразу. В очередь — только картинка, если смысл кадра сменился. */
@@ -3503,11 +3831,16 @@ export function AssembleMontageBoard({
       return next;
     });
     setSelectedOpKeys(new Set());
-    toastQueued("Выбранные правки сняты с очереди");
-  }, [persistQueue, selectedOpKeys]);
+    toastQueued(tr("Выбранные правки сняты с очереди"));
+  }, [persistQueue, selectedOpKeys, tr]);
 
   const openAiChangeModal = useCallback(
-    (kind: "image" | "video", frameNumber: number, shot: 1 | 2) => {
+    (
+      kind: "image" | "video",
+      frameNumber: number,
+      shot: 1 | 2,
+      reasoning = false,
+    ) => {
       const remembered =
         projectId != null
           ? readMontageAiChangeText(projectId, kind, frameNumber, shot)
@@ -3523,27 +3856,54 @@ export function AssembleMontageBoard({
         frameNumber,
         shot,
         initialText: remembered || fromQueue,
+        reasoning,
       });
     },
     [projectId],
   );
 
   const queueAiChange = useCallback(
-    (kind: "image" | "video", frameNumber: number, shot: 1 | 2, instruction?: string) => {
+    (
+      kind: "image" | "video",
+      frameNumber: number,
+      shot: 1 | 2,
+      instruction?: string,
+      reasoning = false,
+    ) => {
       const op: MontagePendingOp =
         kind === "image"
           ? {
               type: "image_ai_change",
               frame_number: frameNumber,
               shot,
+              reasoning,
               ...(instruction ? { instruction } : {}),
             }
           : {
               type: "video_ai_change",
               frame_number: frameNumber,
               shot,
+              reasoning,
               ...(instruction ? { instruction } : {}),
             };
+      queueOp(op);
+    },
+    [queueOp],
+  );
+
+  /** «Редакция рассуждением» шота: GPT перепишет промт и перерисует ровно этот шот. */
+  const queueShotAiChange = useCallback(
+    (frameNumber: number, shotId: string, instruction?: string) => {
+      if (!shotId) return;
+      const isEnd = shotId.toUpperCase().endsWith("-END");
+      const op: MontagePendingOp = {
+        type: "image_ai_change_shot",
+        frame_number: frameNumber,
+        shot: isEnd ? 2 : 1,
+        shot_id: shotId,
+        reasoning: true,
+        ...(instruction ? { instruction } : {}),
+      };
       queueOp(op);
     },
     [queueOp],
@@ -3559,8 +3919,16 @@ export function AssembleMontageBoard({
       if (ops.length > 0) {
         toast.message(
           wanted
-            ? `Кадр #${[...wanted].join(", #")}…`
-            : `Правки: ${frameNs.length} ${framesWord(frameNs.length)}… (VIA Render)`,
+            ? tr("Кадр #{numbers}…", { numbers: [...wanted].join(", #") })
+            : tr(
+                fmt.plural(frameNs.length, {
+                  one: "Правки: {n} правка… (VIA Render)",
+                  few: "Правки: {n} правки… (VIA Render)",
+                  many: "Правки: {n} правок… (VIA Render)",
+                  other: "Правки: {n} правок… (VIA Render)",
+                }),
+                { n: frameNs.length },
+              ),
         );
       }
       return api.applyMontageBoard(projectId!, {
@@ -3595,7 +3963,7 @@ export function AssembleMontageBoard({
         setApplyRunningNow(true);
         queueMicrotask(restoreDocumentPointerEvents);
         lastApplyToastKeyRef.current = "";
-        toast.message(res.message || `Генерация ${queued} операций через API…`);
+        toast.message(res.message || tr("Генерация {n} операций через API…", { n: queued }));
         return;
       }
       if (res.already_running) {
@@ -3603,7 +3971,7 @@ export function AssembleMontageBoard({
         applySeenRunningRef.current = true;
         setApplyRunningNow(true);
         queueMicrotask(restoreDocumentPointerEvents);
-        toast.message("Генерация уже выполняется");
+        toast.message(tr("Генерация уже выполняется"));
         return;
       }
       submittedApplyRef.current = false;
@@ -3638,10 +4006,10 @@ export function AssembleMontageBoard({
         return;
       }
       if (queued === 0) {
-        toast.success("Trim сохранён");
+        toast.success(tr("Trim сохранён"));
       } else {
         // Фоновый job должен вернуть started/already_running. Иначе не врём «завершено».
-        toast.message(res.message || "Генерация принята — ждём статус…");
+        toast.message(res.message || tr("Генерация принята — ждём статус…"));
         applySeenRunningRef.current = true;
         setApplyRunningNow(true);
         queueMicrotask(restoreDocumentPointerEvents);
@@ -3654,14 +4022,14 @@ export function AssembleMontageBoard({
     mutationFn: () => api.runMontageBoard(projectId!),
     onSuccess: (res) => {
       if (res.already_running) {
-        toast.message("Монтаж уже выполняется");
+        toast.message(tr("Монтаж уже выполняется"));
         setMontageRunning(true);
         return;
       }
       if (res.started) {
         lastMontageToastKeyRef.current = "";
         setMontageRunning(true);
-        toast.message("Монтаж запущен в фоне");
+        toast.message(tr("Монтаж запущен в фоне"));
       }
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
@@ -3673,20 +4041,22 @@ export function AssembleMontageBoard({
       if (res.started || res.already_running || res.job?.status === "running") {
         lastRecoverToastKeyRef.current = "";
         setRecoverRunning(true);
-        toast.message(res.message || "Забираем правки из генератора…");
+        toast.message(res.message || tr("Забираем правки из генератора…"));
         return;
       }
       // Совместимость со старым синхронным ответом (если бэкенд ещё не обновлён).
       const n = res.saved_count ?? res.saved?.length ?? 0;
       if (n > 0) {
-        toast.success(`Забрано и заменено из генератора: ${n} кадр(ов)`);
+        toast.success(tr("Забрано и заменено из генератора: {n} кадр(ов)", { n }));
         localQueueDirtyRef.current = false;
         setPendingOps([]);
       } else if (res.errors?.length) {
         toast.error(res.errors.join("; "));
       } else {
         toast.message(
-          `В истории генератора нет карточек для выделенных правок (просмотрено ${res.hits_scanned ?? 0})`,
+          tr("В истории генератора нет карточек для выделенных правок (просмотрено {n})", {
+            n: res.hits_scanned ?? 0,
+          }),
         );
       }
       void queryClient.invalidateQueries({ queryKey: ["montage-board", projectId] });
@@ -3727,9 +4097,9 @@ export function AssembleMontageBoard({
       restoreDocumentPointerEvents();
       if (submittedApplyRef.current) submittedApplyRef.current = false;
       if (showToast) {
-        if (status === "done") toast.success("Генерация завершена");
-        else if (status === "error") toast.error(errText || "Генерация не удалась");
-        else if (status === "cancelled") toast.message("Генерация остановлена");
+        if (status === "done") toast.success(tr("Генерация завершена"));
+        else if (status === "error") toast.error(errText || tr("Генерация не удалась"));
+        else if (status === "cancelled") toast.message(tr("Генерация остановлена"));
       }
       // Без resetQueries: доска остаётся на экране (скролл, открытые клетки),
       // данные подменяются, когда придёт ответ.
@@ -3762,8 +4132,13 @@ export function AssembleMontageBoard({
         .catch(() => {
           void queryClient.invalidateQueries({ queryKey: ["montage-board", projectId] });
         });
+      // END-промт шота читается из media-review (staleTime 30 с) — после apply
+      // обновляем и его, чтобы окно правки END не показало старый текст.
+      void queryClient.invalidateQueries({
+        queryKey: ["media-review", projectId, "images"],
+      });
     },
-    [projectId, queryClient, parsePendingOps, persistQueue],
+    [projectId, queryClient, parsePendingOps, persistQueue, tr],
   );
 
   const handleRecoverTerminal = useCallback(
@@ -3774,19 +4149,19 @@ export function AssembleMontageBoard({
       setRecoverRunning(false);
       const n = savedCount ?? 0;
       if (status === "done" && n > 0) {
-        toast.success(`Забрано и заменено из генератора: ${n} кадр(ов)`);
+        toast.success(tr("Забрано и заменено из генератора: {n} кадр(ов)", { n }));
         localQueueDirtyRef.current = false;
         setPendingOps([]);
       } else if (status === "done") {
-        toast.message(errText || "В истории генератора нет подходящих карточек");
+        toast.message(errText || tr("В истории генератора нет подходящих карточек"));
       } else if (status === "error") {
-        toast.error(errText || "Не удалось забрать из генератора");
+        toast.error(errText || tr("Не удалось забрать из генератора"));
       } else if (status === "cancelled") {
-        toast.message("Забор из генератора остановлен");
+        toast.message(tr("Забор из генератора остановлен"));
       }
       void queryClient.invalidateQueries({ queryKey: ["montage-board", projectId] });
     },
-    [projectId, queryClient],
+    [projectId, queryClient, tr],
   );
 
   const handleMontageTerminal = useCallback(
@@ -3796,12 +4171,12 @@ export function AssembleMontageBoard({
       lastMontageToastKeyRef.current = key;
       setMontageRunning(false);
       if (status === "done") {
-        toast.success("Монтаж завершён");
+        toast.success(tr("Монтаж завершён"));
         void queryClient.invalidateQueries({ queryKey: ["montage-board", projectId] });
-      } else if (status === "error") toast.error(errText || "Монтаж не удался");
-      else if (status === "cancelled") toast.message("Монтаж остановлен");
+      } else if (status === "error") toast.error(errText || tr("Монтаж не удался"));
+      else if (status === "cancelled") toast.message(tr("Монтаж остановлен"));
     },
-    [projectId, queryClient],
+    [projectId, queryClient, tr],
   );
 
   useEffect(() => {
@@ -4078,7 +4453,7 @@ export function AssembleMontageBoard({
     if (!projectId) return;
     await api.setMontageVoiceover(projectId, frameId, text);
     refreshBoard();
-    toast.success("Закадр сохранён");
+    toast.success(tr("Закадр сохранён"));
   };
 
   const handleRestoreFrame = async (fr: MontageBoardFrame) => {
@@ -4087,7 +4462,7 @@ export function AssembleMontageBoard({
     try {
       await api.restoreMontageFrame(projectId, fr.frame_id);
       refreshBoard();
-      toast.success(`Кадр #${fr.number} снова в ленте`);
+      toast.success(tr("Кадр #{n} снова в ленте", { n: fr.number }));
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
     } finally {
@@ -4100,7 +4475,9 @@ export function AssembleMontageBoard({
     const ok = window.confirm(
       // Бэкенд удаляет строку кадра с текстами и промтами (montage_board_frames.delete_montage_frame);
       // картинка и клип уходят в old/scenes. Ручки «вернуть» нет — обещать возврат нельзя.
-      `Удалить кадр #${fr.number}? Его тексты и промты удалятся, картинка и клип уйдут в папку old/scenes проекта.`,
+      tr("Удалить кадр #{n}? Его тексты и промты удалятся, картинка и клип уйдут в папку old/scenes проекта.", {
+        n: fr.number,
+      }),
     );
     if (!ok) return;
     setFrameEditBusy(true);
@@ -4116,7 +4493,9 @@ export function AssembleMontageBoard({
       persistQueue(next, true);
       await api.deleteMontageFrame(projectId, fr.frame_id);
       refreshBoard();
-      toast.success(`Кадр #${fr.number} удалён. Картинка и клип лежат в old/scenes.`);
+      toast.success(
+        tr("Кадр #{n} удалён. Картинка и клип лежат в old/scenes.", { n: fr.number }),
+      );
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
     } finally {
@@ -4136,7 +4515,7 @@ export function AssembleMontageBoard({
       );
       setAddFrame(null);
       refreshBoard();
-      toast.success(`Кадр #${res.number} добавлен`);
+      toast.success(tr("Кадр #{n} добавлен", { n: res.number }));
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
     } finally {
@@ -4147,7 +4526,10 @@ export function AssembleMontageBoard({
   const mergeScenesAt = async (left: MontageBoardFrame, right: MontageBoardFrame) => {
     if (!projectId) return;
     const ok = window.confirm(
-      `Объединить ячейки #${left.number} и #${right.number} в одну сцену?`,
+      tr("Объединить ячейки #{left} и #{right} в одну сцену?", {
+        left: left.number,
+        right: right.number,
+      }),
     );
     if (!ok) return;
     setFrameEditBusy(true);
@@ -4159,7 +4541,10 @@ export function AssembleMontageBoard({
       );
       refreshBoard();
       toast.success(
-        `Сцена #${res.parent_number}: ${res.vo_scene_size} кадров`,
+        tr("Сцена #{n}: {count} кадров", {
+          n: res.parent_number,
+          count: res.vo_scene_size,
+        }),
       );
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
@@ -4174,7 +4559,7 @@ export function AssembleMontageBoard({
   ) => {
     if (!projectId) return;
     const ok = window.confirm(
-      `Отделить кадр #${frame.number} и все правее в новую сцену?`,
+      tr("Отделить кадр #{n} и все правее в новую сцену?", { n: frame.number }),
     );
     if (!ok) return;
     setFrameEditBusy(true);
@@ -4187,7 +4572,12 @@ export function AssembleMontageBoard({
       );
       refreshBoard();
       toast.success(
-        `Сцены #${res.left_number} (${res.left_size}) и #${res.right_number} (${res.right_size})`,
+        tr("Сцены #{left} ({leftSize}) и #{right} ({rightSize})", {
+          left: res.left_number,
+          leftSize: res.left_size,
+          right: res.right_number,
+          rightSize: res.right_size,
+        }),
       );
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
@@ -4199,7 +4589,10 @@ export function AssembleMontageBoard({
   const splitSceneAll = async (head: MontageBoardFrame, sceneFrameIds: number[]) => {
     if (!projectId) return;
     const ok = window.confirm(
-      `Разделить сцену #${head.number} на ${sceneFrameIds.length} отдельных сцен? Каждый кадр станет своей ячейкой закадра.`,
+      tr("Разделить сцену #{n} на {count} отдельных сцен? Каждый кадр станет своей ячейкой закадра.", {
+        n: head.number,
+        count: sceneFrameIds.length,
+      }),
     );
     if (!ok) return;
     setFrameEditBusy(true);
@@ -4211,7 +4604,7 @@ export function AssembleMontageBoard({
         sceneFrameIds,
       );
       refreshBoard();
-      toast.success(`Сцена разделена на ${res.scenes} ячеек`);
+      toast.success(tr("Сцена разделена на {n} ячеек", { n: res.scenes }));
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
     } finally {
@@ -4225,7 +4618,7 @@ export function AssembleMontageBoard({
     try {
       const res = await api.insertMontageFrame(projectId, afterFrameId, "", "child");
       refreshBoard();
-      toast.success(`Кадр #${res.number} вставлен в сцену`);
+      toast.success(tr("Кадр #{n} вставлен в сцену", { n: res.number }));
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
     } finally {
@@ -4235,9 +4628,9 @@ export function AssembleMontageBoard({
 
   const addFrameLabel = (() => {
     if (!addFrame) return "";
-    if (addFrame.afterFrameId == null) return "в начало ленты";
+    if (addFrame.afterFrameId == null) return tr("в начало ленты");
     const n = frames.find((f) => f.frame_id === addFrame.afterFrameId)?.number;
-    return n != null ? `после #${n}` : "в ленту";
+    return n != null ? tr("после #{n}", { n }) : tr("в ленту");
   })();
 
   const handleDeleteImage = async (
@@ -4252,7 +4645,7 @@ export function AssembleMontageBoard({
         prev.includes(trimKey(frameNumber, shot)) ? prev : [...prev, trimKey(frameNumber, shot)],
       );
       refreshBoard();
-      toast.success("Изображение удалено");
+      toast.success(tr("Изображение удалено"));
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
     }
@@ -4286,8 +4679,13 @@ export function AssembleMontageBoard({
       refreshBoard();
       toast.success(
         res.mode === "move"
-          ? `Картинка → #${to.frameNumber} shot${to.shot}`
-          : `Обмен #${from.frameNumber}.${from.shot} ↔ #${to.frameNumber}.${to.shot}`,
+          ? tr("Картинка → #{frame} shot{shot}", { frame: to.frameNumber, shot: to.shot })
+          : tr("Обмен #{fromFrame}.{fromShot} ↔ #{toFrame}.{toShot}", {
+              fromFrame: from.frameNumber,
+              fromShot: from.shot,
+              toFrame: to.frameNumber,
+              toShot: to.shot,
+            }),
       );
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
@@ -4301,7 +4699,7 @@ export function AssembleMontageBoard({
     try {
       await api.deleteMontageVideo(projectId, frameNumber, shot);
       refreshBoard();
-      toast.success("Видео удалено");
+      toast.success(tr("Видео удалено"));
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
     }
@@ -4320,7 +4718,7 @@ export function AssembleMontageBoard({
         prev.includes(trimKey(frameNumber, shot)) ? prev : [...prev, trimKey(frameNumber, shot)],
       );
       refreshBoard();
-      toast.success("Изображение загружено");
+      toast.success(tr("Изображение загружено"));
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
     }
@@ -4332,7 +4730,7 @@ export function AssembleMontageBoard({
       await api.uploadMontageVideo(projectId, frameNumber, shot, file);
       setStaleVideos((prev) => prev.filter((k) => k !== trimKey(frameNumber, shot)));
       refreshBoard();
-      toast.success("Видео загружено");
+      toast.success(tr("Видео загружено"));
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
     }
@@ -4349,8 +4747,14 @@ export function AssembleMontageBoard({
       setSwapPick(slot);
       toast.message(
         slot.kind === "image"
-          ? `Выбрано изображение #${slot.frameNumber}.${slot.shot} — нажмите ↔ на другом`
-          : `Выбрано видео #${slot.frameNumber}.${slot.shot} — нажмите ↔ на другом`,
+          ? tr("Выбрано изображение #{n}.{shot} — нажмите ↔ на другом", {
+              n: slot.frameNumber,
+              shot: slot.shot,
+            })
+          : tr("Выбрано видео #{n}.{shot} — нажмите ↔ на другом", {
+              n: slot.frameNumber,
+              shot: slot.shot,
+            }),
       );
       return;
     }
@@ -4366,8 +4770,14 @@ export function AssembleMontageBoard({
       setSwapPick(slot);
       toast.message(
         slot.kind === "image"
-          ? `Выбрано изображение #${slot.frameNumber}.${slot.shot} — нажмите ↔ на другом`
-          : `Выбрано видео #${slot.frameNumber}.${slot.shot} — нажмите ↔ на другом`,
+          ? tr("Выбрано изображение #{n}.{shot} — нажмите ↔ на другом", {
+              n: slot.frameNumber,
+              shot: slot.shot,
+            })
+          : tr("Выбрано видео #{n}.{shot} — нажмите ↔ на другом", {
+              n: slot.frameNumber,
+              shot: slot.shot,
+            }),
       );
       return;
     }
@@ -4397,11 +4807,23 @@ export function AssembleMontageBoard({
       });
       setSwapPick(null);
       refreshBoard();
-      const label = slot.kind === "image" ? "картинки" : "видео";
+      const label = slot.kind === "image" ? tr("картинки") : tr("видео");
       toast.success(
         res.mode === "move"
-          ? `${label}: перенос #${res.from_frame}.${res.from_shot} → #${res.to_frame}.${res.to_shot}`
-          : `${label}: обмен #${swapPick.frameNumber}.${swapPick.shot} ↔ #${slot.frameNumber}.${slot.shot}`,
+          ? tr("{label}: перенос #{fromFrame}.{fromShot} → #{toFrame}.{toShot}", {
+              label,
+              fromFrame: res.from_frame,
+              fromShot: res.from_shot,
+              toFrame: res.to_frame,
+              toShot: res.to_shot,
+            })
+          : tr("{label}: обмен #{fromFrame}.{fromShot} ↔ #{toFrame}.{toShot}", {
+              label,
+              fromFrame: swapPick.frameNumber,
+              fromShot: swapPick.shot,
+              toFrame: slot.frameNumber,
+              toShot: slot.shot,
+            }),
       );
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
@@ -4444,6 +4866,7 @@ export function AssembleMontageBoard({
     const correction = meta?.corrections?.[trimKey(frameNumber, shot)] ?? "";
     const initialText =
       mode === "correction" ? (correction.trim() || source) : source;
+    const kindLabel = kind === "image" ? tr("изображение") : tr("видео");
     setPromptModal({
       kind,
       frameNumber,
@@ -4451,10 +4874,63 @@ export function AssembleMontageBoard({
       mode,
       title:
         mode === "correction"
-          ? `Корректировка · кадр #${frameNumber} · ${kind === "image" ? "изображение" : "видео"} ${shot}`
-          : `Промт · кадр #${frameNumber} · ${kind === "image" ? "изображение" : "видео"} ${shot}`,
+          ? tr("Корректировка · кадр #{n} · {kind} {shot}", {
+              n: frameNumber,
+              kind: kindLabel,
+              shot,
+            })
+          : tr("Промт · кадр #{n} · {kind} {shot}", {
+              n: frameNumber,
+              kind: kindLabel,
+              shot,
+            }),
       initialText,
     });
+  };
+
+  const openFreeDescribeModal = async (
+    frameNumber: number,
+    shot: 1 | 2,
+    shotId?: string,
+    slot?: "parent",
+  ) => {
+    if (projectId == null) return;
+    const request = ++freeDescribeRequestRef.current;
+    try {
+      const fresh = await queryClient.fetchQuery({
+        queryKey: ["montage-board", projectId],
+        queryFn: () => api.getMontageBoard(projectId),
+        staleTime: 0,
+      });
+      const frame = fresh.frames.find((row) => row.number === frameNumber);
+      if (!frame) throw new Error(tr("Кадр не найден — обновите доску"));
+      let prompt: string;
+      if (shotId) {
+        const isEnd = shotId.toUpperCase().endsWith("-END");
+        const cardId = isEnd ? shotId.slice(0, -4) : shotId;
+        const card = frame.planned_shots?.find((row) => row.id === cardId);
+        if (!card) throw new Error(tr("Шот не найден — обновите доску"));
+        prompt = (isEnd ? card.промт_картинки_конец : card.промт_картинки) || "";
+        if (isEnd && !prompt.trim()) {
+          const media = await queryClient.fetchQuery({
+            queryKey: ["media-review", projectId, "images"],
+            queryFn: () => api.listMediaReview(projectId, "images"),
+            staleTime: 0,
+          });
+          prompt = media.find((row) => row.label?.trim() === shotId)?.image_prompt || "";
+        }
+      } else {
+        prompt = shot === 1
+          ? frame.image_prompt_shot1 || frame.layout_start || ""
+          : frame.image_prompt_shot2 || frame.layout_end || "";
+      }
+      if (request !== freeDescribeRequestRef.current) return;
+      setFreeDescribeModal({ frameNumber, shot, shotId, slot, prompt: prompt.trim() });
+    } catch (error) {
+      if (request === freeDescribeRequestRef.current) {
+        toast.error(errorMessageFromUnknown(error));
+      }
+    }
   };
 
   const submitPromptModal = (text: string) => {
@@ -4488,8 +4964,8 @@ export function AssembleMontageBoard({
   };
 
   // ── Действия картинки шота (режим «колонка = шот») ───────────────────────
-  // У шота своя ручка в плане: и промт, и перерисовка идут по shot_id, а не
-  // через очередь кадра. Ошибку показываем тостом, занятость — по ячейке.
+  // Промт, загрузка и удаление пишутся через shot_id сразу; перерисовка
+  // кладётся в общую очередь и уходит в apply.
   const shotBusyId = (frameNumber: number, shotId: string) =>
     `${frameNumber}:${shotId}`;
 
@@ -4506,6 +4982,9 @@ export function AssembleMontageBoard({
       await action();
       toast.success(okText);
       await board.refetch();
+      void queryClient.invalidateQueries({
+        queryKey: ["media-review", projectId, "images"],
+      });
     } catch (error) {
       toast.error(errorMessageFromUnknown(error));
     } finally {
@@ -4514,13 +4993,13 @@ export function AssembleMontageBoard({
   };
 
   const regenShotImage = (frameNumber: number, shotId: string) => {
-    if (projectId == null) return;
-    void runShotAction(
-      frameNumber,
-      shotId,
-      () => api.regenMontageShotImage(projectId, frameNumber, shotId),
-      `Картинка шота ${shotId} перерисована`,
-    );
+    if (projectId == null || !shotId) return;
+    queueOp({
+      type: "image_regen_shot",
+      frame_number: frameNumber,
+      shot: 1,
+      shot_id: shotId,
+    });
   };
 
   const uploadShotImage = (frameNumber: number, shotId: string, file: File) => {
@@ -4529,7 +5008,7 @@ export function AssembleMontageBoard({
       frameNumber,
       shotId,
       () => api.uploadMontageShotImage(projectId, frameNumber, shotId, file),
-      `Картинка шота ${shotId} загружена`,
+      tr("Картинка шота {shot} загружена", { shot: shotId }),
     );
   };
 
@@ -4539,7 +5018,7 @@ export function AssembleMontageBoard({
       frameNumber,
       shotId,
       () => api.deleteMontageShotImage(projectId, frameNumber, shotId),
-      `Картинка шота ${shotId} удалена`,
+      tr("Картинка шота {shot} удалена", { shot: shotId }),
     );
   };
 
@@ -4551,7 +5030,7 @@ export function AssembleMontageBoard({
       frameNumber,
       shotId,
       () => api.saveMontageShotPrompt(projectId, frameNumber, shotId, text),
-      `Промт шота ${shotId} сохранён`,
+      tr("Промт шота {shot} сохранён", { shot: shotId }),
     );
   };
 
@@ -4726,8 +5205,8 @@ export function AssembleMontageBoard({
         }
         toast.success(
           nextKind === "parent"
-            ? `Кадр #${frameNumber}: родительский, still родителя снят`
-            : `Кадр #${frameNumber}: дочерний`,
+            ? tr("Кадр #{n}: родительский, still родителя снят", { n: frameNumber })
+            : tr("Кадр #{n}: дочерний", { n: frameNumber }),
         );
       } catch (e) {
         setKindOverride((prev) => {
@@ -4738,7 +5217,7 @@ export function AssembleMontageBoard({
         toast.error(errorMessageFromUnknown(e));
       }
     },
-    [projectId, persistQueue, queryClient, frames],
+    [projectId, persistQueue, queryClient, frames, tr],
   );
 
   const hasPendingType = useCallback(
@@ -4776,7 +5255,7 @@ export function AssembleMontageBoard({
       if (pending.deleted) {
         return (
           <p className="text-[10px] leading-snug text-rose-200/80">
-            кадр в очереди на удаление
+            {tr("кадр в очереди на удаление")}
           </p>
         );
       }
@@ -4854,71 +5333,211 @@ export function AssembleMontageBoard({
     }
     if (key === "image1") {
       const url = shot.image_url ?? null;
+      const endUrl = shot.end_image_url ?? null;
       const prompt = (shot.промт_картинки || "").trim();
-      return (
-        <div className="flex flex-col gap-1">
-          {url ? (
-            <button
-              type="button"
-              title={`Открыть ${shot.id || "шот"}`}
-              onClick={() =>
-                showPreview({
-                  url,
-                  kind: "image",
-                  label: `${shot.id || "шот"} · кадр #${unit.frame.number}`,
-                })
-              }
-              className="group block w-full overflow-hidden rounded-lg border border-white/10 bg-black"
-              style={tallMediaStyle(frameAspect)}
-            >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={url}
-                alt={shot.id || "шот"}
-                loading="lazy"
-                decoding="async"
-                // object-contain: кадр показываем целиком, без обрезки по краям.
-                className="h-full w-full object-contain transition group-hover:brightness-110"
-              />
-            </button>
-          ) : (
-            <div
-              title={`${shot.id || "шот"}: кадр не сгенерирован`}
-              style={tallMediaStyle(frameAspect)}
-              className="flex items-center justify-center rounded-md border border-dashed border-white/10 bg-black/20 text-[10px] text-white/25"
-            >
-              нет кадра
+      const sideBySide = frameAspectRatio(frameAspect) < 1;
+      const refsCorner = (phase: "start" | "end") => (
+        <FrameRefsCorner
+          projectId={projectId}
+          frame={unit.frame}
+          usedRefs={refsForImage(shot.used_refs ?? [], phase)}
+          imageLabel={`${shot.id} ${phase === "end" ? "END" : "START"}`}
+          disabled={frameEditBusy || applyRunning}
+          onChanged={() => void board.refetch()}
+        />
+      );
+      const stillButton = (
+        stillUrl: string,
+        alt: string,
+        previewLabel: string,
+        phase: "start" | "end" = "start",
+      ) => (
+        <div className="relative">
+          <button
+            type="button"
+            title={tr("Открыть {label}", { label: previewLabel })}
+            onClick={() =>
+              showPreview({
+                url: stillUrl,
+                kind: "image",
+                label: previewLabel,
+              })
+            }
+            className="group block w-full overflow-hidden rounded-lg border border-white/10 bg-black"
+            style={tallMediaStyle(frameAspect)}
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={stillUrl}
+              alt={alt}
+              loading="lazy"
+              decoding="async"
+              // object-contain: кадр показываем целиком, без обрезки по краям.
+              className="h-full w-full object-contain transition group-hover:brightness-110"
+            />
+          </button>
+          {refsCorner(phase)}
+        </div>
+      );
+      const startStill = url ? (
+        stillButton(
+          url,
+          shot.id || tr("шот"),
+          tr("{shot} · кадр #{n}", {
+            shot: shot.id || tr("шот"),
+            n: unit.frame.number,
+          }),
+        )
+      ) : (
+        <div className="relative">
+          <div
+            title={tr("{shot}: кадр не сгенерирован", { shot: shot.id || tr("шот") })}
+            style={tallMediaStyle(frameAspect)}
+            className="flex items-center justify-center rounded-md border border-dashed border-white/10 bg-black/20 text-[10px] text-white/25"
+          >
+            {tr("нет кадра")}
+          </div>
+          {refsCorner("start")}
+        </div>
+      );
+      const endStill = endUrl
+        ? stillButton(
+            endUrl,
+            `${shot.id || tr("шот")}-END`,
+            tr("{shot} · второй кадр", { shot: shot.id || tr("шот") }),
+            "end",
+          )
+        : null;
+      const startShotId = shot.id || "";
+      const endShotId = startShotId ? `${startShotId}-END` : "";
+      const endPrompt = (
+        shot.промт_картинки_конец ||
+        (endShotId ? shotEndPrompts[endShotId] : "") ||
+        ""
+      ).trim();
+      const hasEnd = Boolean(endStill || endPrompt);
+      const startActions = (
+        <ShotMediaBar
+          label={hasEnd ? tr("Старт") : undefined}
+          busy={shotBusyKey === shotBusyId(unit.frame.number, startShotId)}
+          onRegen={() => regenShotImage(unit.frame.number, startShotId)}
+          onEditPrompt={() =>
+            setShotPrompt({
+              frameNumber: unit.frame.number,
+              shotId: startShotId,
+              initialText: prompt,
+            })
+          }
+          onAiChange={() =>
+            setShotAiChange({
+              frameNumber: unit.frame.number,
+              shotId: startShotId,
+              initialText: lastShotAiInstruction(
+                pendingOpsRef.current,
+                unit.frame.number,
+                startShotId,
+              ),
+            })
+          }
+          onFreeDescribe={() =>
+            void openFreeDescribeModal(unit.frame.number, 1, startShotId)
+          }
+          onUpload={(file) =>
+            uploadShotImage(unit.frame.number, startShotId, file)
+          }
+          onDelete={() => deleteShotImage(unit.frame.number, startShotId)}
+        />
+      );
+      const endActions = hasEnd ? (
+        <ShotMediaBar
+          label="END"
+          busy={shotBusyKey === shotBusyId(unit.frame.number, endShotId)}
+          onRegen={() => regenShotImage(unit.frame.number, endShotId)}
+          onEditPrompt={() =>
+            setShotPrompt({
+              frameNumber: unit.frame.number,
+              shotId: endShotId,
+              initialText: endPrompt,
+            })
+          }
+          onAiChange={() =>
+            setShotAiChange({
+              frameNumber: unit.frame.number,
+              shotId: endShotId,
+              initialText: lastShotAiInstruction(
+                pendingOpsRef.current,
+                unit.frame.number,
+                endShotId,
+              ),
+            })
+          }
+          onFreeDescribe={() =>
+            void openFreeDescribeModal(unit.frame.number, 2, endShotId)
+          }
+          onUpload={(file) =>
+            uploadShotImage(unit.frame.number, endShotId, file)
+          }
+          onDelete={() => deleteShotImage(unit.frame.number, endShotId)}
+        />
+      ) : null;
+      const startBlock = (
+        <div className="flex min-w-0 flex-col gap-1">
+          {startStill}
+          {startActions}
+        </div>
+      );
+      const endBlock = hasEnd ? (
+        <div className="flex min-w-0 flex-col gap-1">
+          {endStill || (
+            <div className="relative">
+              <div
+                style={tallMediaStyle(frameAspect)}
+                className="flex items-center justify-center rounded-md border border-dashed border-white/10 bg-black/20 text-[10px] text-white/25"
+              >
+                {tr("нет кадра")}
+              </div>
+              {refsCorner("end")}
             </div>
           )}
+          {endActions}
+        </div>
+      ) : null;
+      // Два кадра в ячейке не помещаются в фиксированную высоту строки:
+      // даём строке вырасти, чтобы 16:9 не сжимались и не получали чёрные поля.
+      return (
+        <div
+          className="flex flex-col gap-1"
+          style={hasEnd ? { maxHeight: "none" } : undefined}
+        >
+          {hasEnd ? (
+            sideBySide ? (
+              <div className="flex items-start gap-1">
+                <div className="min-w-0 flex-1">{startBlock}</div>
+                <div className="min-w-0 flex-1">{endBlock}</div>
+              </div>
+            ) : (
+              <>
+                {startBlock}
+                {endBlock}
+              </>
+            )
+          ) : (
+            startBlock
+          )}
           <div className="flex items-center justify-between gap-1 font-mono text-[9px] leading-tight text-white/40">
-            <span className="truncate">{shot.id || "шот"}</span>
+            <span className="truncate">{shot.id || tr("шот")}</span>
             <span className="truncate">{shot.план || ""}</span>
           </div>
           {prompt ? (
             <details className="rounded border border-white/10 bg-black/30 px-1 py-0.5">
               <summary className="cursor-pointer list-none font-mono text-[9px] text-white/50 hover:text-white/80">
-                промт картинки · {prompt.length} зн.
+                {tr("промт картинки · {n} зн.", { n: prompt.length })}
               </summary>
               <div className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words text-[9px] leading-snug text-white/60">
                 {prompt}
               </div>
             </details>
           ) : null}
-          <ShotMediaBar
-            busy={shotBusyKey === shotBusyId(unit.frame.number, shot.id || "")}
-            onRegen={() => regenShotImage(unit.frame.number, shot.id || "")}
-            onEditPrompt={() =>
-              setShotPrompt({
-                frameNumber: unit.frame.number,
-                shotId: shot.id || "",
-                initialText: prompt,
-              })
-            }
-            onUpload={(file) =>
-              uploadShotImage(unit.frame.number, shot.id || "", file)
-            }
-            onDelete={() => deleteShotImage(unit.frame.number, shot.id || "")}
-          />
         </div>
       );
     }
@@ -4926,10 +5545,12 @@ export function AssembleMontageBoard({
       const parts: string[] = [];
       const duration = Number(shot.длительность ?? 0);
       if (unit.timelineStart != null && unit.timelineEnd != null) {
-        parts.push(`${unit.timelineStart}–${unit.timelineEnd} с`);
+        parts.push(
+          tr("{start}–{end} с", { start: unit.timelineStart, end: unit.timelineEnd }),
+        );
       }
       if (Number.isFinite(duration) && duration > 0) {
-        parts.push(`длит ${duration} с`);
+        parts.push(tr("длит {d} с", { d: duration }));
       }
       return (
         <div className="font-mono text-[10px] leading-tight text-white/40">
@@ -4988,7 +5609,7 @@ export function AssembleMontageBoard({
       if (projectId == null) return undefined;
       setFrameEditBusy(true);
       try {
-        toast.message("Сцена идёт через 3 ноды: действие → кадры → QC…");
+        toast.message(tr("Сцена идёт через 3 ноды: действие → кадры → QC…"));
         const res = await api.improveScene(projectId, frameId, {
           prompt,
           anchors: anchors
@@ -5031,14 +5652,20 @@ export function AssembleMontageBoard({
             persistQueue(next, true);
             return next;
           });
+          const improved = extra
+            ? tr("Сцена улучшена · +{n} кадров", { n: extra })
+            : tr("Сцена улучшена");
           toast.message(
             res.message ||
-              `Сцена улучшена${extra ? ` · +${extra} кадров` : ""} · картинки: сцена → кадры`,
+              tr("{prefix} · картинки: сцена → кадры", { prefix: improved }),
           );
           await applyMutation.mutateAsync({ frameNumbers: numbers });
         } else {
           toast.message(
-            res.message || `Сцена улучшена${extra ? ` · +${extra} кадров` : ""}`,
+            res.message ||
+              (extra
+                ? tr("Сцена улучшена · +{n} кадров", { n: extra })
+                : tr("Сцена улучшена")),
           );
         }
         return res.improve_report;
@@ -5049,7 +5676,7 @@ export function AssembleMontageBoard({
         setFrameEditBusy(false);
       }
     },
-    [afterSceneActionGenerate, applyMutation, frames, persistQueue, projectId],
+    [afterSceneActionGenerate, applyMutation, frames, persistQueue, projectId, tr],
   );
 
   const generateSceneImagesNow = useCallback(
@@ -5057,7 +5684,7 @@ export function AssembleMontageBoard({
       if (projectId == null) return;
       const ops = sceneImageOpsForFrames(range.frames, scenePrompt);
       if (!ops.length) {
-        toast.error("Нет живых кадров сцены для картинок");
+        toast.error(tr("Нет живых кадров сцены для картинок"));
         return;
       }
       const numbers = [...new Set(ops.map((op) => op.frame_number))];
@@ -5077,7 +5704,7 @@ export function AssembleMontageBoard({
       });
       await applyMutation.mutateAsync({ frameNumbers: numbers });
     },
-    [applyMutation, persistQueue, projectId],
+    [applyMutation, persistQueue, projectId, tr],
   );
 
   /** Клетка на всю VO-ячейку: последовательность кадров и якоря. */
@@ -5110,20 +5737,20 @@ export function AssembleMontageBoard({
           parentStill ? (
             <button
               type="button"
-              title="Still сцены"
+              title={tr("Still сцены")}
               className="block overflow-hidden rounded-md border border-white/10"
               onClick={() =>
                 showPreview({
                   url: parentStill,
                   kind: "image",
-                  label: `Сцена · #${head.number}`,
+                  label: tr("Сцена · #{n}", { n: head.number }),
                 })
               }
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={parentStill}
-                alt={`Сцена #${head.number}`}
+                alt={tr("Сцена #{n}", { n: head.number })}
                 className="max-h-28 w-full object-cover"
               />
             </button>
@@ -5182,7 +5809,7 @@ export function AssembleMontageBoard({
               rows={anchorRows}
               cellRows={cellRows}
               canAdd
-              heading="якоря"
+              heading={tr("якоря")}
               pending={anchorsPending}
               disabled={sceneDisabled}
               voSpan={head.vo_span ?? null}
@@ -5213,8 +5840,8 @@ export function AssembleMontageBoard({
                   .then(() => {
                     toast.success(
                       next
-                        ? "Закадр сцены сохранён — перегенерация возьмёт этот кусок"
-                        : "Выделение закадра снято",
+                        ? tr("Закадр сцены сохранён — перегенерация возьмёт этот кусок")
+                        : tr("Выделение закадра снято"),
                     );
                     void queryClient.invalidateQueries({
                       queryKey: ["montage-board", projectId],
@@ -5235,7 +5862,7 @@ export function AssembleMontageBoard({
     const pending = pendingCoverageForFrame(pendingOps, head.number);
     return {
       key: "light",
-      label: "Свет",
+      label: tr("Свет"),
       value: (pending.light ?? head.scene_lighting ?? "").trim(),
       choices: board.data?.coverage_light_choices,
       pending: hasPendingType(head.number, "coverage_light"),
@@ -5263,7 +5890,7 @@ export function AssembleMontageBoard({
     return [
       {
         key: "plan",
-        label: "Крупность",
+        label: tr("Крупность"),
         value: (pending.plan ?? fr.shot_plan ?? "").trim(),
         choices: board.data?.coverage_plan_choices,
         pending: hasPendingType(fr.number, "coverage_plan"),
@@ -5271,7 +5898,7 @@ export function AssembleMontageBoard({
       },
       {
         key: "angle",
-        label: "Ракурс",
+        label: tr("Ракурс"),
         value: (pending.angle ?? fr.shot_angle ?? "").trim(),
         choices: board.data?.coverage_angle_choices,
         pending: hasPendingType(fr.number, "coverage_angle"),
@@ -5279,7 +5906,7 @@ export function AssembleMontageBoard({
       },
       {
         key: "move",
-        label: "Движение",
+        label: tr("Движение"),
         value: (pending.move ?? fr.shot_move ?? "").trim(),
         choices: board.data?.coverage_move_choices,
         pending: hasPendingType(fr.number, "coverage_move"),
@@ -5287,7 +5914,7 @@ export function AssembleMontageBoard({
       },
       {
         key: "stitch",
-        label: "Стык",
+        label: tr("Стык"),
         value: (pending.stitch ?? fr.shot_stitch ?? "").trim(),
         choices: board.data?.coverage_stitch_choices,
         pending: hasPendingType(fr.number, "coverage_stitch"),
@@ -5297,7 +5924,7 @@ export function AssembleMontageBoard({
         ? sceneLightGroup(range)
         : {
             key: "light",
-            label: "Свет",
+            label: tr("Свет"),
             value: (pending.light ?? fr.scene_lighting ?? "").trim(),
             choices: board.data?.coverage_light_choices,
             pending: hasPendingType(fr.number, "coverage_light"),
@@ -5334,7 +5961,7 @@ export function AssembleMontageBoard({
             <Clapperboard className="h-7 w-7 text-amber-400" />
             <div>
               <h2 className="text-base font-semibold">
-                Панель монтажа
+                {tr("Панель монтажа")}
                 {projectQuery.data?.title ? (
                   <span className="ml-2 font-normal text-muted-foreground">
                     · {projectQuery.data.title}
@@ -5343,31 +5970,38 @@ export function AssembleMontageBoard({
               </h2>
               <p className="text-xs text-muted-foreground">
                 {swapPick
-                  ? `Обмен ${swapPick.kind === "image" ? "картинок" : "видео"}: выбран #${swapPick.frameNumber}.${swapPick.shot} — нажмите ↔ на другом слоте (Esc — отмена)`
-                  : "Кадры ролика — ↔ на двух слотах меняет местами картинки или видео"}
+                  ? tr("Обмен {kind}: выбран #{frame}.{shot} — нажмите ↔ на другом слоте (Esc — отмена)", {
+                      kind: swapPick.kind === "image" ? tr("картинок") : tr("видео"),
+                      frame: swapPick.frameNumber,
+                      shot: swapPick.shot,
+                    })
+                  : tr("Кадры ролика — ↔ на двух слотах меняет местами картинки или видео")}
               </p>
               {/* Строка счётчиков всегда держит высоту: её появление на первой
                   правке сдвигало доску вниз и клик уезжал с кнопки. */}
               <p className="mt-1 flex min-h-[1rem] flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
                 <span className="text-muted-foreground/80">
-                  кадров {frames.length} · шотов {shotUnits.length}
+                  {tr("кадров {frames} · шотов {shots}", {
+                    frames: frames.length,
+                    shots: shotUnits.length,
+                  })}
                 </span>
                 {highlights.length > 0 && (
                   <span>
                     <span className="mr-1 inline-block h-2 w-2 rounded-full bg-emerald-400/80" />
-                    применено {highlights.length}
+                    {tr("применено {n}", { n: highlights.length })}
                   </span>
                 )}
                 {pendingOnlyCount > 0 && (
                   <span>
                     <span className="mr-1 inline-block h-2 w-2 rounded-full bg-amber-400/80" />
-                    в очереди {pendingOnlyCount}
+                    {tr("в очереди {n}", { n: pendingOnlyCount })}
                   </span>
                 )}
                 {failedHighlights.length > 0 && (
                   <span>
                     <span className="mr-1 inline-block h-2 w-2 rounded-full bg-rose-500/80" />
-                    ошибка {failedHighlights.length}
+                    {tr("ошибка {n}", { n: failedHighlights.length })}
                   </span>
                 )}
               </p>
@@ -5391,12 +6025,22 @@ export function AssembleMontageBoard({
                 {applyMutation.isPending || applyRunning ? (
                   <Loader2 className="mr-1 h-4 w-4 animate-spin" />
                 ) : null}
-                Применить правки
                 {applyRunning && applyProgress
-                  ? ` (${applyProgress.done}/${applyProgress.total})`
+                  ? tr("Применить правки ({done}/{total})", {
+                      done: applyProgress.done,
+                      total: applyProgress.total,
+                    })
                   : pendingFrameNumbers.length > 0
-                    ? ` (${pendingFrameNumbers.length} ${framesWord(pendingFrameNumbers.length)})`
-                    : ""}
+                    ? tr(
+                        fmt.plural(pendingFrameNumbers.length, {
+                          one: "Применить правки ({n} правка)",
+                          few: "Применить правки ({n} правки)",
+                          many: "Применить правки ({n} правок)",
+                          other: "Применить правки ({n} правок)",
+                        }),
+                        { n: pendingFrameNumbers.length },
+                      )
+                    : tr("Применить правки")}
               </Button>
               {pendingFrameNumbers.length > 0 && !applyRunning ? (
                 <div className="flex max-w-[22rem] flex-wrap items-center gap-1">
@@ -5405,7 +6049,7 @@ export function AssembleMontageBoard({
                       key={n}
                       type="button"
                       disabled={!projectId || applyMutation.isPending}
-                      title={`Применить правки кадра #${n}`}
+                      title={tr("Применить правки кадра #{n}", { n })}
                       onClick={() => applyMutation.mutate({ frameNumbers: [n] })}
                       className="h-7 rounded-md border border-white/15 bg-white/5 px-1.5 text-[10px] font-semibold text-white/80 transition hover:border-white/35 hover:bg-white/10 disabled:opacity-40"
                     >
@@ -5424,7 +6068,7 @@ export function AssembleMontageBoard({
                   className="h-9 text-xs"
                   disabled={pendingFrameNumbers.length === 0 || applyRunning}
                 >
-                  Очередь
+                  {tr("Очередь")}
                   {pendingFrameNumbers.length > 0
                     ? ` (${pendingFrameNumbers.length})`
                     : ""}
@@ -5436,14 +6080,14 @@ export function AssembleMontageBoard({
               >
                 <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
                   <p className="text-[10px] uppercase tracking-wide text-white/40">
-                    правки в очереди
+                    {tr("правки в очереди")}
                   </p>
                   <button
                     type="button"
                     className="text-[10px] text-white/50 underline decoration-dotted hover:text-white"
                     onClick={selectAllPending}
                   >
-                    выбрать все
+                    {tr("выбрать все")}
                   </button>
                 </div>
                 <ul className="max-h-64 space-y-1 overflow-y-auto">
@@ -5460,7 +6104,7 @@ export function AssembleMontageBoard({
                             onChange={() => toggleOpSelected(key)}
                           />
                           <span className={checked ? "text-amber-100" : "text-white/70"}>
-                            {describePendingOp(op)}
+                            {describePendingOp(op, tr)}
                           </span>
                         </label>
                       </li>
@@ -5477,7 +6121,7 @@ export function AssembleMontageBoard({
               disabled={selectedOpKeys.size === 0 || applyRunning}
               onClick={cancelSelectedOps}
             >
-              Отменить выбранные
+              {tr("Отменить выбранные")}
               {selectedOpKeys.size > 0 ? ` (${selectedOpKeys.size})` : ""}
             </Button>
             <MontageImageCheckMenu
@@ -5514,7 +6158,7 @@ export function AssembleMontageBoard({
               ) : (
                 <Clapperboard className="h-4 w-4" />
               )}
-              Монтаж
+              {tr("Монтаж")}
             </Button>
             <MontageExtrasPopover projectId={projectId} />
             <Button
@@ -5530,13 +6174,13 @@ export function AssembleMontageBoard({
               ) : (
                 <RefreshCw className="h-4 w-4" />
               )}
-              Обновить
+              {tr("Обновить")}
             </Button>
             <button
               type="button"
               className="rounded-md p-2 text-muted-foreground hover:bg-white/10 hover:text-foreground"
               onClick={onClose}
-              aria-label="Закрыть"
+              aria-label={tr("Закрыть")}
             >
               <X className="h-5 w-5" />
             </button>
@@ -5559,11 +6203,11 @@ export function AssembleMontageBoard({
             )}
             {!board.isLoading && board.isError && (
               <div className="flex flex-col items-center gap-3 py-10 px-4 text-center">
-                <p className="text-sm text-destructive">Не удалось загрузить данные монтажа</p>
+                <p className="text-sm text-destructive">{tr("Не удалось загрузить данные монтажа")}</p>
                 <p className="max-w-lg text-xs text-muted-foreground break-words whitespace-pre-wrap">
                   {board.error instanceof Error
                     ? board.error.message || String(board.error)
-                    : String(board.error ?? "неизвестная ошибка")}
+                    : String(board.error ?? tr("неизвестная ошибка"))}
                   {projectId != null ? `\nproject #${projectId}` : ""}
                 </p>
                 <Button
@@ -5575,18 +6219,16 @@ export function AssembleMontageBoard({
                     void board.refetch();
                   }}
                 >
-                  Повторить
+                  {tr("Повторить")}
                 </Button>
               </div>
             )}
             {!board.isLoading && !board.isError && frames.length === 0 && (
               <div className="flex flex-col items-start gap-3">
                 <p className="text-sm text-muted-foreground">
-                  В проекте
-                  {projectQuery.data?.title ? ` «${projectQuery.data.title}»` : ""} пока
-                  0 кадров — доска заполнится сама, когда пройдёт шаг
-                  «Разбивка на кадры» (панель подтягивает данные каждые 5 с).
-                  Можно добавить кадр вручную.
+                  {projectQuery.data?.title
+                    ? tr("В проекте «{title}» пока 0 кадров — доска заполнится сама, когда пройдёт шаг «Разбивка на кадры» (панель подтягивает данные каждые 5 с). Можно добавить кадр вручную.", { title: projectQuery.data.title })
+                    : tr("В проекте пока 0 кадров — доска заполнится сама, когда пройдёт шаг «Разбивка на кадры» (панель подтягивает данные каждые 5 с). Можно добавить кадр вручную.")}
                 </p>
                 <Button
                   type="button"
@@ -5597,7 +6239,7 @@ export function AssembleMontageBoard({
                   }
                 >
                   <Plus className="mr-1 h-4 w-4" />
-                  Добавить кадр
+                  {tr("Добавить кадр")}
                 </Button>
               </div>
             )}
@@ -5614,10 +6256,10 @@ export function AssembleMontageBoard({
                     variant="outline"
                     className="h-8 gap-1.5 text-xs"
                     disabled={projectId == null}
-                    title="Переменные проекта по нодам графа"
+                    title={tr("Переменные проекта по нодам графа")}
                   >
                     <Plus className="h-4 w-4" />
-                    Переменные проекта
+                    {tr("Переменные проекта")}
                   </Button>
                 </PopoverTrigger>
                 <PopoverContent
@@ -5648,7 +6290,7 @@ export function AssembleMontageBoard({
                 variant="outline"
                 className="h-8 gap-1.5 text-xs"
                 disabled={frameEditBusy || projectId == null}
-                title="Добавить новую сцену (ячейку закадра) в конец ленты"
+                title={tr("Добавить новую сцену (ячейку закадра) в конец ленты")}
                 onClick={() =>
                   setAddFrame({
                     kind: "parent",
@@ -5657,7 +6299,7 @@ export function AssembleMontageBoard({
                 }
               >
                 <Plus className="h-4 w-4" />
-                Добавить кадр
+                {tr("Добавить кадр")}
               </Button>
             </div>
 
@@ -5695,7 +6337,7 @@ export function AssembleMontageBoard({
                           ROW_LABEL_CLASS,
                         )}
                       >
-                        Строка
+                        {tr("Строка")}
                       </th>
                       {shotMode ? (
                         <>
@@ -5726,9 +6368,13 @@ export function AssembleMontageBoard({
                                   style={frameColStyle(colRem)}
                                   title={
                                     unit.shot
-                                      ? `${unit.shot.id || "шот"} · кадр #${unit.frame.number}${
-                                          unit.shot.действие ? ` · ${unit.shot.действие}` : ""
-                                        }`
+                                      ? tr("{shot} · кадр #{n}{action}", {
+                                          shot: unit.shot.id || tr("шот"),
+                                          n: unit.frame.number,
+                                          action: unit.shot.действие
+                                            ? ` · ${unit.shot.действие}`
+                                            : "",
+                                        })
                                       : `#${unit.frame.number}`
                                   }
                                 >
@@ -5736,11 +6382,14 @@ export function AssembleMontageBoard({
                                     <span className="flex flex-col items-center gap-0.5">
                                       <span>{unit.shot.id || `#${unit.frame.number}`}</span>
                                       <span className="text-[9px] font-normal text-white/40">
-                                        {`#${unit.frame.number} · ${
-                                          unit.shot.parent_id
-                                            ? `ребёнок ${unit.shot.parent_id}`
-                                            : "родитель"
-                                        }`}
+                                        {tr("#{n} · {role}", {
+                                          n: unit.frame.number,
+                                          role: unit.shot.parent_id
+                                            ? tr("ребёнок {id}", {
+                                                id: unit.shot.parent_id,
+                                              })
+                                            : tr("родитель"),
+                                        })}
                                       </span>
                                     </span>
                                   ) : (
@@ -5753,7 +6402,9 @@ export function AssembleMontageBoard({
                                       <>
                                         <button
                                           type="button"
-                                          title={`Добавить кадр в сцену после #${unit.frame.number}`}
+                                          title={tr("Добавить кадр в сцену после #{n}", {
+                                            n: unit.frame.number,
+                                          })}
                                           disabled={frameEditBusy}
                                           onClick={() =>
                                             void insertChildAfter(unit.frame.frame_id)
@@ -5766,8 +6417,12 @@ export function AssembleMontageBoard({
                                           type="button"
                                           title={
                                             unit.frame.удалён
-                                              ? `Вернуть кадр #${unit.frame.number}`
-                                              : `Удалить кадр #${unit.frame.number}`
+                                              ? tr("Вернуть кадр #{n}", {
+                                                  n: unit.frame.number,
+                                                })
+                                              : tr("Удалить кадр #{n}", {
+                                                  n: unit.frame.number,
+                                                })
                                           }
                                           disabled={frameEditBusy}
                                           onClick={() =>
@@ -5784,7 +6439,7 @@ export function AssembleMontageBoard({
                                         >
                                           {unit.frame.удалён ? (
                                             <span className="px-0.5 text-[9px] font-semibold">
-                                              вернуть
+                                              {tr("вернуть")}
                                             </span>
                                           ) : (
                                             <Trash2 className="h-3 w-3" />
@@ -5795,7 +6450,9 @@ export function AssembleMontageBoard({
                                     {splitHere ? (
                                       <button
                                         type="button"
-                                        title={`Отделить #${unit.frame.number} в новую сцену`}
+                                        title={tr("Отделить #{n} в новую сцену", {
+                                          n: unit.frame.number,
+                                        })}
                                         disabled={frameEditBusy}
                                         onClick={() =>
                                           void splitSceneAt(
@@ -5823,8 +6480,8 @@ export function AssembleMontageBoard({
                             gap="scene"
                             label={
                               ri === 0
-                                ? "Новая сцена в начало ленты"
-                                : "Новая сцена между блоками (новая ячейка закадра)"
+                                ? tr("Новая сцена в начало ленты")
+                                : tr("Новая сцена между блоками (новая ячейка закадра)")
                             }
                             onClick={() =>
                               setAddFrame({
@@ -5839,7 +6496,10 @@ export function AssembleMontageBoard({
                             }
                             mergeLabel={
                               ri > 0
-                                ? `Объединить сцену ${ri} и сцену ${ri + 1} в одну`
+                                ? tr("Объединить сцену {a} и сцену {b} в одну", {
+                                    a: ri,
+                                    b: ri + 1,
+                                  })
                                 : undefined
                             }
                             onMerge={
@@ -5867,7 +6527,9 @@ export function AssembleMontageBoard({
                                   <span>#{fr.number}</span>
                                   <button
                                     type="button"
-                                    title={`Шот в эту сцену после #${fr.number}`}
+                                    title={tr("Шот в эту сцену после #{n}", {
+                                      n: fr.number,
+                                    })}
                                     disabled={frameEditBusy}
                                     onClick={() => void insertChildAfter(fr.frame_id)}
                                     className="rounded p-0.5 text-white/35 transition hover:bg-white/10 hover:text-white disabled:opacity-40"
@@ -5878,8 +6540,8 @@ export function AssembleMontageBoard({
                                     type="button"
                                     title={
                                       fr.удалён
-                                        ? `Вернуть кадр #${fr.number}`
-                                        : `Удалить кадр #${fr.number}`
+                                        ? tr("Вернуть кадр #{n}", { n: fr.number })
+                                        : tr("Удалить кадр #{n}", { n: fr.number })
                                     }
                                     disabled={frameEditBusy}
                                     onClick={() =>
@@ -5895,7 +6557,9 @@ export function AssembleMontageBoard({
                                     )}
                                   >
                                     {fr.удалён ? (
-                                      <span className="text-[9px] font-semibold no-underline">вернуть</span>
+                                      <span className="text-[9px] font-semibold no-underline">
+                                        {tr("вернуть")}
+                                      </span>
                                     ) : (
                                       <Trash2 className="h-3 w-3" />
                                     )}
@@ -5906,7 +6570,9 @@ export function AssembleMontageBoard({
                                 <th className={cn(SHOT_GAP_CLASS, "relative border-b border-white/10")}>
                                   <button
                                     type="button"
-                                    title={`Отделить #${range.frames[fi + 1].number} в новую сцену`}
+                                    title={tr("Отделить #{n} в новую сцену", {
+                                      n: range.frames[fi + 1].number,
+                                    })}
                                     disabled={frameEditBusy}
                                     onClick={() =>
                                       void splitSceneAt(
@@ -5927,7 +6593,7 @@ export function AssembleMontageBoard({
                       <InsertGutter
                         as="th"
                         gap="scene"
-                        label="Новая сцена в конец ленты"
+                        label={tr("Новая сцена в конец ленты")}
                         onClick={() =>
                           setAddFrame({
                             kind: "parent",
@@ -5985,20 +6651,24 @@ export function AssembleMontageBoard({
                                     : "text-foreground hover:bg-white/5",
                                 )}
                                 onClick={() => toggleRow(row.key)}
-                                title={collapsed ? "Развернуть строку" : "Свернуть строку"}
+                                title={
+                                  collapsed
+                                    ? tr("Развернуть строку")
+                                    : tr("Свернуть строку")
+                                }
                               >
                                 {collapsed ? (
                                   <ChevronRight className="h-4 w-4 shrink-0" />
                                 ) : (
                                   <ChevronDown className="h-4 w-4 shrink-0" />
                                 )}
-                                <span>{row.label}</span>
+                                <span>{tr(row.label)}</span>
                               </button>
                               {/* «⋯» — то же меню «Шаги на доске» рядом с кнопкой. */}
                               <button
                                 type="button"
-                                aria-label="Шаги на доске"
-                                title="Показать/скрыть шаги на доске"
+                                aria-label={tr("Шаги на доске")}
+                                title={tr("Показать/скрыть шаги на доске")}
                                 className="mt-0.5 shrink-0 rounded p-1 text-muted-foreground/60 transition hover:bg-white/10 hover:text-foreground"
                                 onClick={(event) => {
                                   const rect = event.currentTarget.getBoundingClientRect();
@@ -6063,8 +6733,8 @@ export function AssembleMontageBoard({
                                             onEditPrompt={() =>
                                               openPromptModal("video", fr.number, vidShot, "prompt")
                                             }
-                                            onAiChange={() =>
-                                              openAiChangeModal("video", fr.number, vidShot)
+                                            onAiChange={(mode) =>
+                                              openAiChangeModal("video", fr.number, vidShot, mode === "reasoning")
                                             }
                                             onDelete={() =>
                                               void handleDeleteVideo(fr.number, vidShot)
@@ -6231,7 +6901,9 @@ export function AssembleMontageBoard({
                                         tall={coverageOn}
                                         tallAspect={frameAspect}
                                         overlay={checkOverlays.get(fr.number) ?? null}
-                                        label={`Начальный кадр · #${fr.number}`}
+                                        label={tr("Начальный кадр · #{n}", {
+                                          n: fr.number,
+                                        })}
                                         onPreview={showPreview}
                                         scrollRootRef={tableScrollRef}
                                         imageSlot={{ frameNumber: fr.number, shot: 1 }}
@@ -6252,8 +6924,11 @@ export function AssembleMontageBoard({
                                         onEditPrompt={() =>
                                           openPromptModal("image", fr.number, 1, "prompt")
                                         }
-                                        onAiChange={() =>
-                                          openAiChangeModal("image", fr.number, 1)
+                                        onAiChange={(mode) =>
+                                          openAiChangeModal("image", fr.number, 1, mode === "reasoning")
+                                        }
+                                        onFreeDescribe={() =>
+                                          openFreeDescribeModal(fr.number, 1)
                                         }
                                         onRegenWithCorrection={() =>
                                           openPromptModal(
@@ -6292,7 +6967,9 @@ export function AssembleMontageBoard({
                                           kind="image"
                                           tall={coverageOn}
                                           tallAspect={frameAspect}
-                                          label={`Конечный кадр · #${fr.number}`}
+                                          label={tr("Конечный кадр · #{n}", {
+                                            n: fr.number,
+                                          })}
                                           onPreview={showPreview}
                                           scrollRootRef={tableScrollRef}
                                           imageSlot={{
@@ -6325,8 +7002,11 @@ export function AssembleMontageBoard({
                                               "prompt",
                                             )
                                           }
-                                          onAiChange={() =>
-                                            openAiChangeModal("image", fr.number, 2)
+                                          onAiChange={(mode) =>
+                                            openAiChangeModal("image", fr.number, 2, mode === "reasoning")
+                                          }
+                                          onFreeDescribe={() =>
+                                            openFreeDescribeModal(fr.number, 2)
                                           }
                                           onRegenWithCorrection={() =>
                                             openPromptModal(
@@ -6364,14 +7044,15 @@ export function AssembleMontageBoard({
                                   </div>
                                   {endState === "unknown" ? (
                                     <p className="px-0.5 text-[11px] leading-snug text-muted-foreground">
-                                      Раскладка пустая — неясно, нужен ли конечный
-                                      кадр
+                                      {tr("Раскладка пустая — неясно, нужен ли конечный кадр")}
                                     </p>
                                   ) : null}
                                   {coverageOn ? renderSceneFrameCell("role", fr) : null}
                                   {coverageOn ? (
                                     <CoverageMenu
-                                      title={`покрытие кадра #${fr.number}`}
+                                      title={tr("покрытие кадра #{n}", {
+                                        n: fr.number,
+                                      })}
                                       groups={coverageGroups(fr)}
                                       disabled={sceneDisabled}
                                     />
@@ -6425,8 +7106,8 @@ export function AssembleMontageBoard({
                                     })
                                   }
                                   onEditPrompt={() => openPromptModal("video", fr.number, 1, "prompt")}
-                                  onAiChange={() =>
-                                    openAiChangeModal("video", fr.number, 1)
+                                  onAiChange={(mode) =>
+                                    openAiChangeModal("video", fr.number, 1, mode === "reasoning")
                                   }
                                   onDelete={() => void handleDeleteVideo(fr.number, 1)}
                                   onUpload={(file) => void handleUploadVideo(fr.number, 1, file)}
@@ -6459,8 +7140,8 @@ export function AssembleMontageBoard({
                                     })
                                   }
                                   onEditPrompt={() => openPromptModal("video", fr.number, 2, "prompt")}
-                                  onAiChange={() =>
-                                    openAiChangeModal("video", fr.number, 2)
+                                  onAiChange={(mode) =>
+                                    openAiChangeModal("video", fr.number, 2, mode === "reasoning")
                                   }
                                   onDelete={() => void handleDeleteVideo(fr.number, 2)}
                                   onUpload={(file) => void handleUploadVideo(fr.number, 2, file)}
@@ -6497,8 +7178,8 @@ export function AssembleMontageBoard({
                       }
                       const { node, item, layout, rowKey } = entry.row;
 const rowLabel = item
-                        ? `${node.label} · ${item.label}`
-                        : `${node.label} · ${layout === "scene" ? "по сценам" : "по кадрам"}`;
+                        ? `${tr(node.label)} · ${item.label}`
+                        : `${tr(node.label)} · ${layout === "scene" ? tr("по сценам") : tr("по кадрам")}`;
                       const rowHint = item
                         ? `${item.kind} · ${node.nodeKey}`
                         : `${layout} · ${node.nodeKey}`;
@@ -6582,8 +7263,8 @@ const rowLabel = item
                               />
                               <button
                                 type="button"
-                                aria-label="Убрать результат с доски"
-                                title="Убрать строку с доски"
+                                aria-label={tr("Убрать результат с доски")}
+                                title={tr("Убрать строку с доски")}
                                 className="shrink-0 rounded p-1 text-muted-foreground/60 transition hover:bg-rose-500/15 hover:text-rose-200"
                                 onClick={() => setBoardRows([rowKey], false)}
                               >
@@ -6600,12 +7281,12 @@ const rowLabel = item
                                     href={file.downloadUrl || file.previewUrl || "#"}
                                     target="_blank"
                                     rel="noreferrer"
-                                    title={`Скачать ${file.label}`}
+                                    title={tr("Скачать {label}", { label: file.label })}
                                     className="mt-1 flex items-center gap-1 truncate text-[10px] font-normal text-[rgba(209,254,23,0.85)] hover:underline"
                                   >
                                     <FileText className="h-3 w-3 shrink-0" />
-                                    <span className="truncate">{file.label || "файл"}</span>
-                                    <span className="shrink-0 text-white/45">скачать</span>
+                                    <span className="truncate">{file.label || tr("файл")}</span>
+                                    <span className="shrink-0 text-white/45">{tr("скачать")}</span>
                                   </a>
                                 ))}
                               </span>
@@ -6786,7 +7467,7 @@ const rowLabel = item
             <div
               ref={hBarRef}
               className="overflow-x-auto overflow-y-hidden"
-              aria-label="Горизонтальная прокрутка таблицы"
+              aria-label={tr("Горизонтальная прокрутка таблицы")}
             >
               <div style={{ width: tableWidthPx, height: 14 }} className="shrink-0" />
             </div>
@@ -6819,6 +7500,16 @@ const rowLabel = item
             : false
         }
       />
+      <ShotAiChangeModal
+        state={shotAiChange}
+        onClose={() => setShotAiChange(null)}
+        onSubmit={(text) => {
+          if (!shotAiChange) return;
+          const { frameNumber, shotId } = shotAiChange;
+          setShotAiChange(null);
+          queueShotAiChange(frameNumber, shotId, text);
+        }}
+      />
       <AiChangeModal
         state={aiChangeModal}
         onClose={() => setAiChangeModal(null)}
@@ -6833,7 +7524,13 @@ const rowLabel = item
               text,
             );
           }
-          queueAiChange(aiChangeModal.kind, aiChangeModal.frameNumber, aiChangeModal.shot);
+          queueAiChange(
+            aiChangeModal.kind,
+            aiChangeModal.frameNumber,
+            aiChangeModal.shot,
+            undefined,
+            aiChangeModal.reasoning,
+          );
           setAiChangeModal(null);
         }}
         onWithText={(text) => {
@@ -6852,8 +7549,27 @@ const rowLabel = item
             aiChangeModal.frameNumber,
             aiChangeModal.shot,
             text,
+            aiChangeModal.reasoning,
           );
           setAiChangeModal(null);
+        }}
+      />
+      <FreeDescribeModal
+        state={freeDescribeModal}
+        busy={applyMutation.isPending}
+        onClose={() => setFreeDescribeModal(null)}
+        onSubmit={(text) => {
+          if (!freeDescribeModal) return;
+          const { frameNumber, shot, shotId, slot } = freeDescribeModal;
+          setFreeDescribeModal(null);
+          queueOp({
+            type: "image_free_describe",
+            frame_number: frameNumber,
+            shot,
+            ...(shotId ? { shot_id: shotId } : {}),
+            ...(slot ? { slot } : {}),
+            instruction: text,
+          });
         }}
       />
       {addFrame ? (
@@ -6879,10 +7595,15 @@ export function AssembleMontageTrigger({
   active?: boolean;
   busy?: boolean;
 }) {
+  const tr = useT("canvas-results");
   return (
     <button
       type="button"
-      title={busy ? "Монтаж выполняется — панель можно открыть" : "Панель монтажа"}
+      title={
+        busy
+          ? tr("Монтаж выполняется — панель можно открыть")
+          : tr("Панель монтажа")
+      }
       className={cn(
         "flex h-8 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition",
         busy
@@ -6901,7 +7622,7 @@ export function AssembleMontageTrigger({
       ) : (
         <Clapperboard className="h-3.5 w-3.5" />
       )}
-      {busy ? "Монтаж…" : "Монтаж"}
+      {busy ? tr("Монтаж…") : tr("Монтаж")}
     </button>
   );
 }

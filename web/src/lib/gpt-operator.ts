@@ -1,5 +1,37 @@
 /** Контракт оператора GPT: роли, стрелки, фактические файлы. */
 
+import { readUserPrefs } from "./user-prefs.ts";
+
+function labelLang(): "ru" | "en" {
+  try {
+    return readUserPrefs().lang === "en" ? "en" : "ru";
+  } catch {
+    return "ru";
+  }
+}
+
+function pickMap<T extends Record<string, unknown>>(ru: T, en: T): T {
+  return new Proxy(ru, {
+    get(target, prop, receiver) {
+      if (labelLang() === "en" && typeof prop === "string" && Object.prototype.hasOwnProperty.call(en, prop)) return en[prop];
+      return Reflect.get(target, prop, receiver);
+    },
+  }) as T;
+}
+
+/** Массив-прокси: в EN отдаёт элементы en по индексу, сохраняя длину и методы массива. */
+function pickList<T>(ru: readonly T[], en: readonly T[]): T[] {
+  return new Proxy([...ru], {
+    get(target, prop, receiver) {
+      if (labelLang() === "en" && typeof prop === "string" && /^\d+$/.test(prop)) {
+        const idx = Number(prop);
+        if (idx < en.length) return en[idx];
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  }) as T[];
+}
+
 /** Связь: порядок + кандидат на вход. Файлы — настройка приёмника (takeFromEdges). */
 export type OperatorEdgeKind = "after" | "gate" | "pass" | "fail" | "feed" | "review";
 
@@ -128,7 +160,7 @@ export interface OperatorResolve {
 }
 
 /** Только семантика стрелки — без отдельной кнопки «Файлы». */
-export const EDGE_KIND_OPTIONS: {
+const EDGE_KIND_OPTIONS_RU: {
   value: "after" | "pass" | "fail";
   title: string;
   short: string;
@@ -154,9 +186,32 @@ export const EDGE_KIND_OPTIONS: {
   },
 ];
 
+const EDGE_KIND_OPTIONS_EN: typeof EDGE_KIND_OPTIONS_RU = [
+  {
+    value: "after",
+    title: "Link",
+    short: "link",
+    hint: "Step order. Files are pulled by the receiver if it has input from previous nodes enabled.",
+  },
+  {
+    value: "pass",
+    title: "OK",
+    short: "ok",
+    hint: "All good branch: continues only on a pass verdict.",
+  },
+  {
+    value: "fail",
+    title: "Not OK",
+    short: "not ok",
+    hint: "Needs fixing branch: continues only on a fail verdict.",
+  },
+];
+
+export const EDGE_KIND_OPTIONS = pickList(EDGE_KIND_OPTIONS_RU, EDGE_KIND_OPTIONS_EN);
+
 export const EDGE_KIND_MENU_OPTIONS = EDGE_KIND_OPTIONS;
 
-export const ROLE_OPTIONS: { value: OperatorRole; title: string; hint: string }[] = [
+const ROLE_OPTIONS_RU: { value: OperatorRole; title: string; hint: string }[] = [
   { value: "assist", title: "Участвует", hint: "Обычный шаг пайплайна" },
   { value: "review", title: "Проверяет", hint: "Ок / не ок — две ветки" },
   { value: "transform", title: "Переделывает", hint: "Вход → другой вид" },
@@ -165,7 +220,19 @@ export const ROLE_OPTIONS: { value: OperatorRole; title: string; hint: string }[
   { value: "gate", title: "Шлагбаум", hint: "Ок / не ок — две ветки" },
 ];
 
-export const OUTPUT_OPTIONS: {
+const ROLE_OPTIONS_EN: typeof ROLE_OPTIONS_RU = [
+  { value: "assist", title: "Participates", hint: "Regular pipeline step" },
+  { value: "review", title: "Checks", hint: "OK / not OK — two branches" },
+  { value: "transform", title: "Reworks", hint: "Input → another format" },
+  { value: "extract", title: "Extracts data", hint: "Structure from a file" },
+  { value: "compare", title: "Compares", hint: "Two inputs" },
+  { value: "gate", title: "Gate", hint: "OK / not OK — two branches" },
+];
+
+export const ROLE_OPTIONS: { value: OperatorRole; title: string; hint: string }[] =
+  pickList(ROLE_OPTIONS_RU, ROLE_OPTIONS_EN);
+
+const OUTPUT_OPTIONS_RU: {
   value: OperatorOutputMode;
   title: string;
   hint: string;
@@ -183,8 +250,28 @@ export const OUTPUT_OPTIONS: {
   },
 ];
 
+const OUTPUT_OPTIONS_EN: typeof OUTPUT_OPTIONS_RU = [
+  { value: "text", title: "Text", hint: "Reply in gpt_reply.txt (does not touch Excel)" },
+  {
+    value: "project_file",
+    title: "Project Excel",
+    hint: "Writes back to project.xlsx",
+  },
+  {
+    value: "sidecar",
+    title: "Separate .txt",
+    hint: "Saves the reply next to the node, does not change project.xlsx",
+  },
+];
+
+export const OUTPUT_OPTIONS: {
+  value: OperatorOutputMode;
+  title: string;
+  hint: string;
+}[] = pickList(OUTPUT_OPTIONS_RU, OUTPUT_OPTIONS_EN);
+
 /** Что отдаёт дальше следующей ноде (мультивыбор). */
-export const EMIT_OPTIONS: {
+const EMIT_OPTIONS_RU: {
   value: OperatorEmitKind;
   title: string;
   hint: string;
@@ -211,9 +298,38 @@ export const EMIT_OPTIONS: {
   },
 ];
 
+const EMIT_OPTIONS_EN: typeof EMIT_OPTIONS_RU = [
+  {
+    value: "result",
+    title: "Result",
+    hint: "xlsx / downloaded files (without reply and analysis)",
+  },
+  {
+    value: "reply_txt",
+    title: "Text .txt",
+    hint: "gpt_reply.txt or operator_transform.txt",
+  },
+  {
+    value: "analysis",
+    title: "Check",
+    hint: "analysis.json (verdict card)",
+  },
+  {
+    value: "inputs",
+    title: "Input as is",
+    hint: "the same files that arrived at the node",
+  },
+];
+
+export const EMIT_OPTIONS: {
+  value: OperatorEmitKind;
+  title: string;
+  hint: string;
+}[] = pickList(EMIT_OPTIONS_RU, EMIT_OPTIONS_EN);
+
 export const BRANCHING_ROLES: OperatorRole[] = ["review", "gate", "compare"];
 
-export const ROLE_DEFAULT_LABELS: Record<OperatorRole, string> = {
+const ROLE_DEFAULT_LABELS_RU: Record<OperatorRole, string> = {
   assist: "ИИ-редактор сцен",
   review: "ИИ-редактор сцен",
   transform: "ИИ-редактор сцен",
@@ -222,7 +338,25 @@ export const ROLE_DEFAULT_LABELS: Record<OperatorRole, string> = {
   gate: "ИИ-редактор сцен",
 };
 
-export const OPERATOR_MENU_ACTIONS = [
+const ROLE_DEFAULT_LABELS_EN: Record<OperatorRole, string> = {
+  assist: "AI scene editor",
+  review: "AI scene editor",
+  transform: "AI scene editor",
+  extract: "AI scene editor",
+  compare: "AI scene editor",
+  gate: "AI scene editor",
+};
+
+export const ROLE_DEFAULT_LABELS: Record<OperatorRole, string> =
+  pickMap(ROLE_DEFAULT_LABELS_RU, ROLE_DEFAULT_LABELS_EN);
+
+type OperatorMenuAction = {
+  id: string;
+  group: "in" | "role" | "out" | "emit" | "always";
+  title: string;
+};
+
+const OPERATOR_MENU_ACTIONS_RU: OperatorMenuAction[] = [
   { id: "upload", group: "in", title: "Загрузить файл(ы)" },
   { id: "from_edge", group: "in", title: "Взять от прошлых нод (стрелки)" },
   { id: "multi", group: "in", title: "Несколько файлов" },
@@ -242,7 +376,32 @@ export const OPERATOR_MENU_ACTIONS = [
   { id: "emit_inputs", group: "emit", title: "Отдаёт: вход как есть" },
   { id: "prompts", group: "always", title: "Промт + короткий текст" },
   { id: "resolve", group: "always", title: "Показать файлы / пересверить" },
-] as const;
+];
+
+const OPERATOR_MENU_ACTIONS_EN: OperatorMenuAction[] = [
+  { id: "upload", group: "in", title: "Upload file(s)" },
+  { id: "from_edge", group: "in", title: "Take from previous nodes (edges)" },
+  { id: "multi", group: "in", title: "Multiple files" },
+  { id: "snapshot", group: "in", title: "Result snapshot, not live" },
+  { id: "role_assist", group: "role", title: "Role: participates" },
+  { id: "role_review", group: "role", title: "Role: checks" },
+  { id: "role_transform", group: "role", title: "Role: reworks" },
+  { id: "role_extract", group: "role", title: "Role: extracts data" },
+  { id: "role_compare", group: "role", title: "Role: compares" },
+  { id: "role_gate", group: "role", title: "Role: gate" },
+  { id: "out_text", group: "out", title: "Output: text" },
+  { id: "out_project", group: "out", title: "Output: project file" },
+  { id: "out_sidecar", group: "out", title: "Output: separate .txt" },
+  { id: "emit_result", group: "emit", title: "Emits: result" },
+  { id: "emit_reply", group: "emit", title: "Emits: .txt text" },
+  { id: "emit_analysis", group: "emit", title: "Emits: check" },
+  { id: "emit_inputs", group: "emit", title: "Emits: input as is" },
+  { id: "prompts", group: "always", title: "Prompt + short text" },
+  { id: "resolve", group: "always", title: "Show files / re-verify" },
+];
+
+export const OPERATOR_MENU_ACTIONS: readonly OperatorMenuAction[] =
+  pickList(OPERATOR_MENU_ACTIONS_RU, OPERATOR_MENU_ACTIONS_EN);
 
 export function normalizeEdgeKind(raw?: string | null): OperatorEdgeKind {
   const s = String(raw || "after").trim().toLowerCase();
@@ -264,20 +423,21 @@ export function isFailEdgeKind(kind?: string | null): boolean {
 }
 
 export function edgeKindLabel(kind?: string | null): string {
+  const en = labelLang() === "en";
   const k = normalizeEdgeKind(kind);
-  if (k === "gate") return "ок";
+  if (k === "gate") return en ? "ok" : "ок";
   const found = EDGE_KIND_OPTIONS.find((o) => o.value === k);
-  return found?.short ?? "связь";
+  return found?.short ?? (en ? "link" : "связь");
 }
 
 export function roleChip(role?: string | null): string {
   const found = ROLE_OPTIONS.find((o) => o.value === role);
-  return found?.title ?? "Участвует";
+  return found?.title ?? (labelLang() === "en" ? "Participates" : "Участвует");
 }
 
 export function defaultLabelForRole(role?: string | null): string {
   const r = (role || "assist") as OperatorRole;
-  return ROLE_DEFAULT_LABELS[r] ?? "ИИ-редактор сцен";
+  return ROLE_DEFAULT_LABELS[r] ?? (labelLang() === "en" ? "AI scene editor" : "ИИ-редактор сцен");
 }
 
 export function isBranchingRole(role?: string | null): boolean {

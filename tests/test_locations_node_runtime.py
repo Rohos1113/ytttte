@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from app.services.plan_cinema import nodes, spatial_batch_planning
+from app.services.plan_cinema import nodes, semantic_node_batches, spatial_batch_planning
 
 
 @pytest.fixture
@@ -36,12 +36,13 @@ async def test_locations_uses_own_master_and_planning_callback_not_shots(env, mo
     async def load(path, scenes, registry, ask, **kwargs):
         assert path == env.project.data_dir / "spatial-layout-v1.json"
         assert scenes == [{"номер": 1, "id": "scene1", "место": "room", "фон": ""}]
-        assert kwargs == {"passport_prompt": "PASSPORT CUSTOM {{СЦЕНЫ}} {{РЕЕСТР}}"}
+        assert kwargs == {"master": "PASSPORT CUSTOM {{СЦЕНЫ}} {{РЕЕСТР}}",
+                          "project": env.project, "node_key": "locations-node"}
         assert await ask("mapping request") == {"response": "mock"}
         return plan
 
     loader = AsyncMock(side_effect=load)
-    monkeypatch.setattr(spatial_batch_planning, "load_batched_spatial_plan", loader)
+    monkeypatch.setattr(semantic_node_batches, "location_plan", loader)
     result = await nodes._run_locations(env.session, env.project, node_key="locations-node")
     loader.assert_awaited_once()
     env.ask.assert_awaited_once_with(env.project, "locations-node", "mapping request", "Планирование локаций.")

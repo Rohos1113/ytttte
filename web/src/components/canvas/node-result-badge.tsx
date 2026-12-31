@@ -4,6 +4,7 @@ import type { MouseEvent } from "react";
 import { Circle, Check, Minus, User, X, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { toThumbnailUrl } from "@/lib/thumbnail-url";
+import { useT } from "@/i18n/provider";
 import type { NodeResultSnapshot } from "@/lib/node-result-resolver";
 
 function parseHeroId(content: string | undefined, projectId: number | undefined, index: number): string {
@@ -26,6 +27,7 @@ export function NodeResultBadge({
   projectId?: number | null;
   onClick: (e: MouseEvent) => void;
 }) {
+  const t = useT("canvas-results");
   const isFailed = nodeStatus === "failed";
   const isRunning = nodeStatus === "running";
   const isDone = nodeStatus === "done" || nodeStatus === "waiting_hitl";
@@ -41,7 +43,7 @@ export function NodeResultBadge({
     const desc =
       heroItem.content?.replace(/\[ID:[^\]]+\]/gi, "").trim() ||
       heroItem.label ||
-      "Описание персонажа";
+      t("Описание персонажа");
 
     return (
       <>
@@ -74,7 +76,7 @@ export function NodeResultBadge({
                   ? "border-emerald-500/60 bg-card/95"
                   : "border-muted-foreground/40 bg-muted/90",
           )}
-          title={`Персонаж · ${heroId} — нажмите для просмотра`}
+          title={t("Персонаж · {id} — нажмите для просмотра", { id: heroId })}
         >
           <div className="flex h-full w-1/2 shrink-0 items-center justify-center border-r border-white/10 bg-black/30">
             {heroItem.previewUrl ? (
@@ -132,14 +134,16 @@ export function NodeResultBadge({
         )}
         title={
           isFailed
-            ? "Ошибка на шаге — нажмите для деталей"
+            ? t("Ошибка на шаге — нажмите для деталей")
             : isRunning
-              ? "Шаг в работе..."
+              ? t("Шаг в работе...")
               : ready
-                ? `Результат: ${snapshot.summary} — нажмите для просмотра`
+                ? t("Результат: {summary} — нажмите для просмотра", { summary: snapshot.summary })
                 : isDoneEmpty
-                  ? `Шаг завершён · ${snapshot.summary || "0 объектов (не требуются)"}`
-                  : "Результата пока нет — нажмите для деталей"
+                  ? t("Шаг завершён · {summary}", {
+                      summary: snapshot.summary || t("0 объектов (не требуются)"),
+                    })
+                  : t("Результата пока нет — нажмите для деталей")
         }
       >
         {isFailed ? (

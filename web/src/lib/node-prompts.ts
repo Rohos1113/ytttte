@@ -4,6 +4,31 @@ import { excelGptPromptStepCode, excelGptSlotIndex, isExcelGptNode, EXCEL_GPT_ST
 import { gptTextStepForNode, isHitlNodeType } from "./gpt-text-steps";
 import { NODE_CATALOG } from "./node-catalog";
 import { stepCodeForNodeType } from "./node-step-map";
+import { translate } from "../i18n/index.ts";
+import { readUserPrefs } from "./user-prefs.ts";
+
+/** EN-подписи слотов промтов живут в en/catalog.ts; тела промтов не переводятся. */
+function promptUiLang(): "ru" | "en" {
+  try {
+    return readUserPrefs().lang === "en" ? "en" : "ru";
+  } catch {
+    return "ru";
+  }
+}
+
+/** Переводит только title/description слота; пользовательские слоты не трогает. */
+function localizePromptSlot(slot: NodePromptSlot): NodePromptSlot {
+  if (slot.custom || promptUiLang() !== "en") return slot;
+  const title = translate("en", slot.title);
+  const description = slot.description ? translate("en", slot.description) : slot.description;
+  if (title === slot.title && description === slot.description) return slot;
+  return { ...slot, title, description };
+}
+
+function localizePromptSlots(slots: NodePromptSlot[]): NodePromptSlot[] {
+  if (promptUiLang() !== "en") return slots;
+  return slots.map(localizePromptSlot);
+}
 
 export type NodePromptKind = "gpt" | "text" | "blocks" | "excel" | "frame_prompts";
 
@@ -31,7 +56,6 @@ const NO_EXCEL_NODE_TYPES = new Set([
 ]);
 
 export const NO_PROMPTS_NODE_TYPES = new Set([
-  "locations",
   "images",
   "videos",
   "audio",
@@ -155,11 +179,14 @@ export function sceneAgentFromNodeKey(nodeKey?: string | null): string | undefin
 export function defaultPromptSlots(nodeType: string): NodePromptSlot[] {
   if (isHitlNodeType(nodeType) || nodeType === "shot_menu" || NO_PROMPTS_NODE_TYPES.has(nodeType)) return [];
   const base = BASE[nodeType];
-  if (base) return base;
+  if (base) return localizePromptSlots(base);
   if (nodeTypeRequiresExcel(nodeType)) {
-    return [excelSlotForNodeType(nodeType), { id: "main", title: "Настройки ноды", kind: "gpt" }];
+    return localizePromptSlots([
+      excelSlotForNodeType(nodeType),
+      { id: "main", title: "Настройки ноды", kind: "gpt" },
+    ]);
   }
-  return [{ id: "main", title: "Настройки ноды", kind: "gpt" }];
+  return localizePromptSlots([{ id: "main", title: "Настройки ноды", kind: "gpt" }]);
 }
 
 export function nodeTypeRequiresExcel(_nodeType: string): boolean {
@@ -167,12 +194,12 @@ export function nodeTypeRequiresExcel(_nodeType: string): boolean {
 }
 
 export function excelSlotForNodeType(nodeType: string): NodePromptSlot {
-  return {
+  return localizePromptSlot({
     id: "excel",
     title: "Excel таблица",
     kind: "excel",
     stepCode: stepCodeForNodeType(nodeType) ?? nodeType,
-  };
+  });
 }
 
 function migrateLegacyPromptSlotKinds(slots: NodePromptSlot[]): NodePromptSlot[] {
@@ -305,7 +332,7 @@ export function resolvePromptSlots(
   } else {
     result = rest;
   }
-  return result.filter((s) => s.kind !== "blocks");
+  return localizePromptSlots(result.filter((s) => s.kind !== "blocks"));
 }
 
 export function customPromptsForExcelGptNode(
@@ -368,12 +395,12 @@ export function isExcelPromptSlot(slot: NodePromptSlot): boolean {
 export function gptTextSlotForNode(nodeType: string): NodePromptSlot | null {
   const stepCode = gptTextStepForNode(nodeType);
   if (!stepCode) return null;
-  return {
+  return localizePromptSlot({
     id: "gpt_text",
     title: "Текст для GPT",
     kind: "text",
     stepCode,
-  };
+  });
 }
 
 export function isEnrichNode(nodeType: string): boolean {

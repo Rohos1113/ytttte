@@ -7,7 +7,7 @@ stream_partial, salvage ops=65, нода done. Аналитика (коротк�
 Два движка в одном модуле:
 
 * основной (линия WebVideoPipeline main) — ``run_apply_ops_batched`` без
-  параметров группы: 1→2→4, повтор пачки целиком (vps-relay), стена
+  параметров группы: recursive split →1, повтор пачки целиком (vps-relay), стена
   ``pack_call_timeout_s``;
 * группа «Кадры» (script_frames_qc: биты, площадка, шоты, промты, QC) —
   ``kadry=True`` или любой параметр группы (``footer_kind``, ``chunk_size``,
@@ -25,6 +25,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from loguru import logger
@@ -144,6 +145,52 @@ _SET_SKIP_KEYS = ("набор", "set", "shot_set")
 
 ApplyFn = Callable[[dict[str, Any]], Awaitable[None]]
 ProgressFn = Callable[[str], Awaitable[None]]
+
+
+@dataclass
+class _AcceptedFramesProgress:
+    callback: ProgressFn | None
+    pending: set[str] = field(default_factory=set)
+    accepted: set[str] = field(default_factory=set)
+    initialized: bool = False
+
+    def begin(self, frames: list[dict[str, Any]]) -> None:
+        from app.services.node_progress import begin_roots
+
+        if not self.initialized:
+            self.pending = {str(fr.get("uuid") or "").strip() for fr in frames} - {""}
+            self.initialized = True
+            begin_roots(1)
+
+    async def accept(self, uuids: set[str], call: int) -> None:
+        from app.services.node_progress import accepted_fraction, progress_root
+
+        self.accepted.update(uuids & self.pending)
+        with progress_root("frames"):
+            accepted_fraction(len(self.accepted), len(self.pending))
+        if self.callback is not None:
+            try:
+                await self.callback(f"кадры {len(self.accepted)}/{len(self.pending)} · вызов {call}")
+            except Exception:
+                logger.debug("apply_ops progress callback failed", exc_info=True)
+
+
+_accepted_frames: contextvars.ContextVar[_AcceptedFramesProgress | None] = contextvars.ContextVar(
+    "apply_ops_accepted_frames", default=None,
+)
+
+
+def _begin_frame_progress(frames: list[dict[str, Any]]) -> None:
+    progress = _accepted_frames.get()
+    if progress is not None:
+        progress.begin(frames)
+
+
+async def _accept_frame_progress(ops: list[Any], call: int) -> None:
+    progress = _accepted_frames.get()
+    if progress is not None:
+        await progress.accept({str(op.get("frame_uuid") or "").strip()
+                               for op in ops if isinstance(op, dict)}, call)
 
 
 def pack_call_timeout_s(footer_kind: str | None = None) -> float:
@@ -1704,7 +1751,7 @@ def _batch_footer(
             f"{extra}"
         )
     return (
-        f"\n# BATCH call={batch_i} split={split_level} (схема 1→2→4)\n"
+        f"\n# BATCH call={batch_i} split={split_level} (схема recursive split →1)\n"
         f"В db_frames.json только этот кусок: {n} кадров.\n"
         "Верни ops ровно по каждому uuid из ЭТОГО файла. "
         "Чужие кадры не пиши. JSON apply-ops, без прозы.\n"
@@ -2971,6 +3018,7 @@ async def _run_apply_ops_batched_kadry(
     её пропускает и не перезапускает ноду.
     Без chunk_size — ``target_batches`` или все pending.
     """
+    from app.services.adaptive_batching import is_control_exception
     from app.services.adaptive_llm_batches import next_split_level, split_in_half
 
     all_frames = list(db_ctx.get("frames") or [])
@@ -2985,6 +3033,7 @@ async def _run_apply_ops_batched_kadry(
         pending = apply_only_cells_hook(project_dir, project_id, node_key, all_frames, pending)
     except Exception as _e:  # noqa: BLE001
         logger.warning("only_cells filter failed: {}", _e)
+    _begin_frame_progress(pending)
     if not pending:
         logger.info(
             "[#{}] apply_ops batched node={!r}: нечего писать (все кадры уже заполнены или без закадра)",
@@ -3025,7 +3074,7 @@ async def _run_apply_ops_batched_kadry(
         delay_s = max(0.0, float(stagger_sec))
     logger.info(
         "[#{}] apply_ops batched node={!r}: pending={} packs={} "
-        "pack_size={} parallel={} stagger={}s adaptive 1→2→4 dense={}",
+        "pack_size={} parallel={} stagger={}s adaptive recursive split →1 dense={}",
         project_id,
         node_key,
         len(pending),
@@ -3230,13 +3279,6 @@ async def _run_apply_ops_batched_kadry(
             len(chunk),
             len(ops),
         )
-        if on_progress is not None:
-            try:
-                total_target = len(pending)
-                total_applied = len(merged_ops) + len(ops)
-                await on_progress(f"кадры {min(total_applied, total_target)}/{total_target} · вызов {my_i}")
-            except Exception:
-                logger.debug("apply_ops progress callback failed", exc_info=True)
         if not ops:
             if allow_empty_ops:
                 if not res.empty_ops_accepted:
@@ -3284,6 +3326,9 @@ async def _run_apply_ops_batched_kadry(
                 async with meta_lock:
                     last_paths = list(res.output_paths or []) or [batch_path]
                     replies.append(res.reply_text or "")
+                await _accept_frame_progress(
+                    [{"frame_uuid": fr.get("uuid")} for fr in chunk], my_i,
+                )
                 return []
             why = "; ".join(f"{u[:8]} {w}" for u, w in junk_notes[:6]) or "без ops"
             raise OutrightJunkError(
@@ -3297,6 +3342,7 @@ async def _run_apply_ops_batched_kadry(
             payload["export_xlsx"] = False
             async with apply_lock:
                 await apply_fn(payload)
+                await _accept_frame_progress(ops, my_i)
         if (footer_kind or "").strip().lower() in {
             "analytics",
             "scene_analytics",
@@ -3338,232 +3384,28 @@ async def _run_apply_ops_batched_kadry(
             reason[:300],
         )
 
-    async def _gate_retry_once(chunk: list[dict[str, Any]], level: int, first: ShotsGateError) -> None:
-        """Гейт шотов (2026-10-11): только бракованные ячейки, по одной, параллельно (5с), до 3 раундов."""
-        todo = list(getattr(first, "bad_chunk", None) or chunk)
-        reasons: dict[str, str] = {}
-        for rnd in range(1, 4):
-            logger.warning(
-                "[#{}] apply_ops node={!r}: L{} гейт шотов → раунд {} повтор {} ячеек по одной (параллельно)",
-                project_id,
-                node_key,
-                level,
-                rnd,
-                len(todo),
-            )
+    async def _run_adaptive(chunk: list[dict[str, Any]], level: int) -> None:
+        from app.services.adaptive_batching import is_control_exception
 
-            async def _cell(fr: dict[str, Any]) -> str | None:
-                try:
-                    miss = await _one_chunk([fr], level)
-                    return None if not miss else "нет ops"
-                except ShotsGateError as e:
-                    return str(e)
-                except Exception as e:  # noqa: BLE001
-                    if _is_budget_stop(e):
-                        raise
-                    return f"{type(e).__name__}: {e}"
-
-            res = await asyncio.gather(*[_cell(fr) for fr in todo])
-            nxt = []
-            for fr, r in zip(todo, res, strict=False):
-                if r is not None:
-                    reasons[str(fr.get("uuid") or "")] = r
-                    nxt.append(fr)
-            todo = nxt
-            if not todo:
-                return
-        for fr in todo:
-            _skip_pack([fr], level, reasons.get(str(fr.get("uuid") or ""), str(first)))
-
-    async def _run_adaptive(
-        chunk: list[dict[str, Any]],
-        level: int,
-        under_retries: int = 2,
-        junk_left: int = 1,
-    ) -> None:
         try:
             missing = await _one_chunk(chunk, level)
-        except OutrightJunkError as exc:
-            if junk_left > 0:
-                logger.warning(
-                    "[#{}] apply_ops node={!r}: L{} откровенный брак → повтор пачки 1 раз ({})",
-                    project_id,
-                    node_key,
-                    level,
-                    str(exc)[:160],
-                )
-                await asyncio.sleep(1.0)
-                await _run_adaptive(chunk, level, under_retries=under_retries, junk_left=0)
-                return
-            _skip_pack(chunk, level, str(exc))
-            return
-        except ShotsGateError as exc:
-            await _gate_retry_once(chunk, level, exc)
-            return
         except Exception as exc:
-            # Этап 3 (линия WebVideoPipeline): бюджет исчерпан — сразу наверх.
-            if allow_empty_ops or _is_budget_stop(exc):
+            if _is_budget_stop(exc) or is_control_exception(exc):
                 raise
-            nxt = next_split_level(level)
-            keep_pack = shots_short_packs(footer_kind)
-            if nxt is None or len(chunk) <= 1 or keep_pack:
-                # Retry up to under_retries on severe undercount/PassStop.
-                msg = str(exc)
-                under = (
-                    "GPT кадров" in msg
-                    or "underproduction" in msg
-                    or "ожидаемых" in msg
-                    or "нужен добор" in msg
-                    or "не покрыл шаги" in msg
-                )
-                if under_retries > 0 and under:
-                    left = under_retries - 1
-                    logger.warning(
-                        "[#{}] apply_ops node={!r}: L{} undercount PassStop → retry (left={}) ({})",
-                        project_id,
-                        node_key,
-                        level,
-                        left,
-                        msg[:160],
-                    )
-                    await asyncio.sleep(1.0)
-                    await _run_adaptive(chunk, level, under_retries=left)
-                    return
-                # Молчание одной пачки не валит шаг: иначе soft retry
-                # перезапускает всю ноду с первой пачки.
-                timed_out = isinstance(exc, RuntimeError) and "timeout" in msg.lower()
-                _net = timed_out or type(exc).__name__ in (
-                    "GptApiError",
-                    "ReadTimeout",
-                    "ConnectError",
-                    "RemoteProtocolError",
-                    "TimeoutError",
-                )
-                if _net:
-                    _tries = getattr(_run_adaptive, "_net_tries", {})
-                    _run_adaptive._net_tries = _tries
-                    _k = tuple(str(fr.get("uuid") or "") for fr in chunk)
-                    _tries[_k] = _tries.get(_k, 0) + 1
-                    # Шоты: путь рвётся часто, но каждый повтор дешевле
-                    # (целые ops уже записаны) — даём 3 попытки, как всем.
-                    _cap = SHOTS_NET_RETRIES if keep_pack else 3
-                    if _tries[_k] <= _cap:
-                        if keep_pack:
-                            _bo = SHOTS_NET_RETRY_BACKOFF_S[
-                                min(_tries[_k], len(SHOTS_NET_RETRY_BACKOFF_S)) - 1
-                            ]
-                        else:
-                            _bo = 20.0
-                        logger.warning(
-                            "[#{}] apply_ops node={!r}: L{} net/LLM fail ({}) → retry {}/{} in {:.0f}s",
-                            project_id,
-                            node_key,
-                            level,
-                            msg[:120],
-                            _tries[_k],
-                            _cap,
-                            _bo,
-                        )
-                        await asyncio.sleep(_bo)
-                        await _run_adaptive(chunk, level, under_retries=under_retries)
-                        return
-                    _skip_pack(chunk, level, f"LLM/сеть после {_cap} повторов: {msg[:200]}")
-                    return
-                if isinstance(exc, PassStopError):
-                    raise
-                logger.error(
-                    "[#{}] apply_ops node={!r}: L{} пачка упала, ноду не перезапускаем: {}",
-                    project_id,
-                    node_key,
-                    level,
-                    msg[:300],
-                )
-                _skip_pack(chunk, level, msg)
+            if len(chunk) <= 1:
+                _skip_pack(chunk, level, str(exc))
                 return
-            parts = split_in_half(chunk)
-            logger.warning(
-                "[#{}] apply_ops node={!r}: L{} fail ({}) → split {} frames into {} packs",
-                project_id,
-                node_key,
-                level,
-                str(exc)[:160],
-                len(chunk),
-                len(parts),
-            )
-            await asyncio.gather(*[_run_adaptive(part, nxt, under_retries=2) for part in parts])
+            for part in split_in_half(chunk):
+                await _run_adaptive(part, next_split_level(level))
             return
         if not missing:
             return
-        # валил всю пачку (7/8 → RuntimeError → soft retry всех 188).
-        if len(missing) == 1:
-            uid = str(missing[0].get("uuid") or "")[:8]
-            if len(chunk) <= 1:
-                _skip_pack(
-                    chunk,
-                    level,
-                    f"неполный apply-ops (0/1), ноду не перезапускаем. uuid: {uid}",
-                )
-                return
-            logger.warning(
-                "[#{}] apply_ops node={!r}: L{} incomplete {}/{} → retry uuid {}",
-                project_id,
-                node_key,
-                level,
-                len(chunk) - 1,
-                len(chunk),
-                uid,
-            )
-            await _run_adaptive(
-                missing,
-                next_split_level(level) or level,
-                under_retries=0,
-                junk_left=0,
-            )
+        if len(chunk) <= 1:
+            _skip_pack(missing, level, "неполный apply-ops (0/1)")
             return
-
-        # Если не хватает нескольких кадров (обрыв сокета / неполный стрим) —
-        # сначала дозапрашиваем только недостающие кадры без дробления.
-        # Шоты: до SHOTS_MISSING_ROUNDS доборов (обрыв на пути — норма,
-        # каждый добор короче предыдущего); прочие — один добор.
-        if under_retries > 0 and len(missing) > 1:
-            keep_pack = shots_short_packs(footer_kind)
-            next_under = min(under_retries - 1, SHOTS_MISSING_ROUNDS - 1) if keep_pack else 0
-            logger.warning(
-                "[#{}] apply_ops node={!r}: L{} incomplete {}/{} (сокет обрыв/salvage) "
-                "→ retry missing ({} кадров) без дробления, доборов после этого: {}",
-                project_id,
-                node_key,
-                level,
-                len(chunk) - len(missing),
-                len(chunk),
-                len(missing),
-                max(0, next_under),
-            )
-            await asyncio.sleep(1.0)
-            await _run_adaptive(missing, level, under_retries=max(0, next_under), junk_left=0)
-            return
-
-        nxt = next_split_level(level)
-        if nxt is None or shots_short_packs(footer_kind):
-            why = "пачку шотов не режем" if shots_short_packs(footer_kind) else "резать дальше некуда"
-            _skip_pack(
-                missing,
-                level,
-                f"неполный apply-ops, {why}, ноду не перезапускаем: "
-                + ", ".join(str(fr.get("uuid") or "")[:8] for fr in missing[:8]),
-            )
-            return
-        logger.warning(
-            "[#{}] apply_ops node={!r}: L{} incomplete {}/{} → split L{}",
-            project_id,
-            node_key,
-            level,
-            len(chunk) - len(missing),
-            len(chunk),
-            nxt,
-        )
-        _halves = list(split_in_half(missing))
-        await asyncio.gather(*[_run_adaptive(part, nxt, under_retries=2) for part in _halves])
+        # Accepted UUIDs were already applied; only rejected UUIDs are subdivided.
+        for part in split_in_half(missing):
+            await _run_adaptive(part, next_split_level(level))
 
     async def _run_pack(delay: float, pack: list[dict[str, Any]]) -> None:
         if delay > 0:
@@ -3571,10 +3413,12 @@ async def _run_apply_ops_batched_kadry(
         await _run_adaptive(pack, 1)
 
     def _log_pack_errors(results: list[Any]) -> None:
+        from app.services.adaptive_batching import is_control_exception
+
         for err in results:
             if isinstance(err, asyncio.CancelledError):
                 raise err
-            if isinstance(err, PassStopError) or (isinstance(err, BaseException) and _is_budget_stop(err)):
+            if isinstance(err, BaseException) and (_is_budget_stop(err) or is_control_exception(err)):
                 raise err
             if isinstance(err, BaseException):
                 logger.error(
@@ -3663,6 +3507,7 @@ async def _run_apply_ops_batched_kadry(
             if (
                 isinstance(exc, PassStopError)
                 or _is_budget_stop(exc)
+                or is_control_exception(exc)
                 or (allow_empty_ops and not _pack_transport_failure(exc))
             ):
                 raise
@@ -3731,57 +3576,79 @@ async def run_apply_ops_batched(
     любой параметр группы) идёт своим движком ``_run_apply_ops_batched_kadry``.
     Без них — поведение основной линии, ``target_batches`` не используется.
     """
-    if kadry is None:
-        kadry = bool(
-            force_full
-            or chunk_size
-            or parallel_max
-            or stagger_sec is not None
-            or chunk_by_vo_unit
-            or footer_kind
-            or on_progress is not None
-            or allow_empty_ops
-            or shots_gate is not None
-        )
-    if kadry:
-        return await _run_apply_ops_batched_kadry(
-            project_dir=project_dir,
-            node_key=node_key,
-            role=role,
-            output_mode=output_mode,
-            prompt=prompt,
-            accompanying=accompanying,
-            db_ctx=db_ctx,
-            ctx_path=ctx_path,
-            project_id=project_id,
-            dense=dense,
-            apply_fn=apply_fn,
-            skip_if_field=skip_if_field,
-            force_full=force_full,
-            target_batches=target_batches,
-            chunk_size=chunk_size,
-            parallel_max=parallel_max,
-            stagger_sec=stagger_sec,
-            chunk_by_vo_unit=chunk_by_vo_unit,
-            footer_kind=footer_kind,
-            on_progress=on_progress,
-            allow_empty_ops=allow_empty_ops,
-            shots_gate=shots_gate,
-        )
-    return await _run_apply_ops_batched_main(
-        project_dir=project_dir,
-        node_key=node_key,
-        role=role,
-        output_mode=output_mode,
-        prompt=prompt,
-        accompanying=accompanying,
-        db_ctx=db_ctx,
-        ctx_path=ctx_path,
-        project_id=project_id,
-        dense=dense,
-        apply_fn=apply_fn,
-        skip_if_field=skip_if_field,
+    from app.db import SessionLocal
+    from app.services.node_progress import (
+        accept_root,
+        finish_progress,
+        node_progress_scope,
+        track_node_progress,
     )
+
+    progress_project = SimpleNamespace(data_dir=project_dir, id=project_id)
+    async with SessionLocal() as progress_session:
+        scope = await node_progress_scope(progress_session, progress_project, node_key)
+    progress = _AcceptedFramesProgress(on_progress)
+    token = _accepted_frames.set(progress)
+    try:
+        with track_node_progress(progress_project, node_key, scope=scope) as tracker:
+            if kadry is None:
+                kadry = bool(
+                    force_full
+                    or chunk_size
+                    or parallel_max
+                    or stagger_sec is not None
+                    or chunk_by_vo_unit
+                    or footer_kind
+                    or on_progress is not None
+                    or allow_empty_ops
+                    or shots_gate is not None
+                )
+            if kadry:
+                result = await _run_apply_ops_batched_kadry(
+                    project_dir=project_dir,
+                    node_key=node_key,
+                    role=role,
+                    output_mode=output_mode,
+                    prompt=prompt,
+                    accompanying=accompanying,
+                    db_ctx=db_ctx,
+                    ctx_path=ctx_path,
+                    project_id=project_id,
+                    dense=dense,
+                    apply_fn=apply_fn,
+                    skip_if_field=skip_if_field,
+                    force_full=force_full,
+                    target_batches=target_batches,
+                    chunk_size=chunk_size,
+                    parallel_max=parallel_max,
+                    stagger_sec=stagger_sec,
+                    chunk_by_vo_unit=chunk_by_vo_unit,
+                    footer_kind=footer_kind,
+                    on_progress=on_progress,
+                    allow_empty_ops=allow_empty_ops,
+                    shots_gate=shots_gate,
+                )
+            else:
+                result = await _run_apply_ops_batched_main(
+                    project_dir=project_dir,
+                    node_key=node_key,
+                    role=role,
+                    output_mode=output_mode,
+                    prompt=prompt,
+                    accompanying=accompanying,
+                    db_ctx=db_ctx,
+                    ctx_path=ctx_path,
+                    project_id=project_id,
+                    dense=dense,
+                    apply_fn=apply_fn,
+                    skip_if_field=skip_if_field,
+                )
+            if progress.initialized and progress.accepted == progress.pending:
+                accept_root("frames")
+                finish_progress(tracker)
+            return result
+    finally:
+        _accepted_frames.reset(token)
 
 
 async def _run_apply_ops_batched_main(
@@ -3799,7 +3666,7 @@ async def _run_apply_ops_batched_main(
     apply_fn: ApplyFn | None = None,
     skip_if_field: str | None = None,
 ) -> OperatorApiResult:
-    """Основной движок: 1→2→4, пачка до 8 кадров — до 5 повторов целиком."""
+    """Основной движок: непринятые кадры рекурсивно пополам до одного."""
     from app.services.adaptive_llm_batches import next_split_level, split_in_half
 
     all_frames = list(db_ctx.get("frames") or [])
@@ -3808,6 +3675,7 @@ async def _run_apply_ops_batched_main(
         dense=dense,
         skip_if_field=skip_if_field,
     )
+    _begin_frame_progress(pending)
     if not pending:
         logger.info(
             "[#{}] apply_ops batched node={!r}: нечего писать (все кадры уже заполнены или без закадра)",
@@ -3820,7 +3688,7 @@ async def _run_apply_ops_batched_main(
             apply_ops={"ops": [], "report": "already_filled"},
             applied_in_runner=True,
         )
-    # Ограничиваем каждый первый запрос; 1→2→4 остаётся страховкой на ошибку.
+    # Ограничиваем каждый первый запрос; recursive split →1 остаётся страховкой на ошибку.
     json_bytes = len(json.dumps({"frames": pending}, ensure_ascii=False).encode("utf-8"))
     batch_size = frames_per_batch(
         n_frames=len(pending),
@@ -3832,7 +3700,7 @@ async def _run_apply_ops_batched_main(
     packs = split_frames(pending, batch_size)
 
     logger.info(
-        "[#{}] apply_ops batched node={!r}: pending={} planned_packs={} pack_size={} json_bytes={} adaptive 1→2→4 on failure dense={}",
+        "[#{}] apply_ops batched node={!r}: pending={} planned_packs={} pack_size={} json_bytes={} adaptive recursive split →1 on failure dense={}",
         project_id,
         node_key,
         len(pending),
@@ -3953,89 +3821,29 @@ async def _run_apply_ops_batched_main(
             payload["scenes"] = scenes
             payload["export_xlsx"] = False
             await apply_fn(payload)
+            await _accept_frame_progress(ops, call_i)
         merged_ops.extend(ops)
         got_uuids = {str(op.get("frame_uuid") or "").strip() for op in ops if isinstance(op, dict)}
         missing = [fr for fr in chunk if str(fr.get("uuid") or "").strip() not in got_uuids]
         return missing
 
     async def _run_adaptive(chunk: list[dict[str, Any]], level: int) -> None:
-        max_whole_attempts = 5 if len(chunk) <= 8 else 1
-        last_exc: Exception | None = None
-        missing: list[dict[str, Any]] = []
-        for attempt in range(1, max_whole_attempts + 1):
-            try:
-                missing = await _one_chunk(chunk, level)
-                last_exc = None
-                break
-            except Exception as exc:
-                from app.services.llm_ledger import BudgetExhausted
+        from app.services.adaptive_batching import is_control_exception
 
-                # Этап 3: бюджет исчерпан — дробить чанк бессмысленно (каждая
-                # половина упрётся в тот же предохранитель), сразу наверх.
-                if isinstance(exc, BudgetExhausted):
-                    raise
-                last_exc = exc
-                if attempt < max_whole_attempts:
-                    logger.warning(
-                        "[#{}] apply_ops node={!r}: L{} whole-pack retry {}/{} ({} frames): {}",
-                        project_id,
-                        node_key,
-                        level,
-                        attempt,
-                        max_whole_attempts,
-                        len(chunk),
-                        str(exc)[:160],
-                    )
-                    await asyncio.sleep(2.0 * attempt)
-        if last_exc is not None:
-            nxt = next_split_level(level)
-            if nxt is None or len(chunk) <= 8:
-                raise last_exc
-            parts = split_in_half(chunk)
-            logger.warning(
-                "[#{}] apply_ops node={!r}: L{} fail ({}) → split {} frames into {} packs",
-                project_id,
-                node_key,
-                level,
-                str(last_exc)[:160],
-                len(chunk),
-                len(parts),
-            )
-            for part in parts:
-                await _run_adaptive(part, nxt)
+        try:
+            missing = await _one_chunk(chunk, level)
+        except Exception as exc:
+            if _is_budget_stop(exc) or is_control_exception(exc) or len(chunk) <= 1:
+                raise
+            for part in split_in_half(chunk):
+                await _run_adaptive(part, next_split_level(level))
             return
         if not missing:
             return
-        nxt = next_split_level(level)
-        if nxt is None or len(missing) <= 1:
-            raise RuntimeError(
-                f"enrich_xlsx node={node_key}: L{level} неполный apply-ops "
-                f"({len(chunk) - len(missing)}/{len(chunk)}). uuid: "
-                f"{', '.join(str(fr.get('uuid') or '')[:8] for fr in missing[:8])}"
-            )
-        if len(missing) <= 8:
-            logger.warning(
-                "[#{}] apply_ops node={!r}: L{} incomplete {}/{} → retry missing {} frames as whole pack",
-                project_id,
-                node_key,
-                level,
-                len(chunk) - len(missing),
-                len(chunk),
-                len(missing),
-            )
-            await _run_adaptive(missing, nxt)
-            return
-        logger.warning(
-            "[#{}] apply_ops node={!r}: L{} incomplete {}/{} → split L{}",
-            project_id,
-            node_key,
-            level,
-            len(chunk) - len(missing),
-            len(chunk),
-            nxt,
-        )
+        if len(chunk) <= 1:
+            raise RuntimeError(f"enrich_xlsx node={node_key}: incomplete singleton apply-ops")
         for part in split_in_half(missing):
-            await _run_adaptive(part, nxt)
+            await _run_adaptive(part, next_split_level(level))
 
     for pack in packs:
         await _run_adaptive(pack, 1)

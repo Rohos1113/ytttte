@@ -1,14 +1,13 @@
-"""«Предметы» собирают вещи, которые используются минимум в двух кадрах.
+"""«Предметы» собирают все уникальные вещи из карточек сцен.
 
 Живой прогон 22.11.2026: сцены «Кино по плану» несли ``предметы``, а шаг
 «Предметы» сразу ушёл в ``items_ready`` с записью «item_descriptions пуст —
 items_ready без работы»: шаг смотрел только ``project.item_descriptions`` и
 ``Entity(prop|item)``, карточки сцен не читал.
 
-Правило владельца: брать вещи, которые появляются минимум в двух кадрах,
-заводить их в реестр и указывать кадры появления. Если структурированных
-предметов в карточках нет (короткая карточка сцены их не пишет) — кадры
-разбирает модель.
+Берём каждую уникальную вещь, включая одиночный реквизит, заводим её в реестр
+и указываем кадры появления. Если структурированных предметов в карточках нет
+(короткая карточка сцены их не пишет) — кадры разбирает модель.
 """
 
 from __future__ import annotations
@@ -142,7 +141,7 @@ async def test_scenery_from_reply_never_reaches_registry(mem_db, monkeypatch) ->
         assert [e.name for e in props] == ["Меч Хоруса"]
 
 
-def test_usage_keeps_props_from_two_or_more_frames() -> None:
+def test_usage_keeps_every_prop_from_cards() -> None:
     from app.orchestrator.steps.generate_items import _prop_usage_from_cards
 
     cards = [
@@ -165,8 +164,8 @@ def test_usage_keeps_props_from_two_or_more_frames() -> None:
             "frames": ["сцена 1", "сцена 1, кадр 1", "сцена 1, кадр 2"],
         },
         "печать Воителя": {"description": "", "frames": ["сцена 1", "сцена 1, кадр 2"]},
+        "ритуальный кинжал": {"description": "", "frames": ["сцена 2, кадр 1"]},
     }
-    assert "ритуальный кинжал" not in usage, "вещь из одного кадра реф-листа не заводит"
 
 
 def test_usage_dedupes_case_and_collects_frames_across_scenes() -> None:
@@ -187,33 +186,28 @@ def test_usage_dedupes_case_and_collects_frames_across_scenes() -> None:
     }
 
 
-def test_usage_reads_plan_id_cards_and_skips_prop_codes() -> None:
-    """Карточки нового флоу без «номер», коды p01 из «Шотов» — не имена."""
-    from app.orchestrator.steps.generate_items import _prop_usage_from_cards
+@pytest.mark.asyncio
+async def test_pk_scene_cards_get_frame_number_for_scene_labels(mem_db) -> None:
+    """У карточек «Кино по плану» нет attrs.номер — ярлык сцены берём из Frame.number."""
+    from app.models import Frame
+    from app.orchestrator.steps.generate_items import _pk_scene_cards
 
-    cards = [
-        {
-            "id_плана": ["P3"],
-            "предметы": ["повестка", "вещи Аделфуса"],
-            "кадры": [
-                {"порядок": 1, "предметы": ["p01"]},
-                {"порядок": 2, "предметы": ["p02"]},
-            ],
-        },
-        {
-            "id_плана": ["P7"],
-            "предметы": ["вещи Аделфуса", "повестка"],
-            "кадры": [{"порядок": 1, "предметы": ["p01"]}],
-        },
-    ]
+    async with mem_db() as session:
+        p = _project()
+        session.add(p)
+        await session.flush()
+        session.add(
+            Frame(
+                project_id=p.id,
+                voiceover_text="",
+                number=5,
+                attrs={"источник": "pk", "предметы": ["клинок"], "кадры": []},
+            )
+        )
+        await session.flush()
 
-    usage = _prop_usage_from_cards(cards)
-
-    assert usage == {
-        "повестка": {"description": "", "frames": ["сцена P3", "сцена P7"]},
-        "вещи Аделфуса": {"description": "", "frames": ["сцена P3", "сцена P7"]},
-    }
-    assert not [name for name in usage if name.lower().startswith("p0")]
+        cards = await _pk_scene_cards(session, p)
+        assert cards[0]["номер"] == 5
 
 
 def test_parse_props_reply_reads_name_appearance_and_frames() -> None:
@@ -267,18 +261,20 @@ async def test_props_from_scene_cards_are_written_with_frames(mem_db) -> None:
 
         descriptions = await _resolve_item_descriptions(session, p)
 
-        assert descriptions == ["меч Хоруса"], "из одного кадра предмет в реестр не идёт"
-        assert p.item_descriptions == ["меч Хоруса"]
+        assert descriptions == ["меч Хоруса", "осадные орудия"]
+        assert p.item_descriptions == ["меч Хоруса", "осадные орудия"]
 
-        prop = (
+        props = (
             (await session.execute(select(Entity).where(Entity.project_id == p.id, Entity.type == "prop")))
             .scalars()
-            .one()
+            .all()
         )
-        assert prop.name == "меч Хоруса"
-        assert prop.code == "p01"
-        assert prop.attrs["кадры"] == ["сцена 1", "сцена 1, кадр 1", "сцена 1, кадр 2"]
-        assert prop.attrs["кадров"] == 3
+        by_name = {prop.name: prop for prop in props}
+        sword = by_name["меч Хоруса"]
+        assert sword.code == "p01"
+        assert sword.attrs["кадры"] == ["сцена 1", "сцена 1, кадр 1", "сцена 1, кадр 2"]
+        assert sword.attrs["кадров"] == 3
+        assert by_name["осадные орудия"].attrs["кадры"] == ["сцена 2, кадр 1"]
 
 
 @pytest.mark.asyncio
@@ -320,7 +316,8 @@ async def test_model_finds_props_in_frames_when_cards_are_empty(mem_db, monkeypa
         assert descriptions == [
             "Меч Хоруса — чёрный клинок с золотой гравировкой",
             "Печать Воителя — тяжёлая золотая печать",
-        ], "ящик виден в одном кадре и в реестр идти не должен"
+            "Случайный ящик — деревянный ящик",
+        ], "вещь, видимая в одном кадре, тоже нужна для реф-листа"
         assert fake.prompts, "модель должна была получить раскадровку"
         assert "S1-K1: Хорус поднимает меч" in fake.prompts[0]
 
@@ -332,7 +329,7 @@ async def test_model_finds_props_in_frames_when_cards_are_empty(mem_db, monkeypa
         by_name = {e.name: e.attrs for e in props}
         assert by_name["Меч Хоруса"]["кадры"] == ["S1-K1", "S2-K3"]
         assert by_name["Меч Хоруса"]["кадров"] == 2
-        assert "Случайный ящик" not in by_name
+        assert by_name["Случайный ящик"]["кадров"] == 1
 
 
 @pytest.mark.asyncio

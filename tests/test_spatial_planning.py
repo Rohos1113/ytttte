@@ -75,12 +75,14 @@ async def test_saved_plan_freezes_and_uses_no_more_model_calls(tmp_path, plan, s
     assert path.read_bytes() == frozen
     changed = copy.deepcopy(scenes)
     changed[0]["сцена"] = "Другой источник."
-    with pytest.raises(RuntimeError, match="изменились"):
-        await load_spatial_plan(path, changed, [], ask)
-    with pytest.raises(RuntimeError, match="изменились"):
-        await load_spatial_plan(path, scenes, [{"id": "c02"}], ask)
-    assert len(calls) == 1
-    assert path.read_bytes() == frozen
+    # Изменённые источники дают новую версию паспорта: прежняя сохраняется
+    # рядом как архив, а не превращается в отказ ноды.
+    assert await load_spatial_plan(path, changed, [], ask) == plan
+    assert len(calls) == 2
+    assert list(path.parent.glob("plan.old-*.json"))
+    # Реестр тоже источник: смена реестра — снова новая версия, не отказ.
+    assert await load_spatial_plan(path, scenes, [{"id": "c02"}], ask) == plan
+    assert len(calls) == 3
 
 
 @pytest.mark.asyncio

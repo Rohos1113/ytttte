@@ -12,6 +12,7 @@
 ## Эксплуатация и регламенты
 
 - **Руководство оператора**: [OPERATOR_BIBLE.md](OPERATOR_BIBLE.md) — регламент ручной и полуавтоматической работы со студией.
+- **Периметр безопасности API**: [SECURITY-PERIMETER.md](SECURITY-PERIMETER.md) — Origin/Host guard, loopback-инвариант, вебхук через прокси, лимит входа.
 - **Массовая генерация**: [MASS_CREATION.md](MASS_CREATION.md) — инструкции по пакетной генерации видео.
 - **Инженерная политика**: [ENGINEERING-POLICY.md](ENGINEERING-POLICY.md) — стандарты кода, изоляция веток, гейты качества.
 - **Релизы**: [RELEASE-PROCESS.md](RELEASE-PROCESS.md) и [RELEASES.md](RELEASES.md) — версионирование и процесс выкатки.

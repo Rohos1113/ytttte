@@ -6,6 +6,7 @@ import { Clapperboard, Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { useT } from "@/i18n/provider";
 
 export function ShotMenuTrigger({
   active,
@@ -14,10 +15,11 @@ export function ShotMenuTrigger({
   active?: boolean;
   onClick: () => void;
 }) {
+  const t = useT("canvas");
   return (
     <button
       type="button"
-      title="Лента меню съёмки"
+      title={t("Лента меню съёмки")}
       className={cn(
         "nodrag nopan nowheel absolute left-1/2 z-40 flex -translate-x-1/2 items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-semibold shadow-md backdrop-blur transition",
         "-top-9",
@@ -34,7 +36,7 @@ export function ShotMenuTrigger({
       }}
     >
       <Clapperboard className="h-3.5 w-3.5" />
-      Лента
+      {t("Лента")}
     </button>
   );
 }
@@ -46,6 +48,7 @@ export function ShotMenuPanel({
   projectId: number;
   onOpenBoard: (cellIndex?: number) => void;
 }) {
+  const t = useT("canvas");
   const q = useQuery({
     queryKey: ["shot-menu", projectId],
     queryFn: () => api.shotMenu(projectId),
@@ -66,19 +69,23 @@ export function ShotMenuPanel({
       {q.isLoading ? (
         <div className="flex items-center gap-2 py-2 text-[11px] text-muted-foreground">
           <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          Кадры из БД…
+          {t("Кадры из БД…")}
         </div>
       ) : (
         <>
           <p className="text-[10px] leading-snug text-sky-100/80">
             {q.isError
-              ? "Лента не загрузилась — обновите страницу"
+              ? t("Лента не загрузилась — обновите страницу")
               : summary
-                ? `${summary.vo_cells} ячеек · ${summary.shots} шотов · ${summary.duration_clock}`
-                : "Нет кадров в БД"}
+                ? t("{vo} ячеек · {shots} шотов · {clock}", {
+                    vo: summary.vo_cells,
+                    shots: summary.shots,
+                    clock: summary.duration_clock,
+                  })
+                : t("Нет кадров в БД")}
           </p>
           <p className="mt-0.5 text-[9px] text-muted-foreground">
-            Меню: ячейка закадра → шоты. Соседний VO не склеивается.
+            {t("Меню: ячейка закадра → шоты. Соседний VO не склеивается.")}
           </p>
           <Button
             type="button"
@@ -86,7 +93,7 @@ export function ShotMenuPanel({
             className="mt-2 h-7 w-full text-[11px]"
             onClick={() => onOpenBoard()}
           >
-            Открыть ленту
+            {t("Открыть ленту")}
           </Button>
           {preview.length > 0 ? (
             <ul className="mt-2 max-h-36 space-y-0.5 overflow-y-auto">
@@ -114,7 +121,7 @@ export function ShotMenuPanel({
               className="mt-1 text-[10px] text-sky-200/80 hover:underline"
               onClick={() => onOpenBoard()}
             >
-              ещё {cells.length - preview.length} ячеек →
+              {t("ещё {n} ячеек →", { n: cells.length - preview.length })}
             </button>
           ) : null}
         </>

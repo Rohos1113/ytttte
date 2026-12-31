@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Mic, Pause, Play, Search, Volume2, X } from "lucide-react";
 import RU_VOICES_DATA from "@/lib/ru-voices.json";
+import { useT } from "@/i18n/provider";
 
 export type RuVoice = {
   id: string;
@@ -35,6 +36,7 @@ export function VoiceLibraryModal({
   selectedVoiceId,
   onSelectVoice,
 }: Props) {
+  const tr = useT("outsee");
   const [search, setSearch] = useState("");
   const [genderFilter, setGenderFilter] = useState<"all" | "female" | "male">("all");
   const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
@@ -143,14 +145,14 @@ export function VoiceLibraryModal({
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-lg font-semibold tracking-wide text-white">
-                  Библиотека русских голосов
+                  {tr("Библиотека русских голосов")}
                 </h2>
                 <span className="rounded-full bg-[#22d3ee]/20 px-2 py-0.5 text-[11px] font-medium text-[#22d3ee]">
                   ElevenLabs v4
                 </span>
               </div>
               <p className="text-[12px] text-white/50">
-                200 отобранных русских дикторских голосов с образцами звучания
+                {tr("200 отобранных русских дикторских голосов с образцами звучания")}
               </p>
             </div>
           </div>
@@ -172,7 +174,7 @@ export function VoiceLibraryModal({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Поиск по имени, тембру, характеру..."
+              placeholder={tr("Поиск по имени, тембру, характеру...")}
               className="w-full rounded-xl border border-white/10 bg-[#161720] py-2 pl-9 pr-3 text-[13px] text-white placeholder-white/35 outline-none transition focus:border-[#22d3ee]/50 focus:ring-1 focus:ring-[#22d3ee]/30"
               autoFocus
             />
@@ -198,7 +200,7 @@ export function VoiceLibraryModal({
                   : "text-white/60 hover:text-white"
               }`}
             >
-              Все ({ALL_VOICES.length})
+              {tr("Все")} ({ALL_VOICES.length})
             </button>
             <button
               type="button"
@@ -209,7 +211,7 @@ export function VoiceLibraryModal({
                   : "text-white/60 hover:text-white"
               }`}
             >
-              Женские ({femaleCount})
+              {tr("Женские")} ({femaleCount})
             </button>
             <button
               type="button"
@@ -220,7 +222,7 @@ export function VoiceLibraryModal({
                   : "text-white/60 hover:text-white"
               }`}
             >
-              Мужские ({maleCount})
+              {tr("Мужские")} ({maleCount})
             </button>
           </div>
         </div>
@@ -230,8 +232,8 @@ export function VoiceLibraryModal({
           {filteredVoices.length === 0 ? (
             <div className="flex h-64 flex-col items-center justify-center text-center">
               <Volume2 className="h-10 w-10 text-white/20 mb-2" />
-              <p className="text-[14px] text-white/60">Ничего не найдено</p>
-              <p className="text-[12px] text-white/35">Попробуйте изменить поисковый запрос</p>
+              <p className="text-[14px] text-white/60">{tr("Ничего не найдено")}</p>
+              <p className="text-[12px] text-white/35">{tr("Попробуйте изменить поисковый запрос")}</p>
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-2">
@@ -259,7 +261,7 @@ export function VoiceLibraryModal({
                       <button
                         type="button"
                         onClick={(e) => togglePlay(voice, e)}
-                        title={isPlaying ? "Пауза" : "Прослушать образец"}
+                        title={isPlaying ? tr("Пауза") : tr("Прослушать образец")}
                         className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition ${
                           isPlaying
                             ? "bg-[#22d3ee] text-black shadow-lg shadow-[#22d3ee]/30 animate-pulse"
@@ -288,14 +290,14 @@ export function VoiceLibraryModal({
                                 : "bg-blue-500/20 text-blue-300"
                             }`}
                           >
-                            {isFemale ? "Ж" : "М"}
+                            {isFemale ? tr("Ж") : tr("М")}
                           </span>
                           <span className="font-mono text-[10px] text-white/30">
                             #{voice.index}
                           </span>
                         </div>
                         <p className="truncate text-[11px] text-white/55">
-                          {voice.description || "Натуральный чистый голос"}
+                          {voice.description || tr("Натуральный чистый голос")}
                         </p>
                       </div>
                     </div>
@@ -311,7 +313,7 @@ export function VoiceLibraryModal({
                           type="button"
                           className="rounded-lg border border-white/10 px-2.5 py-1 text-[11px] font-medium text-white/50 opacity-0 transition group-hover:opacity-100 hover:border-white/30 hover:text-white"
                         >
-                          Выбрать
+                          {tr("Выбрать")}
                         </button>
                       )}
                     </div>
@@ -325,14 +327,14 @@ export function VoiceLibraryModal({
         {/* Footer */}
         <div className="flex items-center justify-between border-t border-white/10 bg-[#0d0e13] px-6 py-3 text-[12px] text-white/45">
           <span>
-            Показано: {filteredVoices.length} из {ALL_VOICES.length} голосов
+            {tr("Показано: {shown} из {total} голосов", { shown: filteredVoices.length, total: ALL_VOICES.length })}
           </span>
           <button
             type="button"
             onClick={() => onOpenChange(false)}
             className="rounded-lg border border-white/10 bg-white/5 px-4 py-1.5 text-[12px] font-medium text-white transition hover:bg-white/10"
           >
-            Закрыть
+            {tr("Закрыть")}
           </button>
         </div>
       </div>

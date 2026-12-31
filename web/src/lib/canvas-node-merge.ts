@@ -7,9 +7,14 @@
 export type CanvasRuntimeData = {
   status?: unknown;
   progress?: unknown;
+  progressTracked?: unknown;
   progressText?: unknown;
   error?: unknown;
   attempts?: unknown;
+  startedAt?: unknown;
+  finishedAt?: unknown;
+  progressRunId?: unknown;
+  progressUpdatedAt?: unknown;
   /** UI/meta — не терять при reload структуры графа. */
   role?: unknown;
   workMode?: unknown;
@@ -41,6 +46,8 @@ export function mergeGraphNodesWithRuntime<T extends CanvasRuntimeData>(
   const merged = sourceNodes.map((n) => {
     const old = prevById.get(n.id);
     if (!old) return n;
+    // Keep the runtime snapshot together, including cleared fields and its version.
+    const runtime = old.data.status != null ? old.data : n.data;
     return {
       ...n,
       // Источник истины для координат — canvas_graph / workflow payload.
@@ -48,11 +55,16 @@ export function mergeGraphNodesWithRuntime<T extends CanvasRuntimeData>(
       selected: old.selected,
       data: {
         ...n.data,
-        status: old.data.status ?? n.data.status,
-        progress: old.data.progress ?? n.data.progress,
-        progressText: old.data.progressText ?? n.data.progressText,
-        error: old.data.error ?? n.data.error,
-        attempts: old.data.attempts ?? n.data.attempts,
+        status: runtime.status,
+        progress: runtime.progress,
+        progressTracked: runtime.progressTracked,
+        progressText: runtime.progressText,
+        error: runtime.error,
+        attempts: runtime.attempts,
+        startedAt: runtime.startedAt,
+        finishedAt: runtime.finishedAt,
+        progressRunId: runtime.progressRunId,
+        progressUpdatedAt: runtime.progressUpdatedAt,
         // Роль «Ок / не ок» живёт в UI; source может быть без неё после autosave.
         role: n.data.role ?? old.data.role,
         workMode: n.data.workMode ?? old.data.workMode,

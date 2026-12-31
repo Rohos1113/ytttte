@@ -15,6 +15,7 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { errorMessageFromUnknown } from "@/lib/error-message";
 import { Button } from "@/components/ui/button";
+import { useT } from "@/i18n/provider";
 
 export type PromptTextSlot = {
   slotId: string;
@@ -53,6 +54,7 @@ function PromptTextBlock({
   stepCode: string;
   title: string;
 }) {
+  const t = useT("studio");
   const qc = useQueryClient();
   const [draft, setDraft] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -97,7 +99,7 @@ function PromptTextBlock({
       await qc.invalidateQueries({ queryKey: ["prompt-file"] });
       await qc.invalidateQueries({ queryKey: ["prompt-files"] });
       await qc.invalidateQueries({ queryKey: ["prompt-resolve"] });
-      toast.success(`Промт «${name}» сохранён`);
+      toast.success(t("Промт «{name}» сохранён", { name }));
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
     } finally {
@@ -118,7 +120,7 @@ function PromptTextBlock({
       await qc.invalidateQueries({ queryKey: ["prompt-file"] });
       await qc.invalidateQueries({ queryKey: ["prompt-files"] });
       await qc.invalidateQueries({ queryKey: ["prompt-resolve"] });
-      toast.success(`Файл промта переименован: ${info.name}.md`);
+      toast.success(t("Файл промта переименован: {name}.md", { name: info.name }));
     } catch (e) {
       setNameDraft(name);
       toast.error(errorMessageFromUnknown(e));
@@ -130,7 +132,7 @@ function PromptTextBlock({
   return (
     <section className="flex flex-col gap-1.5 rounded-[10px] border border-white/[0.08] bg-black/25 p-2.5">
       <div className="flex items-center gap-2">
-        <h4 className="shrink-0 text-[13px] font-semibold text-white/85">{title}</h4>
+        <h4 className="shrink-0 text-[13px] font-semibold text-white/85">{t(title)}</h4>
         <input
           value={nameDraft}
           onChange={(e) => setNameDraft(e.target.value)}
@@ -142,11 +144,11 @@ function PromptTextBlock({
             }
           }}
           spellCheck={false}
-          title="Имя файла промта. Enter — переименовать"
+          title={t("Имя файла промта. Enter — переименовать")}
           className="h-7 min-w-0 flex-1 rounded-md border border-white/10 bg-[#0a0a0a] px-2 text-[12px] text-white outline-none focus:border-white/30"
-          placeholder="имя файла промта"
+          placeholder={t("имя файла промта")}
         />
-        <span className="shrink-0 text-[11px] text-white/40">{renaming ? "…" : sourceLabel ?? ""}</span>
+        <span className="shrink-0 text-[11px] text-white/40">{renaming ? "…" : sourceLabel ? t(sourceLabel) : ""}</span>
       </div>
       <textarea
         value={draft}
@@ -156,12 +158,12 @@ function PromptTextBlock({
         }}
         spellCheck={false}
         className="h-52 w-full resize-y whitespace-pre-wrap rounded-lg border border-white/[0.08] bg-[#111114] p-2.5 font-mono text-[12.5px] leading-relaxed text-white/85 outline-none focus:border-white/25"
-        placeholder={body.isLoading ? "Загрузка…" : "Текст промта…"}
+        placeholder={body.isLoading ? t("Загрузка…") : t("Текст промта…")}
       />
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] text-white/35">
-          {draft ? `${draft.length} симв · ` : ""}
-          {body.isError ? "промт не читается — правка сохранится поверх" : dirty ? "есть несохранённые изменения" : "сохранено"}
+          {draft ? `${t("{n} симв", { n: draft.length })} · ` : ""}
+          {body.isError ? t("промт не читается — правка сохранится поверх") : dirty ? t("есть несохранённые изменения") : t("сохранено")}
         </span>
         <Button
           size="sm"
@@ -171,7 +173,7 @@ function PromptTextBlock({
           onClick={() => void save()}
         >
           {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-          Сохранить промт
+          {t("Сохранить промт")}
         </Button>
       </div>
     </section>

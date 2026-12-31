@@ -109,6 +109,20 @@ export const fetchMe = () => get<Me>("/api/me");
 export const fetchBalance = () => get<Balance>("/api/billing/balance");
 
 /**
+ * Типы леджера (/api/billing/ledger) — единый источник в ./ledger.
+ * Сам запрос леджера живёт там же: панель «Оплата» ходит same-origin cookie,
+ * а не bearer-токеном, как остальные ручки этого модуля.
+ */
+export type {
+  LedgerChip,
+  LedgerEntry,
+  LedgerKind,
+  LedgerQuery,
+  LedgerResponse,
+  LedgerSummary,
+} from "./ledger";
+
+/**
  * Токен из адресной строки после возврата из биллинга.
  *
  * Забирается один раз и сразу вычищается из URL: адрес с токеном человек

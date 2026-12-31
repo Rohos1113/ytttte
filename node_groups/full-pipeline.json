@@ -2,8 +2,9 @@
   "version": 1,
   "group_id": "full-pipeline",
   "title": "Полный пайплайн: сценарий → публикация",
-  "description": "Все 25 нод проекта pavypvya: сценарий, plan_cinema (сцены/персонажи/каркас/диалоги/шоты/фоны/стиль/правки/промты картинок/отчёт/проверка), предметы/герои/фоны, картинки/видео/озвучка/музыка/звуки/сборка/публикация. Без результатов работ.",
+  "description": "Все 26 нод проекта pavypvya: сценарий, plan_cinema (сцены/персонажи/каркас/диалоги/шоты/проверка шотов/фоны/стиль/правки/промты картинок/отчёт/проверка), предметы/герои/фоны, картинки/видео/озвучка/музыка/звуки/сборка/публикация. Без результатов работ.",
   "category": "planning",
+  "pipeline_mode": "both",
   "default_after_type": "",
   "nodes": [
     {
@@ -101,7 +102,7 @@
       "local_key": "n_excel_gpt_pk_scenes",
       "node_type": "excel_gpt",
       "label": "Сцены по плану",
-      "description": "План, размеченный кодом на P1..Pn (plan_scenes.num_plan_points) → сцены: номер, id_плана, место, событие, примечание. Промт plan_to_scenes. Код проверяет покрытие гейтом R-PLAN-COVER (один повтор), артефакт plan_scenes.json.",
+      "description": "План, размеченный кодом на P1..Pn (plan_scenes.num_plan_points) → сцены: номер, id_плана, место, событие, примечание. Промт plan_to_scenes. Код проверяет покрытие проверкой R-PLAN-COVER (один повтор), артефакт plan_scenes.json.",
       "preferred_id": "n_excel_gpt_pk_scenes",
       "dx": 760.0,
       "dy": -285.1,
@@ -109,13 +110,14 @@
       "operator_config": {
         "outputMode": "artifact",
         "transport": "code"
-      }
+      },
+      "prompt_variant": "plan_to_scenes"
     },
     {
       "local_key": "n_excel_gpt_pk_cast",
       "node_type": "excel_gpt",
       "label": "Персонажи",
-      "description": "План + сцены → единый реестр людей c01..: имя с ролью, внешность, одежда, характер, правила вариаций, voice_prompt. Пишется в Entity(character). Промт plan_cast. Код проверяет дубли гейтом R-CAST-DUP.",
+      "description": "План + сцены → единый реестр людей c01..: имя с ролью, внешность, одежда, характер, правила вариаций, voice_prompt. Пишется в Entity(character). Промт plan_cast. Код проверяет дубли проверкой R-CAST-DUP.",
       "preferred_id": "n_excel_gpt_pk_cast",
       "dx": 1930.0,
       "dy": -64.02,
@@ -129,7 +131,7 @@
       "local_key": "n_excel_gpt_pk_dialogues",
       "node_type": "excel_gpt",
       "label": "Диалоги",
-      "description": "Сцена + реестр → речь сцены attrs[\"речь\"]: тип нет/монолог/диалог, реплики {кто, текст, эмоция}; реплики только из персонажей сцены и реестра. Промт plan_dialogues. Гейты R-DLG-FORM, R-DLG-SPEAKER.",
+      "description": "Сцена + реестр → речь сцены attrs[\"речь\"]: тип нет/монолог/диалог, реплики {кто, текст, эмоция}; реплики только из персонажей сцены и реестра. Промт plan_dialogues. Проверки R-DLG-FORM, R-DLG-SPEAKER.",
       "preferred_id": "n_excel_gpt_pk_dialogues",
       "dx": 1150.0,
       "dy": -287.44,
@@ -143,7 +145,7 @@
       "local_key": "n_excel_gpt_pk_backgrounds",
       "node_type": "excel_gpt",
       "label": "Фоны",
-      "description": "Нормализованные места всех сцен → Entity(type=background, code=f0N): место, описание, свет, время, промт; у каждой сцены attrs[\"фон\"] = f0N. Один фон на локацию. Промт plan_backgrounds. Гейт R-BG-REF.",
+      "description": "Нормализованные места всех сцен → Entity(type=background, code=f0N): место, описание, свет, время, промт; у каждой сцены attrs[\"фон\"] = f0N. Один фон на локацию. Промт plan_backgrounds. Проверку R-BG-REF.",
       "preferred_id": "n_excel_gpt_pk_backgrounds",
       "dx": 1930.0,
       "dy": -285.58,
@@ -165,6 +167,20 @@
       "operator_config": {
         "outputMode": "project_file",
         "transport": "api"
+      }
+    },
+    {
+      "local_key": "n_excel_gpt_pk_audit",
+      "node_type": "excel_gpt",
+      "label": "Проверка Шотов",
+      "description": "После Шотов: финальная проверка данных, мягкое исправление/дополнение предметов, надетых вещей, переходов состояния и камеры, сборка HTML-отчёта. Без GPT, промта не берёт.",
+      "preferred_id": "n_excel_gpt_pk_audit",
+      "dx": 2140.0,
+      "dy": -245.0,
+      "slot_overflow": true,
+      "operator_config": {
+        "outputMode": "artifact",
+        "transport": "code"
       }
     },
     {
@@ -250,14 +266,14 @@
       "local_key": "n_excel_gpt_pk_prompts",
       "node_type": "excel_gpt",
       "label": "Промты картинок",
-      "description": "После «Правок кадров»: собирает финальный промт кадра из переменных — линза/план/ракурс/высота, действие с персонажами по кодам, положение на экране из ракурса и высоты, фон с номером панели листа 2×2, блок референсов, стиль последним блоком. Пишет кадры[].промт_картинки, кадры[].панель_фона и image_prompt мастер-кадра. Промт image_prompts_plan_ru.",
+      "description": "Сборка промптов из готовых Шотов без LLM и стиля. Выбранный вид локации и стороны света, камера, объект и положение на экране, позы и эмоции, видимое окружение из Шотов. Один промпт для одной картинки, отдельные промпты для начала и конца при точности «старт/конец». До 4900 символов на промпт.",
       "preferred_id": "n_excel_gpt_pk_prompts",
       "dx": 5452.810694954143,
       "dy": -219.2731791938582,
       "slot_overflow": true,
       "operator_config": {
-        "outputMode": "project_file",
-        "transport": "api"
+        "outputMode": "artifact",
+        "transport": "code"
       }
     },
     {
@@ -338,6 +354,11 @@
     ],
     [
       "n_excel_gpt_pk_shots",
+      "n_excel_gpt_pk_audit",
+      "after"
+    ],
+    [
+      "n_excel_gpt_pk_audit",
       "n_excel_gpt_pk_backgrounds",
       "after"
     ],

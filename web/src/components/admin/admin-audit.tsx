@@ -7,6 +7,7 @@
 import { useEffect, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ScrollText } from "lucide-react";
+import { useT } from "@/i18n/provider";
 import { adminApi } from "@/lib/admin-api";
 import {
   Badge,
@@ -17,12 +18,11 @@ import {
   Skel,
   Spinner,
   TextInput,
-  fmtDateTime,
-  fmtNum,
   tableCls,
   tableWrap,
   tdCls,
   thCls,
+  useAdminFormat,
 } from "@/components/admin/admin-kit";
 
 const LIMIT = 200;
@@ -38,12 +38,14 @@ function payloadText(payload: Record<string, unknown> | null | undefined): strin
 }
 
 export function AdminAuditTab() {
+  const t = useT("admin");
+  const af = useAdminFormat();
   const [q, setQ] = useState("");
   const [qDebounced, setQDebounced] = useState("");
 
   useEffect(() => {
-    const t = setTimeout(() => setQDebounced(q.trim()), 300);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setQDebounced(q.trim()), 300);
+    return () => clearTimeout(timer);
   }, [q]);
 
   const { data, isLoading, isFetching, error, refetch } = useQuery({
@@ -57,21 +59,21 @@ export function AdminAuditTab() {
   return (
     <div className="flex flex-col gap-3">
       <Card
-        title="Журнал действий"
+        title={t("Журнал действий")}
         icon={<ScrollText className="h-4 w-4" />}
         right={
           <span className="flex items-center gap-2 text-[13px] text-zinc-500">
             {isFetching && !isLoading ? <Spinner className="h-3.5 w-3.5" /> : null}
-            показано {fmtNum(items.length)} из {fmtNum(data?.total)}
+            {t("показано {shown} из {total}", { shown: af.num(items.length), total: af.num(data?.total) })}
           </span>
         }
       >
         <div className="max-w-[360px]">
-          <Field label="Поиск" hint="по администратору, действию, объекту и payload">
+          <Field label={t("Поиск")} hint={t("по администратору, действию, объекту и payload")}>
             <TextInput
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="admin, action, target или текст payload"
+              placeholder={t("admin, action, target или текст payload")}
             />
           </Field>
         </div>
@@ -89,8 +91,8 @@ export function AdminAuditTab() {
         <Empty
           text={
             qDebounced
-              ? "По запросу ничего не найдено. Попробуй другой текст."
-              : "Журнал пуст — действий администраторов пока не было."
+              ? t("По запросу ничего не найдено. Попробуй другой текст.")
+              : t("Журнал пуст — действий администраторов пока не было.")
           }
         />
       ) : (
@@ -98,10 +100,10 @@ export function AdminAuditTab() {
           <table className={tableCls}>
             <thead>
               <tr>
-                <th className={thCls}>Время</th>
-                <th className={thCls}>Кто</th>
-                <th className={thCls}>Действие</th>
-                <th className={thCls}>Объект</th>
+                <th className={thCls}>{t("Время")}</th>
+                <th className={thCls}>{t("Кто")}</th>
+                <th className={thCls}>{t("Действие")}</th>
+                <th className={thCls}>{t("Объект")}</th>
                 <th className={thCls}>Payload</th>
               </tr>
             </thead>
@@ -109,7 +111,7 @@ export function AdminAuditTab() {
               {items.map((e) => (
                 <tr key={e.id}>
                   <td className={tdCls}>
-                    <div className="whitespace-nowrap">{fmtDateTime(e.ts)}</div>
+                    <div className="whitespace-nowrap">{af.dateTime(e.ts)}</div>
                   </td>
                   <td className={tdCls}>
                     <div className="max-w-[160px] truncate" title={e.admin}>

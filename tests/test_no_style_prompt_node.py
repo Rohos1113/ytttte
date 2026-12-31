@@ -14,7 +14,7 @@ def test_finalize_ignores_even_nonempty_legacy_style_argument_and_keeps_geometry
 def test_prompt_input_preserves_entire_shot_placement_pose_emotion_task_and_filming():
     start = {"кто_где": "FULL_WHO_WHERE north east south west", "позы": "FULL_POSES", "эмоции": "FULL_EMOTIONS", "задача": "FULL_TASK", "камера": {"точка": "FULL_CAMERA"}, "ориентация_локации": "UPPER_NORTH"}
     end = {**start, "кто_где": "END_WHO_WHERE", "позы": "END_POSES"}
-    card = {"id": "S1-K1", "позы": "RAW_START_MUST_NOT_LEAK", "image_prompt_v2": {
+    card = {"id": "S1-K1", "позы": "RAW_START_MUST_NOT_LEAK", "image_prompt": {
         "start": {"prompt": "COMPILED_START", "visible_characters": [], "shot_data": start},
         "end": {"prompt": "COMPILED_END", "visible_characters": [], "shot_data": end}}}
     actual = node.prompt_input(card)
@@ -54,7 +54,7 @@ async def test_actual_node_missing_full_source_twice_does_not_write(monkeypatch,
     raw = {"id": "S1-K1", "действие": "Одно мгновение у стола.", "съемка": {"точность": "одна картинка", "задача": "TASK_FULL"}}
     state = {"prompt": "\n".join(required), "visible_characters": [], "required_text": required,
              "shot_data": {"кто_где": required[0], "задача": "TASK_FULL", "камера": {"фокус": "TASK_FULL"}}}
-    compiled = {**raw, "image_prompt_v2": {"source_fingerprint": "fresh", "start": state, "end": None}}
+    compiled = {**raw, "image_prompt": {"source_fingerprint": "fresh", "start": state, "end": None}}
     frame = SimpleNamespace(id=1, uuid="scene", number=1, attrs={"кадры": [raw]}, image_prompt="old")
     monkeypatch.delenv("PLAN_CINEMA_SCENES", raising=False)
     monkeypatch.delenv("PLAN_CINEMA_SHOT_IDS", raising=False)

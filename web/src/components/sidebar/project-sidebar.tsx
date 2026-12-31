@@ -32,7 +32,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { cn, formatRelativeTime } from "@/lib/utils";
+import { cn } from "@/lib/utils";
+import { useFormat, useT } from "@/i18n/provider";
 import { formatProjectStatus } from "@/lib/format-labels";
 import { projectDisplayName } from "@/lib/project-display";
 import { NewProjectWizard } from "@/components/sidebar/new-project-wizard";
@@ -84,6 +85,8 @@ export function ProjectSidebar({
   collapsed: boolean;
   onToggleCollapsed: () => void;
 }) {
+  const t = useT("sidebar");
+  const fmt = useFormat();
   const [slideAnimating, setSlideAnimating] = useState(false);
   const firstCollapsedRef = useRef(true);
   useEffect(() => {
@@ -164,9 +167,9 @@ export function ProjectSidebar({
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["projects"] });
       qc.invalidateQueries({ queryKey: ["sidebar-layout"] });
-      toast.success("Проект удалён");
+      toast.success(t("Проект удалён"));
     },
-    onError: (e) => toast.error(`Не получилось удалить: ${String(e)}`),
+    onError: (e) => toast.error(t("Не получилось удалить: {error}", { error: String(e) })),
   });
 
   const createChildMutation = useMutation({
@@ -175,7 +178,7 @@ export function ProjectSidebar({
       qc.invalidateQueries({ queryKey: ["projects"] });
       setExpanded((e) => ({ ...e, [`mass:${parentId}`]: true }));
       onSelect(child.id);
-      toast.success(`Дочерний проект создан: ${projectDisplayName(child)}`);
+      toast.success(t("Дочерний проект создан: {name}", { name: projectDisplayName(child) }));
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
   });
@@ -199,7 +202,7 @@ export function ProjectSidebar({
       qc.invalidateQueries({ queryKey: ["sidebar-layout"] });
       qc.invalidateQueries({ queryKey: ["projects"] });
     },
-    onError: (e) => toast.error(`Не удалось сохранить порядок: ${String(e)}`),
+    onError: (e) => toast.error(t("Не удалось сохранить порядок: {error}", { error: String(e) })),
   });
 
   const createFolderMutation = useMutation({
@@ -210,7 +213,7 @@ export function ProjectSidebar({
       setNewFolderName("");
       setActiveFolderId(folder.id);
       setExpanded((e) => ({ ...e, [`folder:${folder.id}`]: true }));
-      toast.success(`Папка «${folder.name}» создана`);
+      toast.success(t("Папка «{name}» создана", { name: folder.name }));
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
   });
@@ -221,9 +224,9 @@ export function ProjectSidebar({
       qc.invalidateQueries({ queryKey: ["sidebar-layout"] });
       qc.invalidateQueries({ queryKey: ["projects"] });
       setActiveFolderId((id) => (id === folderId ? null : id));
-      toast.success("Папка удалена");
+      toast.success(t("Папка удалена"));
     },
-    onError: (e) => toast.error(`Не получилось удалить папку: ${String(e)}`),
+    onError: (e) => toast.error(t("Не получилось удалить папку: {error}", { error: String(e) })),
   });
 
   const queueToggleMutation = useMutation({
@@ -242,7 +245,7 @@ export function ProjectSidebar({
       });
       qc.invalidateQueries({ queryKey: ["projects"] });
       qc.invalidateQueries({ queryKey: ["sidebar-layout"] });
-      toast.success("Проект снят с очереди");
+      toast.success(t("Проект снят с очереди"));
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
   });
@@ -423,7 +426,7 @@ export function ProjectSidebar({
     const isFactory = p.mass_factory || children.length > 0;
     const isOpen = expanded[`mass:${p.id}`] ?? isFactory;
     const parentBadge = opts?.badge
-      ?? (p.mass_factory ? "шаблон" : children.length > 0 ? `${children.length} доч.` : undefined);
+      ?? (p.mass_factory ? t("шаблон") : children.length > 0 ? t("{n} доч.", { n: children.length }) : undefined);
     const queueIdleShort = queueIdleShortLabel(genQueueIdle, p.id);
     const queueIdleTip = queueIdleTooltip(genQueueIdle, p.id);
     return (
@@ -498,7 +501,7 @@ export function ProjectSidebar({
                   project={c}
                   selected={c.id === selectedProjectId}
                   compact
-                  badge={p.mass_factory ? `#${c.mass_lane_position ?? "?"}` : `доч. ${c.mass_lane_position ?? "?"}`}
+                  badge={p.mass_factory ? `#${c.mass_lane_position ?? "?"}` : t("доч. {n}", { n: c.mass_lane_position ?? "?" })}
                   queuePosition={c.gen_queue_position ?? null}
                   queueIdleShort={queueIdleShortLabel(genQueueIdle, c.id)}
                   queueIdleDetail={queueIdleTooltip(genQueueIdle, c.id)}
@@ -554,12 +557,13 @@ export function ProjectSidebar({
           </div>
           <div className="min-w-0">
             <span className="block text-[13px] font-bold tracking-wider text-zinc-200 uppercase">
-              Проекты
+              {t("Проекты")}
             </span>
             {projects.data && (
               <span className="text-[13px] text-zinc-400 font-medium">
-                {roots.length} {roots.length === 1 ? "проект" : roots.length > 1 && roots.length < 5 ? "проекта" : "проектов"}
-                {isAdmin ? (adminScope === "all" ? " · все" : " · мои") : ""}
+                {roots.length}{" "}
+                {t(fmt.plural(roots.length, { one: "проект", few: "проекта", many: "проектов", other: "проектов" }))}
+                {isAdmin ? <> · {t(adminScope === "all" ? "все" : "мои")}</> : null}
               </span>
             )}
           </div>
@@ -576,8 +580,8 @@ export function ProjectSidebar({
                 size="icon"
                 variant="ghost"
                 className="h-8 w-8 rounded-none bg-transparent text-zinc-400 hover:bg-[#1a1a1e] hover:text-white"
-                title="Новый проект"
-                aria-label="Новый проект"
+                title={t("Новый проект")}
+                aria-label={t("Новый проект")}
               >
                 <Plus className="h-4 w-4" strokeWidth={1.75} />
               </Button>
@@ -588,7 +592,7 @@ export function ProjectSidebar({
             size="icon"
             variant="ghost"
             className="h-8 w-8 rounded-none bg-transparent text-zinc-400 hover:bg-[#1a1a1e] hover:text-white"
-            title="Новая папка"
+            title={t("Новая папка")}
             onClick={() => setNewFolderOpen(true)}
           >
             <FolderPlus className="h-4 w-4" strokeWidth={1.75} />
@@ -598,7 +602,7 @@ export function ProjectSidebar({
             size="icon"
             variant="ghost"
             className="h-8 w-8 rounded-none bg-transparent text-zinc-400 hover:bg-[#1a1a1e] hover:text-white"
-            title="Скрыть панель"
+            title={t("Скрыть панель")}
             onClick={onToggleCollapsed}
           >
             <PanelLeftClose className="h-4 w-4" strokeWidth={1.75} />
@@ -610,7 +614,7 @@ export function ProjectSidebar({
         <div className="flex items-center gap-1.5 border-b border-white/[0.06] bg-zinc-900/60 px-3 py-2.5">
           <Input
             autoFocus
-            placeholder="Название папки…"
+            placeholder={t("Название папки…")}
             value={newFolderName}
             onChange={(e) => setNewFolderName(e.target.value)}
             className="h-8.5 border-zinc-700 bg-zinc-950/80 text-[13px] font-medium text-zinc-100 placeholder:text-zinc-500"
@@ -639,7 +643,7 @@ export function ProjectSidebar({
             strokeWidth={1.75}
           />
           <Input
-            placeholder="Поиск проектов…"
+            placeholder={t("Поиск проектов…")}
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
             className="h-9 rounded-none border-0 bg-[#18181c] pl-9.5 text-[13px] font-medium text-zinc-100 placeholder:text-zinc-400 focus-visible:ring-1 focus-visible:ring-zinc-600"
@@ -660,7 +664,7 @@ export function ProjectSidebar({
                   : "text-zinc-400 hover:text-zinc-200 border border-transparent",
               )}
             >
-              Мои проекты
+              {t("Мои проекты")}
             </button>
             <button
               type="button"
@@ -672,7 +676,7 @@ export function ProjectSidebar({
                   : "text-zinc-400 hover:text-zinc-200 border border-transparent",
               )}
             >
-              Все проекты
+              {t("Все проекты")}
             </button>
           </div>
         </div>
@@ -691,7 +695,7 @@ export function ProjectSidebar({
 
           {!projects.isLoading && visibleFolders.length === 0 && visibleRootProjects.length === 0 && (
             <div className="px-3 py-10 text-center text-[13px] font-light text-muted-foreground/60">
-              {filter ? "Ничего не найдено." : "Пока ни одного проекта."}
+              {filter ? t("Ничего не найдено.") : t("Пока ни одного проекта.")}
             </div>
           )}
 
@@ -764,7 +768,7 @@ export function ProjectSidebar({
                       e.dataTransfer.effectAllowed = "move";
                     }}
                     className="cursor-grab rounded p-0.5 text-muted-foreground/35 opacity-0 transition-opacity hover:text-muted-foreground/70 active:cursor-grabbing group-hover:opacity-100"
-                    title="Перетащить папку"
+                    title={t("Перетащить папку")}
                   >
                     <GripVertical className="h-3 w-3" strokeWidth={1.5} />
                   </span>
@@ -791,7 +795,7 @@ export function ProjectSidebar({
                       setActiveFolderId(folder.id);
                       setExpanded((e) => ({ ...e, [fKey]: true }));
                     }}
-                    title="Выбрать папку для новых проектов"
+                    title={t("Выбрать папку для новых проектов")}
                   >
                     <FolderOpen
                       className={cn(
@@ -814,18 +818,21 @@ export function ProjectSidebar({
                       const count = folderProjects.length;
                       const detail =
                         count > 0
-                          ? `\n\n${count} ${count === 1 ? "проект" : "проектов"} переместится в корень списка (папка не удаляет проекты).`
+                          ? `\n\n${t("{n} {project} переместится в корень списка (папка не удаляет проекты).", {
+                              n: count,
+                              project: t(fmt.plural(count, { one: "проект", other: "проектов" })),
+                            })}`
                           : "";
                       if (
-                        confirm(`Удалить папку «${folder.name}»?${detail}`)
+                        confirm(`${t("Удалить папку «{name}»?", { name: folder.name })}${detail}`)
                       ) {
                         deleteFolderMutation.mutate(folder.id);
                       }
                     }}
                     disabled={deleteFolderMutation.isPending}
                     className="invisible h-6 w-6 shrink-0 rounded-md text-muted-foreground/50 transition-colors hover:bg-destructive/10 hover:text-destructive/90 group-hover:visible"
-                    aria-label="Удалить папку"
-                    title="Удалить папку"
+                    aria-label={t("Удалить папку")}
+                    title={t("Удалить папку")}
                   >
                     <Trash2 className="h-3 w-3" strokeWidth={1.5} />
                   </button>
@@ -837,7 +844,7 @@ export function ProjectSidebar({
                     {folderProjects.map((p) => renderProject(p, { draggable: true }))}
                     {folderProjects.length === 0 && (
                       <div className="px-3 py-3 text-center text-[13px] font-light text-muted-foreground/45">
-                        Перетащите проект сюда
+                        {t("Перетащите проект сюда")}
                       </div>
                     )}
                   </div>
@@ -1022,6 +1029,8 @@ function ProjectRow({
   onCreateChild?: () => void;
   onRename?: (title: string) => void;
 }) {
+  const t = useT("sidebar");
+  const fmt = useFormat();
   const [editing, setEditing] = useState(false);
   const [draftTitle, setDraftTitle] = useState(projectDisplayName(project));
   const displayName = projectDisplayName(project);
@@ -1074,22 +1083,17 @@ function ProjectRow({
     </span>
   );
 
-  const fmtDate = (v: string | null | undefined) => {
-    if (!v) return "—";
-    const d = new Date(v);
-    if (Number.isNaN(d.getTime())) return "—";
-    return d.toLocaleDateString("ru-RU", { day: "2-digit", month: "short" }).replace(".", "");
-  };
+  const fmtDate = (v: string | null | undefined) => fmt.date(v, { day: "numeric", month: "short" });
   const stepChip = (
     <span
       className={cn(
         "inline-flex max-w-full items-center gap-1.5 px-1.5 py-0.5 text-[13px]",
         showCover ? "bg-black/65 text-zinc-200" : "bg-[#1d1d22] text-zinc-300",
       )}
-      title="Текущий шаг"
+      title={t("Текущий шаг")}
     >
       <span className={cn("h-1.5 w-1.5 shrink-0", statusDot(project.status))} />
-      <span className="truncate">{formatProjectStatus(project.status)}</span>
+      <span className="truncate">{t(formatProjectStatus(project.status))}</span>
     </span>
   );
   const menu = (
@@ -1103,9 +1107,11 @@ function ProjectRow({
               "opacity-0 group-hover:opacity-100 data-[state=open]:opacity-100",
               queuePosition && "opacity-100",
             )}
-            title="Действия с проектом"
+            title={t("Действия с проектом")}
           >
-            {queuePosition ? `Очередь ${queuePosition}${queueIdleShort ? ` · ${queueIdleShort}` : ""}` : "Действия"}
+            {queuePosition
+              ? `${t("Очередь")} ${queuePosition}${queueIdleShort ? ` · ${t(queueIdleShort)}` : ""}`
+              : t("Действия")}
             <ChevronDown className="h-3 w-3" />
           </button>
         </DropdownMenuTrigger>
@@ -1118,27 +1124,30 @@ function ProjectRow({
                 setEditing(true);
               }}
             >
-              <Pencil className="mr-2 h-3.5 w-3.5" /> Переименовать
+              <Pencil className="mr-2 h-3.5 w-3.5" /> {t("Переименовать")}
             </DropdownMenuItem>
           ) : null}
           {canCreateChild && onCreateChild ? (
             <DropdownMenuItem className="rounded-none px-3 py-2" disabled={creatingChild} onSelect={() => onCreateChild()}>
-              <Plus className="mr-2 h-3.5 w-3.5" /> Дочерний проект
+              <Plus className="mr-2 h-3.5 w-3.5" /> {t("Дочерний проект")}
             </DropdownMenuItem>
           ) : null}
           <DropdownMenuItem className="rounded-none px-3 py-2" onSelect={() => onToggleQueue?.()}>
             <ListOrdered className="mr-2 h-3.5 w-3.5" />
             {queuePosition
-              ? `Снять из очереди (${queuePosition}${queueIdleDetail ? ` — ${queueIdleDetail}` : ""})`
-              : "Добавить в очередь генерации"}
+              ? t("Снять из очереди ({n}{detail})", {
+                  n: queuePosition,
+                  detail: queueIdleDetail ? ` — ${queueIdleDetail}` : "",
+                })
+              : t("Добавить в очередь генерации")}
           </DropdownMenuItem>
           <DropdownMenuItem
             className="rounded-none px-3 py-2 text-red-300 focus:text-red-200"
             onSelect={() => {
-              if (confirm(`Удалить проект «${displayName}»?`)) onDelete();
+              if (confirm(t("Удалить проект «{name}»?", { name: displayName }))) onDelete();
             }}
           >
-            <Trash2 className="mr-2 h-3.5 w-3.5" /> Удалить
+            <Trash2 className="mr-2 h-3.5 w-3.5" /> {t("Удалить")}
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -1212,7 +1221,7 @@ function ProjectRow({
                 ? "text-violet-300 border border-violet-500/30"
                 : "text-cyan-300 border border-cyan-500/30",
             )}
-            title={project.pipeline_mode === "v2" ? "Режиссёрский монтаж (v2)" : "Классический пайплайн (v1)"}
+            title={project.pipeline_mode === "v2" ? t("Режиссёрский монтаж (v2)") : t("Классический пайплайн (v1)")}
           >
             {project.pipeline_mode === "v2" ? "🎬 v2" : "🔹 v1"}
           </span>
@@ -1223,10 +1232,10 @@ function ProjectRow({
             {badge ? <div className="mt-0.5 truncate text-[13px] text-zinc-400">{badge}</div> : null}
           </div>
           <div className="mb-0.5 grid shrink-0 grid-cols-[auto_auto] gap-x-1.5 text-right text-[13px] leading-[1.4] tabular-nums [text-shadow:0_1px_2px_rgba(0,0,0,0.9)]">
-            <span className="text-zinc-400">Создан</span>
+            <span className="text-zinc-400">{t("Создан")}</span>
             <span className="text-zinc-200">{fmtDate(project.created_at)}</span>
-            <span className="text-zinc-400">Использован</span>
-            <span className="text-zinc-200" title={formatRelativeTime(project.updated_at)}>
+            <span className="text-zinc-400">{t("Использован")}</span>
+            <span className="text-zinc-200" title={fmt.relative(project.updated_at)}>
               {fmtDate(project.updated_at)}
             </span>
           </div>

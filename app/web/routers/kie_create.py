@@ -12,20 +12,29 @@ import re
 import uuid
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from loguru import logger
 
 from app.bots import kie_http, pay52_video, wavespeed_http
+from app.db import session_scope
 from app.services import kie_catalog
 from app.services.create_jobs import enqueue_generation, get_job
-from app.settings import settings
+from app.services.local_file_access import (
+    LocalFileAccessError,
+    LocalFileNotFound,
+    assert_local_readable,
+    resolve_existing_local_file,
+    resolve_internal_media_url,
+)
+from app.services.net_guard import UnsafeUrl, validate_public_http_url
 
 router = APIRouter(prefix="/kie-create", tags=["kie-create"])
 
 _EXT_BY_RESULT = {"video": ".mp4", "image": ".png", "audio": ".mp3", "text": ".txt"}
 _MEDIA_BY_RESULT = {"video": "video", "image": "image", "audio": "audio", "text": "audio"}
+_MAX_KIE_ASSET_BYTES = 200 * 1024 * 1024
 
 
 @router.get("/catalog")
@@ -117,10 +126,20 @@ async def _ensure_kie_asset_url(val: Any, filename_prefix: str = "asset") -> Any
     if not isinstance(val, str):
         return val
     s = val.strip()
-    if not s or s.startswith(("http://", "https://", "asset://")):
+    if not s or s.startswith("asset://"):
         return val
 
-    # 1. Base64 data: URL
+    # 1. Публичный http(s): KIE скачивает его сам. Проверяем хотя бы схему,
+    # локальные/приватные литералы и имена; DNS отдаём на сторону KIE, чтобы
+    # не зависеть от доступности DNS VIA и не ломать офлайн-тесты.
+    if s.startswith(("http://", "https://")):
+        try:
+            await validate_public_http_url(s, resolve_dns=False)
+        except UnsafeUrl as exc:
+            raise HTTPException(status_code=400, detail=f"Ссылка на файл запрещена: {exc}") from exc
+        return val
+
+    # 2. Base64 data: URL
     if s.startswith("data:"):
         header, _, b64_data = s.partition(",")
         if not b64_data:
@@ -146,6 +165,8 @@ async def _ensure_kie_asset_url(val: Any, filename_prefix: str = "asset") -> Any
         except Exception as e:
             logger.warning("kie_create: failed to decode base64: {}", e)
             return val
+        if len(content) > _MAX_KIE_ASSET_BYTES:
+            raise HTTPException(status_code=400, detail="файл > 200 МБ")
         filename = f"{filename_prefix}_{uuid.uuid4().hex[:8]}{ext}"
         try:
             uploaded_url = await kie_http.upload_file(content, filename=filename)
@@ -155,33 +176,34 @@ async def _ensure_kie_asset_url(val: Any, filename_prefix: str = "asset") -> Any
             logger.error("kie_create: upload_file failed for data URL: {}", e)
             raise HTTPException(status_code=502, detail=f"Не удалось загрузить файл в KIE: {e}") from e
 
-    # 2. Локальный путь (/api/files?path=... или путь на диске)
+    # 3. Локальные ссылки: только внутренние ручки VIA или пути под
+    # разрешёнными data-корнями (с проверкой арендатора). Произвольный путь
+    # ОС (`C:\...`, `.env`, `state.db`, `data/library/...`) отклоняется.
     local_path: Path | None = None
-    if s.startswith("/api/files?path="):
-        try:
-            parsed = urlparse(s)
-            qp = parse_qs(parsed.query).get("path")
-            if qp and qp[0]:
-                p = Path(qp[0])
-                if p.is_file():
-                    local_path = p
-        except Exception:
-            pass
-    elif s.startswith("/api/generations/"):
-        rel = s.replace("/api/generations/", "")
-        p = Path("data/generations") / rel
-        if p.is_file():
-            local_path = p
-    else:
-        p = Path(s)
-        if p.is_file():
-            local_path = p
+    try:
+        parts = urlsplit(s)
+        scheme = parts.scheme.lower()
+        if scheme and not (len(scheme) == 1 and s[1:2] == ":"):
+            raise LocalFileAccessError("неподдерживаемая схема ссылки")
+        is_own_url = scheme in {"", "http", "https"} and (
+            not parts.netloc or (parts.hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
+        )
+        if is_own_url and parts.path.startswith(("/api/files", "/api/generations/", "/api/artifacts/")):
+            async with session_scope() as session:
+                local_path = await resolve_internal_media_url(session, s)
+                await assert_local_readable(session, local_path)
         else:
-            p2 = Path(settings.data_dir) / s
-            if p2.is_file():
-                local_path = p2
+            local_path = resolve_existing_local_file(s)
+            async with session_scope() as session:
+                await assert_local_readable(session, local_path)
+    except LocalFileNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except LocalFileAccessError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    if local_path and local_path.is_file():
+    if local_path is not None:
+        if local_path.stat().st_size > _MAX_KIE_ASSET_BYTES:
+            raise HTTPException(status_code=400, detail="файл > 200 МБ")
         content = local_path.read_bytes()
         filename = f"{filename_prefix}_{local_path.name}"
         try:

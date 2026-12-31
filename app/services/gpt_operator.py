@@ -887,17 +887,26 @@ def files_from_source_node(
     root = project.data_dir
     found: list[Path] = []
 
+    meta = project.meta if isinstance(project.meta, dict) else {}
+    results = meta.get("gpt_operator_results")
+    entry: dict[str, Any] | None = None
+    if isinstance(results, dict) and isinstance(results.get(source_key), dict):
+        entry = dict(results[source_key])
+    if entry and entry.get("resultSource") == "user_edit" and entry.get("resultPath"):
+        current = _resolve_result_path(root, entry["resultPath"])
+        return [current] if current is not None else []
+
+    selected = operator_config(project, source_key).get("uploadedFileNames") or []
+    if selected and not (entry and entry.get("outputPaths")):
+        paths = [upload_dir(project, source_key) / Path(str(name)).name for name in selected]
+        return [path for path in paths if path.is_file() and path.stat().st_size > 0][:limit]
+
     if use_snapshot:
         snap = _snapshot_xlsx_for_node(project, source_key)
         if snap is not None:
             return [snap]
 
     # Явный результат оператора / excel_gpt
-    meta = project.meta if isinstance(project.meta, dict) else {}
-    results = meta.get("gpt_operator_results")
-    entry: dict[str, Any] | None = None
-    if isinstance(results, dict) and isinstance(results.get(source_key), dict):
-        entry = dict(results[source_key])
     # canvas PATCH часто затирает gpt_operator_results — отчёт на диске остаётся.
     if is_excel_gpt_node_type(typ) or (
         entry is not None and is_check_operator(operator_config(project, source_key))
@@ -1007,6 +1016,10 @@ def files_from_source_node(
         if out:
             return out[:limit]
 
+    if selected:
+        paths = [upload_dir(project, source_key) / Path(str(name)).name for name in selected]
+        return [path for path in paths if path.is_file() and path.stat().st_size > 0][:limit]
+
     if is_excel_gpt_node_type(typ):
         # emitKinds с диска uploads — даже если meta.gpt_operator_results стёрта.
         src_cfg = operator_config(project, source_key)
@@ -1082,6 +1095,13 @@ def hydrate_check_result_from_disk(
 
     entry = dict(last or {})
     up = upload_dir(project, node_key)
+    if entry.get("resultSource") == "user_edit" and entry.get("resultPath"):
+        entry["outputPaths"] = [str(entry["resultPath"])]
+        return entry
+    selected = operator_config(project, node_key).get("uploadedFileNames") or []
+    if selected and not entry.get("outputPaths"):
+        entry["outputPaths"] = [str(up / Path(str(name)).name) for name in selected]
+        return entry
     analysis_path = up / "analysis.json"
     report_path = up / CHECK_REPORT_NAME
     reply_path = up / "gpt_reply.txt"
@@ -1089,6 +1109,10 @@ def hydrate_check_result_from_disk(
     def _merge_upload_paths(dst: dict[str, Any]) -> dict[str, Any]:
         """Всегда тянуть артефакты с диска — meta часто без outputPaths."""
         outs = [str(p) for p in (dst.get("outputPaths") or []) if str(p).strip()]
+        if selected:
+            # Explicit active inputs suppress directory-wide history recovery.
+            dst["outputPaths"] = outs
+            return dst
         for p in (analysis_path, report_path, reply_path):
             if p.is_file() and str(p) not in outs:
                 outs.append(str(p))

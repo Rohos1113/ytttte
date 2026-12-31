@@ -331,6 +331,7 @@ def _internal_semantic_diagnostic(name: str) -> bool:
     """Internal review/checkpoints are not primary result tables; keep on disk."""
     return name in {"dialogues-semantic-audit.json", "shots-checkpoints.json"} or bool(
         re.fullmatch(r"shots-scene-\d{3}-(?:attempt-\d+|candidate)\.json", name)
+        or re.fullmatch(r"scenes-(?:request-manifest|(?:request|chunk)-\d{3}-attempt-\d+)\.json", name)
     )
 
 
@@ -442,7 +443,7 @@ def _backup_file(path: Path) -> Path | None:
     """Копия предыдущей версии рядом: ``gpt_reply.txt.bak_llmjson_YYYYmmdd_HHMMSS``."""
     if not path.is_file():
         return None
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     backup = path.with_name(f"{path.name}.bak_llmjson_{stamp}")
     try:
         backup.write_bytes(path.read_bytes())
@@ -523,8 +524,37 @@ async def save_node_llm_document(
         raise HTTPException(status_code=403, detail="документ только для чтения")
     kind = doc["kind"]
     saved: dict[str, Any] = {}
+    # Canonical result files are data inputs for downstream nodes, not merely
+    # downloadable documents. Apply DB + artifact + metadata as one save.
     if kind == "file":
-        saved = await _save_file_document(project, node_key, doc, text)
+        from app.services.plan_cinema.result_materialization import (
+            ResultMaterializationError, materialize_result, prepare_result, sync_result_metadata,
+        )
+
+        path = Path(str(doc["path"]))
+        previous = path.read_bytes() if path.is_file() else None
+        before_meta = json.loads(json.dumps(project.meta or {}))
+        wrote = False
+        try:
+            prepared = prepare_result(node_key, path, text)
+            summary = await materialize_result(session, project, prepared) if prepared else None
+            wrote = True
+            saved = await _save_file_document(project, node_key, doc, text)
+            if prepared or path.name == "gpt_reply.txt":
+                sync_result_metadata(project, node_key, path, text, summary)
+            await commit_with_retry(session)
+        except Exception as exc:
+            await session.rollback()
+            if wrote:
+                if previous is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_bytes(previous)
+            # Avoid leaving the caller with the uncommitted result preview.
+            project.meta = before_meta
+            if isinstance(exc, ResultMaterializationError):
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise
     elif kind == "project_text":
         field = str(doc.get("field") or "")
         if field not in ("general_plan", "script_text"):
@@ -545,7 +575,8 @@ async def save_node_llm_document(
         saved = {"kind": "meta_json", "field": "sfx_plan"}
     else:  # pragma: no cover — новые виды документов сюда не попадут
         raise HTTPException(status_code=400, detail="неизвестный вид документа")
-    await commit_with_retry(session)
+    if kind != "file":
+        await commit_with_retry(session)
     fresh = read_node_llm_document(project, node_key, doc_id)
     return {
         "ok": True,
@@ -605,6 +636,89 @@ async def put_node_llm_document(
     return await save_node_llm_document(project, node_key, doc_id, text, session)
 
 
+def _clear_node_llm_result_meta(project: Project, node_key: str) -> list[str]:
+    """Убрать из meta ссылки на результат ноды после удаления файлов."""
+    from sqlalchemy.orm.attributes import flag_modified
+
+    if not isinstance(project.meta, dict):
+        return []
+    meta = dict(project.meta)
+    cleared: list[str] = []
+    results = dict(meta.get("gpt_operator_results") or {})
+    if node_key in results:
+        results.pop(node_key, None)
+        meta["gpt_operator_results"] = results
+        cleared.append("gpt_operator_results")
+    configs = dict(meta.get("excel_gpt_nodes") or {})
+    cfg = configs.get(node_key)
+    if isinstance(cfg, dict):
+        cur = dict(cfg)
+        for key in ("lastReplyPath", "lastReplyAt"):
+            if key in cur:
+                cur.pop(key, None)
+                cleared.append(f"excel_gpt_nodes.{key}")
+        configs[node_key] = cur
+        meta["excel_gpt_nodes"] = configs
+    keys = [str(k) for k in (meta.get("excel_gpt_completed_keys") or [])]
+    if node_key in keys:
+        meta["excel_gpt_completed_keys"] = [k for k in keys if k != node_key]
+        cleared.append("excel_gpt_completed_keys")
+    for scalar in ("active_excel_gpt_node_key", "excel_gpt_stop_after_key"):
+        if str(meta.get(scalar) or "") == node_key:
+            meta.pop(scalar, None)
+            cleared.append(scalar)
+    if cleared:
+        project.meta = meta
+        try:
+            flag_modified(project, "meta")
+        except Exception:
+            pass
+    return cleared
+
+
+@router.delete("/{project_id}/node-llm/{node_key}/result")
+async def delete_node_llm_result(
+    project_id: int,
+    node_key: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Удалить результат excel-GPT ноды без запуска и без каскада вниз."""
+    project = _project_or_404(await session.get(Project, project_id))
+    node_type, _ = _node_info(project, node_key)
+    if not (node_type == "excel_gpt" or node_type.startswith("enrich")):
+        raise HTTPException(status_code=400, detail="удаление результата доступно только для excel-GPT нод")
+    if not _node_in_graph(project, node_key):
+        raise HTTPException(status_code=404, detail="node not found")
+    status = getattr(project.status, "value", str(project.status or ""))
+    if str(status).startswith("enriching_"):
+        from app.services.excel_gpt_node import active_excel_gpt_node_key
+
+        if str(active_excel_gpt_node_key(project) or "") == node_key:
+            raise HTTPException(status_code=409, detail="нода выполняется — сначала остановите её")
+
+    from app.services.excel_gpt_node import wipe_node_outputs
+    from app.services.event_bus import publish_project_event
+    from app.services.run_sync import reset_node_result_run
+
+    removed = await wipe_node_outputs(session, project, node_key)
+    cleared = _clear_node_llm_result_meta(project, node_key)
+    reset = await reset_node_result_run(session, project.id, node_key)
+    await commit_with_retry(session)
+    await session.refresh(project)
+    await publish_project_event(
+        project.id,
+        event_type="project_updated",
+        payload={"node_result_cleared": node_key},
+    )
+    return {
+        "ok": True,
+        "nodeKey": node_key,
+        "removed": removed,
+        "metaCleared": cleared,
+        "nodeReset": reset,
+    }
+
+
 def _node_in_graph(project: Project, node_key: str) -> bool:
     """Есть ли нода в ``canvas_graph`` проекта (иначе ручка таблиц даёт 404)."""
     meta = project.meta if isinstance(project.meta, dict) else {}
@@ -631,6 +745,7 @@ def _doc_stem(name: str) -> str:
 _ARTIFACT_NAMES = frozenset(
     {
         "plan_scenes.json",
+        "locations.json",
         "dialogues.json",
         "shots.json",
         "shots_fail.json",
@@ -663,6 +778,88 @@ def _hide_reply_when_artifact(docs: list[dict[str, Any]]) -> list[dict[str, Any]
 _REPLY_RAW_NAMES = frozenset({"gpt_reply.txt", "gpt_reply_raw.txt"})
 
 
+def _is_result_history(name: str) -> bool:
+    """Snapshots kept beside the result must never become result sources."""
+    return bool(re.search(
+        r"(?:^|[._-])(?:bak|backup|before|old|previous|archive)(?:[._-]|$)|~$",
+        name.casefold(),
+    ))
+
+
+def _current_table_document(
+    project: Project, node_key: str, documents: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Resolve one current source; missing published results never fall back to history."""
+    documents = [item for item in documents if not _is_result_history(str(item.get("name") or ""))]
+    meta = project.meta or {}
+    result = (meta.get("gpt_operator_results") or {}).get(node_key) or {}
+    cfg = (meta.get("excel_gpt_nodes") or {}).get(node_key) or {}
+
+    def by_path(raw: str) -> list[dict[str, Any]]:
+        target = Path(raw)
+        if not target.is_absolute():
+            target = Path(str(project.data_dir)) / target
+        target = target.resolve()
+        return [item for item in documents if item.get("path")
+                and Path(str(item["path"])).resolve() == target]
+
+    if result.get("resultPath"):
+        return by_path(str(result["resultPath"]))[:1]
+    paths = result.get("outputPaths") or []
+    if paths:
+        from app.services.plan_cinema.result_materialization import _PRIMARY
+
+        # The published artifact is authoritative even when it is missing. A raw
+        # reply or cache beside it must not silently stand in for that result.
+        artifacts = [raw for raw in paths if isinstance(raw, str)
+                     and Path(raw).name in _ARTIFACT_NAMES | _PRIMARY.keys()]
+        if artifacts:
+            matches = [item for raw in artifacts for item in by_path(raw)]
+            return matches if len(matches) == 1 else []
+        if cfg.get("lastReplyPath"):
+            return by_path(str(cfg["lastReplyPath"]))[:1]
+        published = [item for raw in paths if isinstance(raw, str) for item in by_path(raw)]
+        replies = [item for item in published if item.get("name") == "gpt_reply.txt"]
+        if replies:
+            return replies[:1]
+        return published if len(published) == 1 else []
+    if cfg.get("lastReplyPath"):
+        return by_path(str(cfg["lastReplyPath"]))[:1]
+
+    # Legacy projects may have no publication metadata. Prefer canonical artifacts
+    # over raw replies; arbitrary neighbouring files are not additional results.
+    intrinsic = [item for item in documents if item.get("kind") in {"project_text", "meta_json"}]
+    if intrinsic:
+        return intrinsic[:1]
+    from app.services.plan_cinema.result_materialization import _PRIMARY
+
+    artifacts = [item for item in documents if item.get("name") in _ARTIFACT_NAMES
+                 or item.get("name") in _PRIMARY]
+    if artifacts:
+        return artifacts if len(artifacts) == 1 else []
+    replies = [item for item in documents if item.get("name") == "gpt_reply.txt"]
+    if replies:
+        return replies[:1]
+    return documents if len(documents) == 1 else []
+
+
+def _primary_result_table(node_key: str, tables: list[dict[str, Any]]) -> int | None:
+    """Auxiliary registries remain in the JSON; the result view shows its main table."""
+    preferred = (
+        ("cast", ("персонажи", "characters")),
+        ("locations", ("locations", "локации")),
+        ("backgrounds", ("фоны", "backgrounds")),
+        ("logic", ("исправленный.таймлайн", "таймлайн", "сцены", "scenes")),
+        ("shots", ("ops", "кадры", "shots")),
+    )
+    names = next((names for marker, names in preferred if marker in node_key), ("сцены", "scenes"))
+    for name in names:
+        for index, table in enumerate(tables):
+            if table["id"] == name and table.get("rows"):
+                return index
+    return next((index for index, table in enumerate(tables) if table.get("rows")), None)
+
+
 def _document_text_for_table(project: Project, node_key: str, item: dict[str, Any]) -> str:
     """Текст документа для нормализации; нечитаемый — 400 (а не 500)."""
     try:
@@ -692,12 +889,11 @@ def _collect_node_tables(
     """
     node_type, label = _node_info(project, node_key)
     documents = collect_node_llm_documents(project, node_key)
+    documents = _current_table_document(project, node_key, documents)
     if doc:
         documents = [item for item in documents if item["id"] == doc]
         if not documents:
-            raise HTTPException(status_code=404, detail="document not found")
-    else:
-        documents = _hide_reply_when_artifact(documents)
+            raise HTTPException(status_code=404, detail="current result document not found")
     if not documents:
         # Нода без документов — это 200 с предупреждением, а не 404 (спека 5.6):
         # вкладка «Результат» не должна уходить в ошибку.
@@ -726,17 +922,25 @@ def _collect_node_tables(
             name=_doc_stem(str(item.get("name") or "")),
             with_refs=with_refs,
         )
-        prepared.append({"item": item, "result": result, "text": text})
-    if not doc:
-        # Основной — самый крупный JSON. Флаг isJson — только подсказка,
-        # тип документа определяется разбором текста (спека 2).
-        prepared.sort(
-            key=lambda entry: (
-                0 if entry["result"]["kind"] == "json" else 1,
-                -int(entry["item"].get("size") or 0),
+        if item.get("name") == "plan_scenes.json":
+            keep = [index for index, table in enumerate(result["tables"]) if table["id"] != "chunks"]
+            result["tables"] = [result["tables"][index] for index in keep]
+            if with_refs:
+                result["refs"] = [result["refs"][index] for index in keep]
+        primary_index = _primary_result_table(node_key, result["tables"])
+        keep = [primary_index] if primary_index is not None else []
+        if primary_index is not None and "logic" in str(node_key):
+            # «Логика» показывает и звенья, и отдельный блок дочерних фонов:
+            # это часть контракта, а не служебный реестр.
+            keep.extend(
+                index
+                for index, table in enumerate(result["tables"])
+                if index != primary_index and table.get("id") == "дочерние_фоны"
             )
-        )
-
+        result["tables"] = [result["tables"][index] for index in keep]
+        if with_refs:
+            result["refs"] = [result["refs"][index] for index in keep if index < len(result["refs"])]
+        prepared.append({"item": item, "result": result, "text": text})
     multi = len(prepared) > 1
     sources: list[dict[str, Any]] = []
     tables: list[dict[str, Any]] = []
@@ -809,9 +1013,9 @@ async def get_node_llm_table(
 ) -> dict[str, Any]:
     """Универсальная таблица ответа ЛЛМ-ноды: JSON → строки, проза → блоки.
 
-    Без ``doc`` берутся все документы ноды, основной — самый крупный JSON;
-    таблицы остальных источников идут в тот же ответ с префиксом источника
-    в ``id``. ``?full=1`` отдаёт длинные тексты целиком (по умолчанию 2000).
+    Возвращается только основная таблица актуального документа ноды.
+    ``doc`` может уточнять только текущий источник, история не подставляется.
+    ``?full=1`` отдаёт длинные тексты целиком (по умолчанию 2000).
     """
     project = _project_or_404(await session.get(Project, project_id))
     collected = _collect_node_tables(project, node_key, doc=doc, full=full)
@@ -848,12 +1052,9 @@ async def upload_node_llm_table(
     doc: str | None = None,
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
-    """Загрузить xlsx/json/csv и обновить значения в JSON-документе ноды.
+    """Replace node result rows from xlsx/json/csv after validating the whole file.
 
-    Сверяются заголовки колонок и строки (по ключевым колонкам), меняются только
-    значения; структура документа сохраняется, прежняя версия файла — в
-    ``.bak`` (это делает ``save_node_llm_document``). Проза-документы (n_plan,
-    n_script, cast с прозой) не редактируются — 400.
+    Omitted rows and values are removed; old files remain backup history only.
     """
     project = _project_or_404(await session.get(Project, project_id))
     data = await file.read()
@@ -861,6 +1062,38 @@ async def upload_node_llm_table(
         raise HTTPException(status_code=400, detail="пустой файл")
     if len(data) > _MAX_DOC_BYTES:
         raise HTTPException(status_code=413, detail="файл слишком большой")
+    # Полный JSON-результат заменяет документ целиком, включая состав строк.
+    # Табличный merge терял новые строки и сохранял удалённые старые значения.
+    if str(file.filename or "").lower().endswith(".json"):
+        try:
+            replacement_text = data.decode("utf-8-sig")
+            replacement = json.loads(replacement_text)
+        except (UnicodeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"неверный JSON: {exc}") from exc
+        if isinstance(replacement, dict):
+            documents = collect_node_llm_documents(project, node_key)
+            from app.services.plan_cinema.result_materialization import _PRIMARY
+
+            candidates = [item for item in documents if item.get("name") in _PRIMARY
+                          or item.get("name") == "gpt_reply.txt"]
+            primary = [item for item in candidates if item.get("name") in _PRIMARY]
+            if primary:
+                candidates = primary
+            if doc:
+                candidates = [item for item in candidates if item["id"] == doc or item["name"] == doc]
+            elif file.filename:
+                exact = [item for item in candidates if item.get("name") == Path(file.filename).name]
+                if exact:
+                    candidates = exact
+            if len(candidates) != 1:
+                raise HTTPException(status_code=400, detail="Укажите основной документ ноды для замены JSON")
+            saved_result = await save_node_llm_document(
+                project, node_key, candidates[0]["id"], replacement_text, session
+            )
+            return {"ok": True, "nodeKey": node_key, "document": candidates[0]["id"],
+                    "saved": True, "replaced": True, "updatedRows": 0, "updatedCells": 0,
+                    "warnings": [], "applied": [candidates[0]["name"]], "tables": [],
+                    "result": saved_result}
     try:
         parsed_sheets = table_import.parse_upload_sheets(data, str(file.filename or ""))
     except table_import.TableImportError as exc:
@@ -917,12 +1150,18 @@ async def upload_node_llm_table(
             first_document = document_id
 
         try:
-            stats = table_import.apply_upload(roots[document_id], tables[table_index], refs, parsed.rows)
+            if (str(tables[table_index].get("id") or "").split(".")[-1] == "сцены"
+                    and "пункты" in roots[document_id] and "сцены" in roots[document_id]):
+                from app.web.scene_table_replacement import replace_scene_rows
+                stats = replace_scene_rows(roots[document_id], tables[table_index], parsed.rows)
+            else:
+                from app.web.table_replacement import replace_table_rows
+                stats = replace_table_rows(roots[document_id], tables[table_index], refs, parsed.rows)
         except table_import.TableImportError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         totals["rows"] += int(stats["updatedRows"])
         totals["cells"] += int(stats["updatedCells"])
-        doc_cells[document_id] = doc_cells.get(document_id, 0) + int(stats["updatedCells"])
+        doc_cells[document_id] = doc_cells.get(document_id, 0) + max(1, int(stats["updatedCells"]))
         warnings.extend(str(item) for item in stats["warnings"])
         applied_desc.append(str(tables[table_index].get("id")))
 
@@ -933,12 +1172,25 @@ async def upload_node_llm_table(
         )
 
     saved = False
+    pending_saves: list[tuple[str, str]] = []
+    # Validate all changed canonical documents before saving any sheet. A bad
+    # later JSON must not leave an earlier document published successfully.
+    from app.services.plan_cinema.result_materialization import ResultMaterializationError, prepare_result
+
     for document_id, root in roots.items():
         if not doc_cells.get(document_id):
-            continue  # правок нет — файл не переформатируем и не трогаем
+            continue
         new_text = json.dumps(root, ensure_ascii=False, indent=2)
         if new_text == original_text.get(document_id):
             continue
+        item = _find_document(project, node_key, document_id)
+        if item.get("kind") == "file":
+            try:
+                prepare_result(node_key, Path(str(item["path"])), new_text)
+            except ResultMaterializationError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        pending_saves.append((document_id, new_text))
+    for document_id, new_text in pending_saves:
         await save_node_llm_document(project, node_key, document_id, new_text, session)
         saved = True
 

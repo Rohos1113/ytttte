@@ -1,0 +1,95 @@
+/**
+ * EN-словарь namespace «shell».
+ * Зона: components/shell/**, components/panels/top/{user-panel,profile-page}.tsx
+ * (профиль — в `profile.ts`). Контракт — README.md.
+ */
+const en: Record<string, string> = {
+  /* topbar.tsx — левый рейл и меню настроек */
+  "Главная": "Home",
+  "Генерация": "Generation",
+  "Полный интерфейс генерации": "Full generation interface",
+  "Показать / скрыть панель проектов": "Show / hide the projects panel",
+  "Чат": "Chat",
+  "Чат GPT": "GPT chat",
+  "Хранилище": "Storage",
+  "Админка": "Admin",
+  "Админ-панель: метрики, пользователи, генерации, запросы и начисления": "Admin panel: metrics, users, generations, requests and charges",
+  "Оплата": "Payments",
+  "Выплаты": "Payouts",
+  "скоро": "soon",
+  "Пользователь": "User",
+  "Текстовая модель": "Text model",
+  "Версия": "Version",
+  "Скрыть ИИ-агент": "Hide AI agent",
+  "Открыть ИИ-агент": "Open AI agent",
+  "ИИ-агент": "AI agent",
+
+  /* studio-version-badge.tsx */
+  "Вкладка держит старый UI ({client}), на сервере v{build}. Нажми, чтобы обновить.": "This tab is running an old UI ({client}); the server has v{build}. Click to update.",
+  "Старый UI в кэше ({client}). Сервер: {label}. Ctrl+F5 или FIX-VERSION.cmd": "Old UI in cache ({client}). Server: {label}. Ctrl+F5 or FIX-VERSION.cmd",
+  "Python устарел: attach={attach}": "Python is outdated: attach={attach}",
+  "В этой вкладке загружен UI {client}, сервер отдаёт v{build}": "This tab has UI {client} loaded; the server provides v{build}",
+  "Доступна новая версия UI — обновить": "A new UI version is available — update",
+  "GPT трафик проксируется через VPS-relay: {url}": "GPT traffic is proxied through the VPS relay: {url}",
+
+  /* text-llm-picker.tsx */
+  "Выбор текстовой модели": "Select text model",
+  "модель": "model",
+  "модели": "models",
+  "моделей": "models",
+  "Поиск (Claude, GPT, Gemini...)": "Search (Claude, GPT, Gemini...)",
+  "Модели не найдены": "No models found",
+
+  /* video-style-menu.tsx */
+  "Стиль ролика": "Video style",
+  "Ролик №{id}": "Video #{id}",
+  "Общий промт стиля": "General style prompt",
+  "Дополнительная инструкция для соответствующих LLM-нод ролика.": "Additional instruction for the relevant LLM nodes of the video.",
+  "Промты элементов": "Element prompts",
+  "Персонажи": "Characters",
+  "Прикладывается к запросу LLM-ноды «Персонажи».": "Attached to the request of the “Characters” LLM node.",
+  "Локации": "Locations",
+  "Прикладывается к запросу LLM-ноды «Локации».": "Attached to the request of the “Locations” LLM node.",
+  "Предметы": "Items",
+  "Прикладывается к запросу LLM, описывающему предметы.": "Attached to the request of the LLM that describes items.",
+  "Выбор промта сохраняется отдельно для ролика. Изменённый текст сохраняется как новый вариант библиотеки. Промты дополняют задания соответствующих LLM-нод при следующем запуске.": "The prompt selection is saved separately for each video. Edited text is saved as a new library variant. Prompts supplement the tasks of the relevant LLM nodes on the next run.",
+  "Загружаем промты…": "Loading prompts…",
+  "Сначала откройте ролик, затем нажмите «Стиль».": "Open a video first, then click “Style”.",
+  "Выбор промта": "Prompt selection",
+  "Без дополнительного промта": "No additional prompt",
+  "Загрузить промт": "Upload prompt",
+  "Загрузить промт: {title}": "Upload prompt: {title}",
+  "Размер промта не должен превышать 1 МБ": "The prompt file must not exceed 1 MB",
+  "Промт загружен и выбран": "Prompt uploaded and selected",
+  "{title}: промт сохранён": "{title}: prompt saved",
+  "симв.": "chars",
+  "Просмотреть": "View",
+  "{title}: текст промта": "{title}: prompt text",
+  "Загрузка промта…": "Loading prompt…",
+  "Выберите или загрузите промт": "Select or upload a prompt",
+  "Новый вариант сохранён и выбран": "New variant saved and selected",
+  "Сохранить промт": "Save prompt",
+
+  /* bug-report-button.tsx */
+  "Багрепорт: описание + логи → папка баги/ + скачать .md": "Bug report: description + logs → баги/ folder + download .md",
+  "Баг": "Bug",
+  "Багрепорт": "Bug report",
+  "Описание + хвост логов сохраняются в": "The description and the tail of the logs are saved to",
+  ", файл скачивается в Downloads, промпт с логами — в буфер.": ", the file is downloaded to Downloads, and the prompt with logs goes to the clipboard.",
+  "Что сломалось": "What broke",
+  "Шаги, ожидание, что увидели…": "Steps, expected result, what you saw…",
+  "Окно логов": "Log window",
+  "мин": "min",
+  "Превью логов": "Log preview",
+  "Читаю логи…": "Reading logs…",
+  "(пусто)": "(empty)",
+  "Логи не найдены в data/ (studio-live.log, backend.log, backend-*.log)": "No logs found in data/ (studio-live.log, backend.log, backend-*.log)",
+  "Файлы есть, но за выбранное окно строк нет — увеличьте окно (30/60 мин).": "Files exist, but there are no lines in the selected window — widen the window (30/60 min).",
+  "Сохранить и скачать": "Save and download",
+  "логи {n} симв.": "logs {n} chars",
+  "логи пусты — проверьте data/*.log": "logs are empty — check data/*.log",
+  "Сохранено: {rel}{hint} · скачан + буфер": "Saved: {rel}{hint} · downloaded + copied to clipboard",
+  "Сохранено: {rel}": "Saved: {rel}",
+};
+
+export default en;

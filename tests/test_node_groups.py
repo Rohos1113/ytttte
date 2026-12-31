@@ -597,12 +597,13 @@ async def test_insert_plan_cinema_after_plan_with_model(mem_db) -> None:
         res = await insert_node_group(session, project, "plan_cinema")
 
     assert res["after"] == "n_plan"
-    assert len(res["nodes"]) == 12
+    assert len(res["nodes"]) == 18
     cg = project.meta["canvas_graph"]
     by_id = {n["id"]: n for n in cg["nodes"]}
     for suffix in (
         "scenes",
         "cast",
+        "items",
         "skeleton",
         "dialogues",
         "backgrounds",
@@ -611,7 +612,6 @@ async def test_insert_plan_cinema_after_plan_with_model(mem_db) -> None:
         "style",
         "report",
         "fix",
-        "prompts",
     ):
         data = by_id[f"n_excel_gpt_pk_{suffix}"]["data"]
         assert data["modelId"] == "gpt-6.1-sol-52pay"
@@ -638,3 +638,117 @@ async def test_insert_boundaries_chain_after_plan_without_platform(mem_db) -> No
     assert "n_excel_gpt_fw_action" not in ids
     for suffix in ("boundaries", "script", "shots", "qc", "style", "report"):
         assert f"n_excel_gpt_fw_{suffix}" in ids
+
+
+async def test_legacy_group_slots_do_not_override_canon(mem_db) -> None:
+    """Старая группа с node_config.promptSlots: main→prompt_variant главнее,
+    style сохраняется, config.promptSlots на канвас не попадает."""
+    save_custom_group(
+        {
+            "group_id": "legacy_slots",
+            "title": "Старые слоты",
+            "default_after_type": "split",
+            "pipeline_mode": "both",
+            "nodes": [
+                {
+                    "local_key": "a",
+                    "node_type": "excel_gpt",
+                    "label": "A",
+                    "prompt_variant": "chosen",
+                    "prompt_slots": {"style": "warhamer"},
+                    "node_config": {
+                        "promptSlots": {"main": "old_main", "style": "old_style"},
+                        "modelId": "gpt-image-2",
+                    },
+                    "custom_prompt": "Мой текст",
+                }
+            ],
+        }
+    )
+    group = get_node_group("legacy_slots")
+    assert group is not None
+    spec = group.nodes[0]
+    assert spec.prompt_variant == "chosen"
+    assert spec.prompt_slots == {"style": "warhamer"}
+    assert spec.node_config == {"modelId": "gpt-image-2"}
+    assert spec.custom_prompt == "Мой текст"
+
+    async with mem_db() as session:
+        project = await _mk_project(session)
+        res = await insert_node_group(session, project, "legacy_slots")
+
+    nid = res["nodes"][0]
+    assert project.meta["prompt_slot_variants"][nid] == {"main": "chosen", "style": "warhamer"}
+    assert project.meta["custom_prompts"][nid] == "Мой текст"
+    node = next(n for n in project.meta["canvas_graph"]["nodes"] if n["id"] == nid)
+    assert node["data"]["config"] == {"modelId": "gpt-image-2"}
+    assert "promptSlots" not in node["data"]["config"]
+
+
+async def test_canvas_group_canon_and_custom_prompts_roundtrip(mem_db) -> None:
+    """Из канваса в группу и обратно: канон важнее legacy-слотов, свои тексты
+    (meta.custom_prompts) переезжают вместе с нодами."""
+    async with mem_db() as session:
+        project = await _mk_project(session)
+        meta = dict(project.meta)
+        cg = dict(meta["canvas_graph"])
+        nodes = [dict(n) for n in cg["nodes"]]
+        edges = [dict(e) for e in cg["edges"]]
+        nodes.append(
+            {
+                "id": "n_g1",
+                "type": "excel_gpt",
+                "position": {"x": 1500.0, "y": 200.0},
+                "data": {
+                    "label": "GPT A",
+                    "config": {"promptSlots": {"main": "legacy_main", "style": "old_style"}},
+                },
+            }
+        )
+        nodes.append(
+            {
+                "id": "n_g2",
+                "type": "excel_gpt",
+                "position": {"x": 1790.0, "y": 200.0},
+                "data": {"label": "GPT B"},
+            }
+        )
+        edges = [e for e in edges if e["id"] != "e_3"]
+        edges += [
+            {"id": "e_3a", "source": "n_split", "target": "n_g1"},
+            {"id": "e_3b", "source": "n_g1", "target": "n_g2"},
+            {"id": "e_3c", "source": "n_g2", "target": "n_hero"},
+        ]
+        cg["nodes"] = nodes
+        cg["edges"] = edges
+        meta["canvas_graph"] = cg
+        meta["prompt_slot_variants"] = {"n_g1": {"main": "canon_main", "style": "warhamer"}}
+        meta["custom_prompts"] = {"n_g1": "Свой текст промта"}
+        project.meta = meta
+        await session.commit()
+
+        group = await group_from_canvas(
+            session,
+            project,
+            ["n_g1", "n_g2"],
+            title="Канонная связка",
+            category="enrich",
+        )
+
+    by_key = {s.local_key: s for s in group.nodes}
+    assert by_key["n_g1"].prompt_variant == "canon_main"
+    assert by_key["n_g1"].prompt_slots == {"style": "warhamer"}
+    assert by_key["n_g1"].custom_prompt == "Свой текст промта"
+    raw = ng._group_file(group.group_id).read_text(encoding="utf-8")
+    assert "promptSlots" not in raw
+    assert "prompt_slots" in raw
+
+    async with mem_db() as session:
+        other = await _mk_project(session)
+        res = await insert_node_group(session, other, group.group_id)
+
+    nid = res["nodes"][0]
+    assert other.meta["prompt_slot_variants"][nid] == {"main": "canon_main", "style": "warhamer"}
+    assert other.meta["custom_prompts"][nid] == "Свой текст промта"
+    node = next(n for n in other.meta["canvas_graph"]["nodes"] if n["id"] == nid)
+    assert "promptSlots" not in (node["data"].get("config") or {})

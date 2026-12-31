@@ -1,6 +1,7 @@
 "use client";
 import {useEffect, useState} from "react";
 import {http} from "@/lib/api";
+import {useT} from "@/i18n/provider";
 import {cn} from "@/lib/utils";
 
 interface SpendState {
@@ -14,12 +15,7 @@ interface ProviderTask {
   submitted_at: string; updated_at?: string; est_credits: number | null; est_usd: number | null; events: number; note?: string;
 }
 
-const runLabel = (r: SpendRun) =>
-  `${(r.created_at ?? "").slice(0, 16).replace("T", " ") || "время неизвестно"} · ${r.run_id.slice(0, 8)} · ${r.group_id} · ${
-    r.enabled ? (r.held ? "на паузе" : "идёт") : "закрыт"} · ${usd(r.run_spent)}`;
-
 const usd = (v: number | null) => (v === null ? "—" : `$${v.toFixed(2)}`);
-const cap = (v: number) => (v > 0 ? `$${v.toFixed(2)}` : "без лимита");
 
 const TASK_STATUS_RU: Record<string, string> = {
   submitted: "отправлена", pending: "в ожидании", waiting: "в ожидании", queuing: "в очереди", generating: "генерируется",
@@ -34,19 +30,21 @@ export function capState(spent: number | null, limit: number): {pct: number | nu
 }
 
 function Row({label, spent, limit}: {label: string; spent: number | null; limit: number}) {
+  const t = useT("orch-extra");
   const {pct, level} = capState(spent, limit);
   const left = spent !== null && limit > 0 ? limit - spent : null;
+  const limitText = limit > 0 ? usd(limit) : t("без лимита");
   return (
     <li className="space-y-0.5">
       <div className="flex flex-wrap justify-between gap-x-3">
-        <span>{label}: {usd(spent)} из {cap(limit)}</span>
+        <span>{t("{label}: {spent} из {limit}", {label, spent: usd(spent), limit: limitText})}</span>
         <span className={cn("text-white/50", level === "warn" && "text-amber-200", level === "over" && "text-red-300")}>
-          {level === "over" ? `лимит превышен на ${usd(-(left as number))}` : left !== null ? `осталось ${usd(left)}` : ""}
+          {level === "over" ? t("лимит превышен на {amount}", {amount: usd(-(left as number))}) : left !== null ? t("осталось {amount}", {amount: usd(left)}) : ""}
           {pct !== null ? ` · ${Math.round(pct)}%` : ""}
         </span>
       </div>
       {pct !== null && (
-        <div role="progressbar" aria-label={`Расход: ${label}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round(pct))}
+        <div role="progressbar" aria-label={t("Расход: {label}", {label})} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round(pct))}
           className="h-1.5 overflow-hidden rounded bg-white/10">
           <div className={cn("h-full", level === "over" ? "bg-red-400/80" : level === "warn" ? "bg-amber-300/80" : "bg-sky-300/70")}
             style={{width: `${Math.min(100, pct)}%`}}/>
@@ -57,11 +55,21 @@ function Row({label, spent, limit}: {label: string; spent: number | null; limit:
 }
 
 export function SpendSection({projectId}: {projectId: number | null}) {
+  const t = useT("orch-extra");
   const project = projectId ?? 0;
   const [state, setState] = useState<SpendState | null>(null);
   const [tasks, setTasks] = useState<ProviderTask[] | null>(null);
   const [error, setError] = useState(false);
   const [pickedRun, setPickedRun] = useState("");
+
+  const runLabel = (r: SpendRun) =>
+    t("{when} · {run} · {group} · {state} · {cost}", {
+      when: (r.created_at ?? "").slice(0, 16).replace("T", " ") || t("время неизвестно"),
+      run: r.run_id.slice(0, 8),
+      group: r.group_id,
+      state: r.enabled ? (r.held ? t("на паузе") : t("идёт")) : t("закрыт"),
+      cost: usd(r.run_spent),
+    });
 
   useEffect(() => { setPickedRun(""); }, [project]);
 
@@ -89,38 +97,38 @@ export function SpendSection({projectId}: {projectId: number | null}) {
 
   return (
     <section data-testid="spend-panel" className="mt-3 rounded border border-white/10 p-2 space-y-1.5 text-xs text-white/80">
-      <h4>Расходы надзорного слоя (локальный учёт)</h4>
-      {error && <p className="text-amber-200">Данные о расходах недоступны.</p>}
+      <h4>{t("Расходы надзорного слоя (локальный учёт)")}</h4>
+      {error && <p className="text-amber-200">{t("Данные о расходах недоступны.")}</p>}
       {state && (
         <ul className="space-y-1.5 text-white/70">
-          <Row label="Сегодня (все проекты)" spent={state.daily_spent} limit={state.caps.daily}/>
-          <Row label="Проект" spent={state.project_spent} limit={state.caps.project}/>
-          <Row label={state.run_id ? `Запуск ${state.run_id.slice(0, 8)}` : "Запуск"} spent={state.run_spent} limit={state.caps.run}/>
+          <Row label={t("Сегодня (все проекты)")} spent={state.daily_spent} limit={state.caps.daily}/>
+          <Row label={t("Проект")} spent={state.project_spent} limit={state.caps.project}/>
+          <Row label={state.run_id ? t("Запуск {id}", {id: state.run_id.slice(0, 8)}) : t("Запуск")} spent={state.run_spent} limit={state.caps.run}/>
         </ul>
       )}
       {state?.runs && state.runs.length > 0 && (
-        <label className="flex flex-wrap items-center gap-2 text-white/60">Запуск
-          <select aria-label="Запуск для расчёта расхода" value={state.run_id ?? ""} onChange={(e) => setPickedRun(e.target.value)}
+        <label className="flex flex-wrap items-center gap-2 text-white/60">{t("Запуск")}
+          <select aria-label={t("Запуск для расчёта расхода")} value={state.run_id ?? ""} onChange={(e) => setPickedRun(e.target.value)}
             className="max-w-full rounded border border-white/15 bg-[#161616] p-1">
-            {!state.run_id && <option value="">не выбран</option>}
+            {!state.run_id && <option value="">{t("не выбран")}</option>}
             {state.runs.map((r) => <option key={r.run_id} value={r.run_id}>{runLabel(r)}</option>)}
           </select>
         </label>
       )}
-      {state && !state.run_id && <p className="text-white/45">Нет активного управляемого запуска: расход запуска не считается.{state.runs?.length ? " Выберите прошлый запуск, чтобы увидеть его расход." : ""}</p>}
-      {state && <p className="text-white/40">Лимит 0 означает «без лимита». Превышение лимита блокирует новые платные запросы до отправки.</p>}
+      {state && !state.run_id && <p className="text-white/45">{t("Нет активного управляемого запуска: расход запуска не считается.")}{state.runs?.length ? <>{" "}{t("Выберите прошлый запуск, чтобы увидеть его расход.")}</> : null}</p>}
+      {state && <p className="text-white/40">{t("Лимит 0 означает «без лимита». Превышение лимита блокирует новые платные запросы до отправки.")}</p>}
       {tasks && (
         <details data-testid="provider-tasks">
-          <summary className="cursor-pointer text-white/55">Задачи провайдера медиа · {tasks.length}</summary>
-          {!tasks.length && <p className="mt-1 text-white/45">Задач пока нет.</p>}
+          <summary className="cursor-pointer text-white/55">{t("Задачи провайдера медиа · {n}", {n: tasks.length})}</summary>
+          {!tasks.length && <p className="mt-1 text-white/45">{t("Задач пока нет.")}</p>}
           <ul className="mt-1 space-y-1">
-            {tasks.map((t) => (
-              <li key={t.task_id} className="rounded border border-white/[0.08] p-1.5 break-words">
-                <p>{t.provider || "провайдер неизвестен"} · {t.model || "модель неизвестна"} · <span className="text-white/90">{taskStatus(t.status)}</span></p>
+            {tasks.map((task) => (
+              <li key={task.task_id} className="rounded border border-white/[0.08] p-1.5 break-words">
+                <p>{t(task.provider || "провайдер неизвестен")} · {t(task.model || "модель неизвестна")} · <span className="text-white/90">{t(taskStatus(task.status))}</span></p>
                 <p className="text-white/50">
-                  {t.key ? `${t.key} · ` : ""}{t.task_id} · событий: {t.events}
-                  {t.est_credits != null ? ` · оценка ${t.est_credits} кр.` : ""}{t.est_usd != null ? ` (~$${t.est_usd.toFixed(2)})` : ""}
-                  {t.updated_at ? ` · обновлено ${t.updated_at.slice(0, 19).replace("T", " ")}` : ""}
+                  {task.key ? `${task.key} · ` : ""}{task.task_id} · {t("событий: {n}", {n: task.events})}
+                  {task.est_credits != null ? <> · {t("оценка {n} кр.", {n: task.est_credits})}</> : ""}{task.est_usd != null ? ` (~$${task.est_usd.toFixed(2)})` : ""}
+                  {task.updated_at ? <> · {t("обновлено {when}", {when: task.updated_at.slice(0, 19).replace("T", " ")})}</> : ""}
                 </p>
               </li>
             ))}

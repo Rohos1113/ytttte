@@ -9,10 +9,14 @@ export const NODE_TO_STEP: Record<string, string> = {
   sd_assemble: "scene_asm",
   hero: "hero",
   items: "items",
+  locations: "loc",
+  // Metadata/UI only: the run button of these canvas-only nodes is intercepted
+  // in StudioWorkspace and goes to their own runner. Base steps stay untouched.
+  locations_light: "loc",
+  images_light: "img",
   backgrounds: "bg",
   excel_gpt: "excel_gpt",
   image_prompts: "img_pr",
-  locations: "loc",
   images: "img",
   animation_prompts: "anim_pr",
   videos: "video",

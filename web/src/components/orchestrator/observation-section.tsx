@@ -1,16 +1,18 @@
 "use client";
 
 import { useState } from "react";
+import { useT } from "@/i18n/provider";
 import { ManagedLaunchSection } from "./managed-launch-section";
 import { TelemetrySection } from "./telemetry-section";
 import { NodeCoverageSection } from "./node-coverage-section";
 import { MediaRecoverySection } from "./media-recovery-section";
 
 export function ObservationSection({ projectId }: { projectId: number | null }) {
+  const t = useT("orch-extra");
   const [, setExecution] = useState("");
 
   if (projectId == null) {
-    return <p className="text-xs text-white/50">Выберите проект в студии для наблюдения.</p>;
+    return <p className="text-xs text-white/50">{t("Выберите проект в студии для наблюдения.")}</p>;
   }
 
   return (

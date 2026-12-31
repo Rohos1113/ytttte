@@ -13,7 +13,7 @@ def test_positive_frame_render_keeps_visible_people_camera_objects_and_cardinal_
     shot["эмоции"] = "Наблюдатель спокоен; сын внимателен."
     shot["съемка"]["задача"] = "Показать стол и вход, сын смотрит на дверь."
     shot["съемка"]["начало"]["направление"] = "На север: стол и вход, южная дверь и северная перегородка."
-    value = compiler.build_card(shot, attrs, characters, location, TEMPLATE, metadata_only=True)["image_prompt_v2"]
+    value = compiler.build_card(shot, attrs, characters, location, TEMPLATE, metadata_only=True)["image_prompt"]
     assert value["status"] == "ready", value["reasons"]
     start = value["start"]
     text = start["prompt"]

@@ -13,6 +13,10 @@ _TEXT: dict[str, tuple[str, str]] = {
     # DeepSeek
     "deepseek-v4.1-flash": ("pay52_deepseek_key", "deepseek-v4.1-flash"),
     "deepseek-v4.1-flash-pay52": ("pay52_deepseek_key", "deepseek-v4.1-flash"),
+    # Qwen vision — отдельный ключ группы, изображения через Chat Completions.
+    "qwen3.8-flash": ("pay52_qwen_key", "qwen3.8-flash"),
+    "qwen3.8-flash-pay52": ("pay52_qwen_key", "qwen3.8-flash"),
+    "qwen3.8-omni-flash": ("pay52_qwen_key", "qwen3.8-flash"),
     # Kimi
     "kimi-k3.1-pro": ("pay52_kimi_key", "kimi-k3.1-pro"),
     "kimi-k3.1-pro-pay52": ("pay52_kimi_key", "kimi-k3.1-pro"),
@@ -67,17 +71,6 @@ _TEXT: dict[str, tuple[str, str]] = {
     "glm-5.3-flash": ("pay52_glm_key", "glm-5.3-flash"),
     "glm-5.3-flash-pay52": ("pay52_glm_key", "glm-5.3-flash"),
     "glm-5.2": ("pay52_glm_key", "glm-5.3"),
-    # Qwen (Alibaba, группа «千问»). На сайте каталога: qwen3.8-flash /
-    # qwen3.8-max / qwen4-max; «omni» у Qwen нет — это имя владельца для
-    # «мультимодальный flash», ведём на qwen3.8-flash.
-    "qwen3.8-flash": ("pay52_qwen_key", "qwen3.8-flash"),
-    "qwen3.8-flash-pay52": ("pay52_qwen_key", "qwen3.8-flash"),
-    "qwen3-8-flash": ("pay52_qwen_key", "qwen3.8-flash"),
-    "qwen3.8-omni-flash": ("pay52_qwen_key", "qwen3.8-flash"),
-    "qwen3.8-max": ("pay52_qwen_key", "qwen3.8-max"),
-    "qwen3.8-max-pay52": ("pay52_qwen_key", "qwen3.8-max"),
-    "qwen4-max": ("pay52_qwen_key", "qwen4-max"),
-    "qwen4-max-pay52": ("pay52_qwen_key", "qwen4-max"),
 }
 
 # Видео этих ключей не совпадает с kie/outsee id в пикере. Карта для явного вызова.
@@ -106,11 +99,10 @@ def _key(settings, field: str) -> str:
     if "claude" in field:
         # Fallback на любой настроенный ключ Клода
         return str(getattr(settings, "pay52_claude_low_key", "") or getattr(settings, "pay52_claude_high_key", "") or "").strip()
-    if "qwen" in field:
-        # У Qwen своя группа: чужой ключ релей отбивает «эта ключ не может модель».
-        return str(getattr(settings, "pay52_qwen_key", "") or "").strip()
     if "seedance" in field:
         return str(getattr(settings, "seedance_fast_key", "") or getattr(settings, "seedance_mini_key", "") or getattr(settings, "seedance_overseas_key", "") or "").strip()
+    if "qwen" in field:
+        return ""
     # Fallback на любой настроенный 52pay ключ
     return str(
         getattr(settings, "pay52_gpt_key", "")

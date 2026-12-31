@@ -24,6 +24,7 @@ import {
 } from "@/lib/node-prompts";
 import { nodeSupportsGptText } from "@/lib/gpt-text-steps";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 import { api } from "@/lib/api";
 import { stepCodeForNodeType } from "@/lib/node-step-map";
 import {
@@ -103,6 +104,7 @@ export function NodeVMenu({
 }) {
   const [mounted, setMounted] = useState(false);
   const [pos, setPos] = useState({ top: 0, left: 0 });
+  const t = useT("canvas");
   const isGptOp = isExcelGptNode(nodeType);
   const menuWidth = Math.max(
     220,
@@ -175,7 +177,7 @@ export function NodeVMenu({
     : "project.xlsx";
   const excelAttachmentTitle = isExcelGptNode(nodeType)
     ? excelGptAttachmentChipTitle(source)
-    : "Кадры";
+    : t("Кадры");
 
   if (!open || !mounted) return null;
 
@@ -208,7 +210,7 @@ export function NodeVMenu({
       <div className="rounded-2xl border border-white/12 bg-gradient-to-b from-[hsl(240_8%_9%/0.98)] to-[hsl(240_10%_5%/0.99)] p-3 shadow-2xl shadow-black/60 backdrop-blur-xl">
         <div className="sticky top-0 z-10 mb-2 flex items-center justify-between gap-2 rounded-lg bg-[hsl(240_8%_9%/0.95)] pb-1">
           <span className="text-[10px] font-semibold uppercase tracking-widest text-sky-300/90">
-            {isGptOp ? "ИИ-редактор сцен" : "Меню ноды"}
+            {isGptOp ? t("ИИ-редактор сцен") : t("Меню ноды")}
           </span>
           <button
             type="button"
@@ -219,7 +221,7 @@ export function NodeVMenu({
               e.preventDefault();
               onClose();
             }}
-            title="Закрыть (Esc / клик снаружи)"
+            title={t("Закрыть (Esc / клик снаружи)")}
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -253,10 +255,10 @@ export function NodeVMenu({
               <MessageSquareText className="mt-0.5 h-4 w-4 shrink-0 text-violet-300" />
               <span className="min-w-0">
                 <span className="block text-[11px] font-semibold text-violet-50">
-                  Сопроводительный текст
+                  {t("Сопроводительный текст")}
                 </span>
                 <span className="mt-0.5 block text-[9px] leading-snug text-muted-foreground">
-                  Прилагаемое сообщение в диалог GPT — отдельно от файла мастер-промта
+                  {t("Прилагаемое сообщение в диалог GPT — отдельно от файла мастер-промта")}
                 </span>
               </span>
             </button>
@@ -267,7 +269,7 @@ export function NodeVMenu({
         {isGptOp && projectId != null ? (
           <div className="mb-3 rounded-xl border border-sky-400/30 bg-sky-500/[0.08] p-2">
             <p className="mb-1 px-1 text-[10px] font-semibold uppercase tracking-widest text-sky-300">
-              Пульт оператора — роли и файлы
+              {t("Пульт оператора — роли и файлы")}
             </p>
             <GptOperatorMenuPanel
               projectId={projectId}
@@ -282,9 +284,9 @@ export function NodeVMenu({
 
         <div className="mb-2 flex items-center justify-between gap-2">
           <span className="text-[10px] font-semibold uppercase tracking-widest text-amber-400/90">
-            Мастер-промты
+            {t("Мастер-промты")}
           </span>
-          <span className="text-[9px] text-muted-foreground">{menuSlots.length} шт.</span>
+          <span className="text-[9px] text-muted-foreground">{t("{n} шт.", { n: menuSlots.length })}</span>
         </div>
 
         {menuSlots.length > 0 ? (
@@ -341,14 +343,14 @@ export function NodeVMenu({
                         ? isExcelGptNode(nodeType)
                           ? excelAttachmentName
                           : "project.xlsx"
-                        : slotKindLabel(slot.kind)}
+                        : slotKindLabel(slot.kind, t)}
                     </span>
                   </button>
                   {isCustomPromptSlot(slot) && slot.kind !== "excel" && (
                     <button
                       type="button"
                       className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full border border-white/20 bg-destructive/90 text-white shadow"
-                      title="Удалить промт"
+                      title={t("Удалить промт")}
                       onClick={(e) => {
                         e.stopPropagation();
                         onRemovePrompt(slot);
@@ -369,23 +371,23 @@ export function NodeVMenu({
                   onAddPrompt();
                 }}
                 className="flex h-[72px] w-[52px] shrink-0 flex-col items-center justify-center rounded-xl border border-dashed border-white/15 text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary"
-                title="Добавить промт"
+                title={t("Добавить промт")}
               >
                 <Plus className="h-4 w-4" />
-                <span className="mt-1 text-[8px]">ещё</span>
+                <span className="mt-1 text-[8px]">{t("ещё")}</span>
               </button>
             </div>
           </div>
         ) : (
           <p className="mb-3 text-[10px] text-muted-foreground">
-            Для этой ноды нет файловых мастер-промтов.
+            {t("Для этой ноды нет файловых мастер-промтов.")}
           </p>
         )}
 
         {outboundFiles.length > 0 && !isExcelGptNode(nodeType) && (
           <div className="mb-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
             <span className="text-[9px] font-semibold uppercase tracking-widest text-muted-foreground">
-              Отправляемые файлы
+              {t("Отправляемые файлы")}
             </span>
             <ul className="mt-1.5 space-y-0.5">
               {outboundFiles.map((f) => (
@@ -398,26 +400,26 @@ export function NodeVMenu({
         )}
 
         <div className="grid grid-cols-2 gap-1 border-t border-white/8 pt-2">
-          <MenuAction icon={Play} label="Запустить шаг" onClick={onRunNode} />
+          <MenuAction icon={Play} label={t("Запустить шаг")} onClick={onRunNode} />
           {hasAssets && onOpenAssets && (
-            <MenuAction icon={Eye} label="Файлы и превью" onClick={onOpenAssets} />
+            <MenuAction icon={Eye} label={t("Файлы и превью")} onClick={onOpenAssets} />
           )}
           {excelSlot != null && projectId != null && (
             <MenuAction
               icon={FileSpreadsheet}
-              label="Таблица кадров"
+              label={t("Таблица кадров")}
               onClick={() => openPromptSlot(excelSlot, onClose, onSelectPrompt)}
             />
           )}
-          <MenuAction icon={Unlink} label="Открепить связи" onClick={onDetachNode} />
+          <MenuAction icon={Unlink} label={t("Открепить связи")} onClick={onDetachNode} />
           <MenuAction
             icon={Ban}
-            label={disabled ? "Включить ноду" : "Отключить ноду"}
+            label={disabled ? t("Включить ноду") : t("Отключить ноду")}
             onClick={onToggleDisable}
           />
           <MenuAction
             icon={Trash2}
-            label="Удалить ноду"
+            label={t("Удалить ноду")}
             onClick={onDeleteNode}
             destructive
           />
@@ -465,11 +467,11 @@ function MenuAction({
   );
 }
 
-function slotKindLabel(kind: NodePromptSlot["kind"]): string {
-  if (kind === "gpt") return "файл .md";
-  if (kind === "text") return "текст GPT";
+function slotKindLabel(kind: NodePromptSlot["kind"], t: ReturnType<typeof useT>): string {
+  if (kind === "gpt") return t("файл .md");
+  if (kind === "text") return t("текст GPT");
   if (kind === "excel") return "project.xlsx";
   if (kind === "blocks") return "outsee";
-  if (kind === "frame_prompts") return "кадры";
+  if (kind === "frame_prompts") return t("кадры");
   return kind;
 }

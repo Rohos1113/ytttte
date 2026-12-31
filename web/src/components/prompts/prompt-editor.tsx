@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/sheet";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
+import { useFormat, useT } from "@/i18n/provider";
 
 const PROMPT_LABELS: Record<string, string> = {
   PLAN_SHORTS: "План",
@@ -29,6 +30,7 @@ const PROMPT_LABELS: Record<string, string> = {
 };
 
 export function PromptEditor({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
+  const tr = useT("prompts");
   const prompts = useQuery({
     queryKey: ["prompts"],
     queryFn: api.listPrompts,
@@ -51,12 +53,10 @@ export function PromptEditor({ open, onOpenChange }: { open: boolean; onOpenChan
         <SheetHeader>
           <SheetTitle className="flex items-center gap-2">
             <KeyRound className="h-3.5 w-3.5 text-primary" />
-            Мастер-промты
+            {tr("Мастер-промты")}
           </SheetTitle>
           <SheetDescription>
-            Шаблоны для ChatGPT-шагов. Подставляются в каждый шаг через
-            переменные. Изменения применяются к новым проектам — старые остаются
-            на своих snapshot'ах.
+            {tr("Шаблоны для ChatGPT-шагов. Подставляются в каждый шаг через переменные. Изменения применяются к новым проектам — старые остаются на своих snapshot'ах.")}
           </SheetDescription>
         </SheetHeader>
 
@@ -84,7 +84,7 @@ export function PromptEditor({ open, onOpenChange }: { open: boolean; onOpenChan
                     )}
                   >
                     <span className="font-medium">
-                      {PROMPT_LABELS[key] ?? key}
+                      {tr(PROMPT_LABELS[key] ?? key)}
                     </span>
                     <span className="font-mono text-[9px] text-muted-foreground">
                       {key} · v{latest.version}
@@ -100,7 +100,7 @@ export function PromptEditor({ open, onOpenChange }: { open: boolean; onOpenChan
               <PromptEditorPanel prompt={active} />
             ) : (
               <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-                Выбери промт слева.
+                {tr("Выбери промт слева.")}
               </div>
             )}
           </div>
@@ -112,6 +112,8 @@ export function PromptEditor({ open, onOpenChange }: { open: boolean; onOpenChan
 
 function PromptEditorPanel({ prompt }: { prompt: PromptDTO }) {
   const qc = useQueryClient();
+  const tr = useT("prompts");
+  const fmt = useFormat();
   const [text, setText] = useState(prompt.text);
 
   useEffect(() => {
@@ -123,10 +125,10 @@ function PromptEditorPanel({ prompt }: { prompt: PromptDTO }) {
   const save = useMutation({
     mutationFn: () => api.patchPrompt(prompt.id, { text }),
     onSuccess: () => {
-      toast.success(`Промт «${prompt.key}» сохранён`);
+      toast.success(tr("Промт «{key}» сохранён", { key: prompt.key }));
       qc.invalidateQueries({ queryKey: ["prompts"] });
     },
-    onError: (e) => toast.error(`Не сохранилось: ${String(e)}`),
+    onError: (e) => toast.error(tr("Не сохранилось: {error}", { error: String(e) })),
   });
 
   return (
@@ -134,13 +136,13 @@ function PromptEditorPanel({ prompt }: { prompt: PromptDTO }) {
       <div className="flex shrink-0 items-center justify-between border-b border-border bg-muted/30 px-4 py-2">
         <div className="flex items-center gap-2">
           <span className="text-sm font-medium">
-            {PROMPT_LABELS[prompt.key] ?? prompt.key}
+            {tr(PROMPT_LABELS[prompt.key] ?? prompt.key)}
           </span>
           <Badge variant={prompt.active ? "success" : "muted"} className="h-4 px-1.5 text-[9px]">
             {prompt.active ? "active" : "inactive"}
           </Badge>
           <span className="font-mono text-[10px] text-muted-foreground">
-            v{prompt.version} · {text.length.toLocaleString("ru-RU")} симв.
+            v{prompt.version} · {fmt.number(text.length)} {tr("симв.")}
           </span>
         </div>
         <Button
@@ -154,7 +156,7 @@ function PromptEditorPanel({ prompt }: { prompt: PromptDTO }) {
           ) : (
             <Save className="h-3 w-3" />
           )}
-          Сохранить
+          {tr("Сохранить")}
         </Button>
       </div>
       <textarea

@@ -339,7 +339,7 @@ def failed_insert_count() -> int:
 
 
 @asynccontextmanager
-async def media_call(
+async def _recorded_media_call(
     provider: str,
     kind: str,
     *,
@@ -387,6 +387,31 @@ async def media_call(
         project_id=project_id,
         variant=info.variant,
     )
+
+
+@asynccontextmanager
+async def media_call(
+    provider: str,
+    kind: str,
+    *,
+    model: str = "",
+    units: float = 0.0,
+    unit: str = "",
+    variant: str = "",
+    project_id: int | None = None,
+) -> AsyncIterator[MediaCallInfo]:
+    """Share a project slot across image/video providers, then record the actual call."""
+    from app.services.media_limiter import acquire_project_media_slot
+
+    ctx_project, _ = _accounting()
+    pid = project_id if project_id is not None else ctx_project
+    limited_project = pid if kind in {"image", "video"} else None
+    async with acquire_project_media_slot(limited_project):
+        async with _recorded_media_call(
+            provider, kind, model=model, units=units, unit=unit,
+            variant=variant, project_id=project_id,
+        ) as info:
+            yield info
 
 
 async def totals(project_id: int, session: Any = None) -> dict[str, object]:

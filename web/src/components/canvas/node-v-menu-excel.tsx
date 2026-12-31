@@ -11,6 +11,7 @@ import {
   xlsxRowsWithContent,
 } from "@/lib/xlsx-sheets";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 /** Компактное превью таблицы под чипами «Мастер-промты». */
 export function NodeVMenuExcelPreview({
@@ -26,6 +27,7 @@ export function NodeVMenuExcelPreview({
   nodeType: string;
   onOpen: () => void;
 }) {
+  const t = useT("canvas");
   const project = useQuery({
     queryKey: ["project", projectId],
     queryFn: () => api.getProject(projectId),
@@ -107,7 +109,7 @@ export function NodeVMenuExcelPreview({
           <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-400" />
           <span className="text-[10px] font-medium text-emerald-200">
             {sheet
-              ? `Лист «${sheet}»`
+              ? t("Лист «{sheet}»", { sheet })
               : sheetsMeta.data?.xlsx_snapshot || "project.xlsx"}
           </span>
           {truncated ? (
@@ -152,12 +154,12 @@ export function NodeVMenuExcelPreview({
         )}
 
         {sheetEmpty && (
-          <p className="text-[9px] text-muted-foreground">Лист „{sheet}" пуст</p>
+          <p className="text-[9px] text-muted-foreground">{t("Лист „{sheet}\" пуст", { sheet })}</p>
         )}
 
         {!loading && rowsWithIndex.length === 0 && !planText && !sheetEmpty && (
           <p className="text-[9px] text-muted-foreground">
-            {hasFile ? "Шаблон Excel — нажмите для просмотра" : "Файл создаётся при открытии"}
+            {hasFile ? t("Шаблон Excel — нажмите для просмотра") : t("Файл создаётся при открытии")}
           </p>
         )}
       </button>
@@ -188,7 +190,7 @@ export function NodeVMenuExcelPreview({
             onOpen();
           }}
         >
-          Открыть полностью
+          {t("Открыть полностью")}
         </button>
       )}
     </div>

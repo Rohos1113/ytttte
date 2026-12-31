@@ -1,12 +1,6 @@
 "use client";
 
-/**
- * Механики проверки: каждая привязана к своему куску промта.
- *
- * Клик по названию — реальный текст правила (его можно поправить), три реакции
- * на ошибку: красное «критич», жёлтое «внимание», белое «игнор». Выключенная или
- * игнорируемая механика целиком исчезает из промта. Свои правила добавляются тут же.
- */
+/** Общие настройки правил проверки и минимальной оценки 0..100. */
 
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -20,47 +14,38 @@ import type {
   NodeCheckPromptResponse,
   NodeCheckResponse,
   NodeCheckScope,
-  NodeCheckSeverity,
 } from "@/lib/types";
 import { errorMessageFromUnknown } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
-const SEVERITIES: { id: NodeCheckSeverity; label: string; title: string; className: string; active: string }[] = [
-  {
-    id: "critical",
-    label: "критич",
-    title: "Критическая ошибка — картинка провальная (красное)",
-    className: "border-red-500/30 text-red-300/80 hover:bg-red-500/10",
-    active: "border-red-400/70 bg-red-500/25 text-red-100",
-  },
-  {
-    id: "attention",
-    label: "внимание",
-    title: "Требует внимания — замечание в списке, но не провал (жёлтое)",
-    className: "border-amber-500/30 text-amber-300/80 hover:bg-amber-500/10",
-    active: "border-amber-400/70 bg-amber-500/25 text-amber-100",
-  },
-  {
-    id: "ignore",
-    label: "игнор",
-    title: "Игнорировать — правила нет в промте совсем (белое)",
-    className: "border-white/20 text-white/50 hover:bg-white/10",
-    active: "border-white/60 bg-white/20 text-white",
-  },
-];
-
-function severityOf(item: NodeCheckMechanic): NodeCheckSeverity {
-  return item.severity;
+function ThresholdInput({ value, disabled, label, onSave }: {
+  value: number; disabled?: boolean; label: string; onSave: (value: number) => void;
+}) {
+  const t = useT("studio");
+  const [draft, setDraft] = useState(String(value));
+  return <input type="number" min={0} max={100} step={1} inputMode="numeric"
+    aria-label={label} title={t("Минимальная оценка 0–100")} disabled={disabled}
+    value={draft} onChange={(event) => setDraft(event.target.value)}
+    onBlur={() => {
+      const next = draft.trim() && Number.isFinite(Number(draft))
+        ? Math.min(100, Math.max(0, Math.round(Number(draft)))) : value;
+      setDraft(String(next));
+      if (next !== value) onSave(next);
+    }}
+    onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
+    className="h-6 w-14 rounded border border-white/25 bg-black/40 px-1 text-center text-[11px] disabled:opacity-50" />;
 }
 
 export function MechanicsSettings({ projectId, scope }: { projectId: number; scope: NodeCheckScope }) {
+  const t = useT("studio");
   const queryClient = useQueryClient();
   const [ruleOpen, setRuleOpen] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [adding, setAdding] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [newRule, setNewRule] = useState("");
-  const [newSeverity, setNewSeverity] = useState<NodeCheckSeverity>("critical");
+  const [newThreshold, setNewThreshold] = useState(80);
 
   const checkQ = useQuery<NodeCheckResponse>({
     queryKey: ["node-check", projectId, scope],
@@ -74,6 +59,8 @@ export function MechanicsSettings({ projectId, scope }: { projectId: number; sco
     mutationFn: (patch: Record<string, unknown>) => api.saveNodeCheckSettings(projectId, scope, patch),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["node-check", projectId, scope] });
+      void queryClient.invalidateQueries({ queryKey: ["node-check-settings", projectId, scope] });
+      void queryClient.invalidateQueries({ queryKey: ["node-check-prompt", projectId, scope] });
     },
     onError: (error) => toast.error(errorMessageFromUnknown(error)),
   });
@@ -83,13 +70,14 @@ export function MechanicsSettings({ projectId, scope }: { projectId: number; sco
       id: item.id,
       title: item.title,
       rule: item.rule,
-      severity: severityOf(item),
+      threshold: item.threshold ?? 80,
     }));
 
-  const setSeverity = (item: NodeCheckMechanic, severity: NodeCheckSeverity) => {
-    const next: Record<string, NodeCheckSeverity> = {};
-    for (const mech of mechanics) next[mech.id] = mech.id === item.id ? severity : mech.severity;
-    saveSettings.mutate({ severity: next });
+  const setThreshold = (item: NodeCheckMechanic, threshold: number) => {
+    saveSettings.mutate({ thresholds: { [item.id]: threshold } });
+  };
+  const setEnabled = (item: NodeCheckMechanic, enabled: boolean) => {
+    saveSettings.mutate({ mechanics: { [item.id]: enabled } });
   };
 
   const saveRule = (item: NodeCheckMechanic, text: string) => {
@@ -97,12 +85,12 @@ export function MechanicsSettings({ projectId, scope }: { projectId: number; sco
       const next = customPayload(customItems).map((entry) =>
         entry.id === item.id ? { ...entry, rule: text } : entry,
       );
-      saveSettings.mutate({ custom_mechanics: next }, { onSuccess: () => toast.success("Текст правила сохранён") });
+      saveSettings.mutate({ custom_mechanics: next }, { onSuccess: () => toast.success(t("Текст правила сохранён")) });
       return;
     }
     saveSettings.mutate(
       { rule_texts: { [item.id]: text } },
-      { onSuccess: () => toast.success("Текст правила сохранён") },
+      { onSuccess: () => toast.success(t("Текст правила сохранён")) },
     );
   };
 
@@ -113,7 +101,7 @@ export function MechanicsSettings({ projectId, scope }: { projectId: number; sco
       {
         onSuccess: () => {
           setDraft(item.hint);
-          toast.success("Вернул исходный текст");
+          toast.success(t("Вернул исходный текст"));
         },
       },
     );
@@ -123,21 +111,21 @@ export function MechanicsSettings({ projectId, scope }: { projectId: number; sco
     const title = newTitle.trim();
     const rule = newRule.trim();
     if (!title || !rule) {
-      toast.error("Нужны название и текст правила");
+      toast.error(t("Нужны название и текст правила"));
       return;
     }
     const next: NodeCheckCustomMechanic[] = [
       ...customPayload(customItems),
-      { title, rule, severity: newSeverity },
+      { title, rule, threshold: newThreshold },
     ];
     saveSettings.mutate(
       { custom_mechanics: next },
       {
         onSuccess: () => {
-          toast.success("Правило добавлено — оно уже в промте проверки");
+          toast.success(t("Правило добавлено — оно уже в промте проверки"));
           setNewTitle("");
           setNewRule("");
-          setNewSeverity("critical");
+          setNewThreshold(80);
           setAdding(false);
         },
       },
@@ -146,13 +134,13 @@ export function MechanicsSettings({ projectId, scope }: { projectId: number; sco
 
   const removeRule = (item: NodeCheckMechanic) => {
     const next = customPayload(customItems).filter((entry) => entry.id !== item.id);
-    saveSettings.mutate({ custom_mechanics: next }, { onSuccess: () => toast.success("Правило удалено") });
+    saveSettings.mutate({ custom_mechanics: next }, { onSuccess: () => toast.success(t("Правило удалено")) });
   };
 
   if (checkQ.isLoading) {
     return (
       <p className="flex items-center gap-1 text-[11px] text-muted-foreground">
-        <Loader2 className="h-3 w-3 animate-spin" /> загружаю правила
+        <Loader2 className="h-3 w-3 animate-spin" /> {t("загружаю правила")}
       </p>
     );
   }
@@ -170,28 +158,22 @@ export function MechanicsSettings({ projectId, scope }: { projectId: number; sco
 
   return (
     <div className="flex flex-col gap-1.5">
+      <p className="text-[10px] text-muted-foreground">{t("Если оценка включённой механики ниже порога, будет перегенерация до лимита циклов (в режиме «с перегенерацией»). Порог по умолчанию — 80/100.")}</p>
       {groups.map((group) => (
         <div key={group.title} className="flex flex-col gap-1">
-          <p className="text-[10px] uppercase tracking-wide text-muted-foreground">{group.title}</p>
+          <p className="text-[10px] uppercase tracking-wide text-muted-foreground">{t(group.title)}</p>
           {group.items.map((item) => {
             const open = ruleOpen === item.id;
             return (
               <div
                 key={item.id}
-                className={cn(
-                  "rounded-lg border px-1.5 py-1",
-                  item.severity === "critical"
-                    ? "border-red-500/25 bg-red-500/[0.06]"
-                    : item.severity === "attention"
-                      ? "border-amber-500/25 bg-amber-500/[0.06]"
-                      : "border-white/15 bg-white/[0.03]",
-                )}
+                className={cn("rounded-lg border border-white/15 bg-white/[0.03] px-1.5 py-1", !item.enabled && "opacity-60")}
               >
                 <div className="flex items-start gap-1.5">
                   <button
                     type="button"
                     aria-expanded={open}
-                    title="Показать и поправить реальный текст правила"
+                    title={t("Показать и поправить реальный текст правила")}
                     className="flex min-w-0 flex-1 items-start gap-1 text-left text-[11px] font-medium leading-snug hover:text-white"
                     onClick={() => {
                       setRuleOpen(open ? null : item.id);
@@ -205,33 +187,23 @@ export function MechanicsSettings({ projectId, scope }: { projectId: number; sco
                     )}
                     <span className="min-w-0">
                       {item.title}
-                      {item.edited ? <span className="ml-1 text-[9px] text-amber-300">правлено</span> : null}
+                      {item.edited ? <span className="ml-1 text-[9px] text-amber-300">{t("правлено")}</span> : null}
                     </span>
                   </button>
-                  <div role="group" aria-label={`Реакция на ошибку «${item.title}»`} className="flex shrink-0 gap-0.5">
-                    {SEVERITIES.map((level) => (
-                      <button
-                        key={level.id}
-                        type="button"
-                        aria-pressed={item.severity === level.id}
-                        aria-label={`${item.title}: ${level.title}`}
-                        title={level.title}
-                        disabled={saveSettings.isPending}
-                        onClick={() => setSeverity(item, level.id)}
-                        className={cn(
-                          "h-5 rounded border px-1 text-[9px] leading-none transition-colors disabled:opacity-50",
-                          item.severity === level.id ? level.active : level.className,
-                        )}
-                      >
-                        {level.label}
-                      </button>
-                    ))}
-                  </div>
+                  <label className="flex shrink-0 items-center gap-1 text-[10px]">
+                    <input type="checkbox" checked={item.enabled} disabled={saveSettings.isPending}
+                      aria-label={t("Включить правило «{title}»", { title: item.title })}
+                      onChange={(event) => setEnabled(item, event.target.checked)} />
+                    {t("вкл.")}
+                  </label>
+                  <ThresholdInput key={`${item.id}:${item.threshold ?? 80}`} value={item.threshold ?? 80}
+                    label={t("Порог «{title}»", { title: item.title })} disabled={saveSettings.isPending}
+                    onSave={(value) => setThreshold(item, value)} />
                   {item.custom ? (
                     <button
                       type="button"
-                      aria-label={`Удалить правило «${item.title}»`}
-                      title="Удалить своё правило"
+                      aria-label={t("Удалить правило «{title}»", { title: item.title })}
+                      title={t("Удалить своё правило")}
                       className="shrink-0 text-white/35 hover:text-red-300"
                       disabled={saveSettings.isPending}
                       onClick={() => removeRule(item)}
@@ -246,7 +218,7 @@ export function MechanicsSettings({ projectId, scope }: { projectId: number; sco
                     <textarea
                       value={draft}
                       onChange={(event) => setDraft(event.target.value)}
-                      aria-label={`Текст правила «${item.title}»`}
+                      aria-label={t("Текст правила «{title}»", { title: item.title })}
                       className="h-28 w-full resize-none rounded border border-amber-400/40 bg-black/50 p-1.5 text-[10px] leading-snug text-white/90 outline-none"
                     />
                     <div className="flex items-center justify-end gap-1.5">
@@ -256,18 +228,18 @@ export function MechanicsSettings({ projectId, scope }: { projectId: number; sco
                         disabled={saveSettings.isPending || !draft.trim()}
                         onClick={() => saveRule(item, draft.trim())}
                       >
-                        Сохранить текст
+                        {t("Сохранить текст")}
                       </button>
                       {item.custom || item.edited ? (
                         <button
                           type="button"
-                          title={item.custom ? "Закрыть" : "Вернуть исходный текст"}
+                          title={item.custom ? t("Закрыть") : t("Вернуть исходный текст")}
                           className="flex h-5 items-center gap-1 rounded border border-border px-1.5 text-[10px] hover:bg-white/5"
                           disabled={saveSettings.isPending}
                           onClick={() => (item.custom ? setRuleOpen(null) : resetRule(item))}
                         >
                           <RotateCcw className="h-2.5 w-2.5" />
-                          {item.custom ? "закрыть" : "сброс"}
+                          {item.custom ? t("закрыть") : t("сброс")}
                         </button>
                       ) : null}
                     </div>
@@ -286,42 +258,28 @@ export function MechanicsSettings({ projectId, scope }: { projectId: number; sco
           <input
             value={newTitle}
             onChange={(event) => setNewTitle(event.target.value)}
-            placeholder="Название правила, например «Свет»"
-            aria-label="Название своего правила"
+            placeholder={t("Название правила, например «Свет»")}
+            aria-label={t("Название своего правила")}
             className="mb-1 h-6 w-full rounded border border-white/20 bg-black/50 px-1.5 text-[11px] text-white outline-none placeholder:text-white/35"
           />
           <textarea
             value={newRule}
             onChange={(event) => setNewRule(event.target.value)}
-            placeholder="Что проверять: текст правила, он уйдёт в промт как есть"
-            aria-label="Текст своего правила"
+            placeholder={t("Что проверять: текст правила, он уйдёт в промт как есть")}
+            aria-label={t("Текст своего правила")}
             className="h-20 w-full resize-none rounded border border-white/20 bg-black/50 p-1.5 text-[10px] leading-snug text-white outline-none placeholder:text-white/35"
           />
           <div className="mt-1 flex items-center gap-1">
-            <div role="group" aria-label="Реакция на ошибку для нового правила" className="flex gap-0.5">
-              {SEVERITIES.map((level) => (
-                <button
-                  key={level.id}
-                  type="button"
-                  aria-pressed={newSeverity === level.id}
-                  title={level.title}
-                  onClick={() => setNewSeverity(level.id)}
-                  className={cn(
-                    "h-5 rounded border px-1 text-[9px] leading-none",
-                    newSeverity === level.id ? level.active : level.className,
-                  )}
-                >
-                  {level.label}
-                </button>
-              ))}
-            </div>
+            <label className="flex items-center gap-1 text-[10px]">{t("Порог")}
+              <ThresholdInput key={newThreshold} value={newThreshold} label={t("Порог нового правила")} onSave={setNewThreshold} />
+            </label>
             <button
               type="button"
               className="ml-auto h-6 rounded border border-emerald-400/40 bg-emerald-500/15 px-2 text-[10px] text-emerald-100 hover:bg-emerald-500/25 disabled:opacity-50"
               disabled={saveSettings.isPending}
               onClick={addRule}
             >
-              Добавить
+              {t("Добавить")}
             </button>
             <button
               type="button"
@@ -332,7 +290,7 @@ export function MechanicsSettings({ projectId, scope }: { projectId: number; sco
                 setNewRule("");
               }}
             >
-              Отмена
+              {t("Отмена")}
             </button>
           </div>
         </div>
@@ -343,7 +301,7 @@ export function MechanicsSettings({ projectId, scope }: { projectId: number; sco
           onClick={() => setAdding(true)}
         >
           <Plus className="h-3 w-3" />
-          Добавить своё правило
+          {t("Добавить своё правило")}
         </button>
       )}
     </div>
@@ -351,6 +309,7 @@ export function MechanicsSettings({ projectId, scope }: { projectId: number; sco
 }
 
 export function CheckRulesEditor({ projectId, scope }: { projectId: number; scope: NodeCheckScope }) {
+  const t = useT("studio");
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
@@ -363,7 +322,7 @@ export function CheckRulesEditor({ projectId, scope }: { projectId: number; scop
   const saveRules = useMutation({
     mutationFn: (text: string) => api.saveNodeCheckPrompt(projectId, scope, { text }),
     onSuccess: () => {
-      toast.success("Правила проверки сохранены");
+      toast.success(t("Правила проверки сохранены"));
       setEditing(false);
       void queryClient.invalidateQueries({ queryKey: ["node-check-prompt", projectId, scope] });
     },
@@ -373,7 +332,7 @@ export function CheckRulesEditor({ projectId, scope }: { projectId: number; scop
   if (rulesQ.isLoading) {
     return (
       <p className="flex items-center gap-1 text-[11px] text-muted-foreground">
-        <Loader2 className="h-3 w-3 animate-spin" /> загружаю правила
+        <Loader2 className="h-3 w-3 animate-spin" /> {t("загружаю правила")}
       </p>
     );
   }
@@ -389,15 +348,14 @@ export function CheckRulesEditor({ projectId, scope }: { projectId: number; scop
         value={text}
         readOnly={!editing}
         onChange={(event) => setDraft(event.target.value)}
-        aria-label="Правила проверки"
+        aria-label={t("Правила проверки")}
         className={cn(
           "h-48 w-full resize-none rounded border bg-black/40 p-1.5 font-mono text-[10px] leading-snug outline-none",
           editing ? "border-amber-400/50 text-white/90" : "border-border text-white/60",
         )}
       />
       <p className="mt-1 text-[9px] leading-snug text-white/40">
-        Сейчас показан готовый промт с подставленными правилами. При правке открывается шаблон: место
-        вставки правил — {"{{MECHANICS}}"}.
+        {t("Сейчас показан готовый промт с подставленными правилами. При правке открывается шаблон: место вставки правил —")} {"{{MECHANICS}}"}.
       </p>
       <div className="mt-1 flex items-center justify-end gap-1.5">
         {editing ? (
@@ -408,7 +366,7 @@ export function CheckRulesEditor({ projectId, scope }: { projectId: number; scop
               disabled={saveRules.isPending}
               onClick={() => saveRules.mutate(text)}
             >
-              {saveRules.isPending ? "Сохраняю…" : "Сохранить правила"}
+              {saveRules.isPending ? t("Сохраняю…") : t("Сохранить правила")}
             </button>
             <button
               type="button"
@@ -418,7 +376,7 @@ export function CheckRulesEditor({ projectId, scope }: { projectId: number; scop
                 setDraft(null);
               }}
             >
-              Отмена
+              {t("Отмена")}
             </button>
           </>
         ) : (
@@ -431,7 +389,7 @@ export function CheckRulesEditor({ projectId, scope }: { projectId: number; scop
             }}
           >
             <Pencil className="h-3 w-3" />
-            Править правила
+            {t("Править правила")}
           </button>
         )}
       </div>

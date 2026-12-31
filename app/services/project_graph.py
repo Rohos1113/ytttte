@@ -105,7 +105,15 @@ class GraphError(ValueError):
 
 
 def all_node_types() -> set[str]:
-    return set(WORK_NODES) | set(HITL_NODE_TYPES) | set(CONFIG_NODE_TYPES) | {"excel_gpt", "excel_feed"}
+    from app.orchestrator.node_registry import CANVAS_NODE_TYPES
+
+    return (
+        set(WORK_NODES)
+        | set(HITL_NODE_TYPES)
+        | set(CONFIG_NODE_TYPES)
+        | set(CANVAS_NODE_TYPES)
+        | {"excel_gpt", "excel_feed"}
+    )
 
 
 # ── Чтение ───────────────────────────────────────────────────────────────
@@ -745,6 +753,9 @@ def normalize_graph(
             }
         )
     clean_nodes = assign_slot_indices(migrate_enrich_nodes(clean_nodes))
+    from app.services.node_edit import sanitize_media_node_models
+
+    sanitize_media_node_models(clean_nodes)
     clean_nodes = layout_graph(clean_nodes, clean_edges)
     check = validate_workflow_graph(clean_nodes, clean_edges)
     if check.get("edges"):

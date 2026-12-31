@@ -7,19 +7,20 @@ export type ProjectStatus =
   | "scene_designing" | "scene_agents_ready" | "scene_assembling" | "scene_design_ready"
   | "generating_hero" | "generating_items"
   | "enriching_1" | "enriching_2" | "enriching_3" | "enriching_4" | "enriching_5"
-  | "generating_locations" | "generating_image_prompts" | "generating_images"
+  | "generating_image_prompts" | "generating_images"
   | "generating_animation_prompts" | "generating_videos"
   | "generating_audio" | "generating_music" | "assembling" | "publishing"
   | "plan_ready" | "script_ready" | "frames_ready"
   | "hero_ready" | "items_ready"
   | "enrich_1_ready" | "enrich_2_ready" | "enrich_3_ready" | "enrich_4_ready" | "enrich_5_ready"
-  | "locations_ready" | "image_prompts_ready" | "images_ready" | "animation_prompts_ready"
+  | "image_prompts_ready" | "images_ready" | "animation_prompts_ready"
   | "videos_ready" | "audio_ready" | "music_ready"
   | "assembled" | "published" | "paused" | "failed";
 
 export type NodeType =
   | "plan" | "script" | "split" | "scene_design" | "sd_agent" | "sd_assemble"
-  | "hero" | "items" | "backgrounds" | "locations"
+  | "hero" | "items" | "backgrounds"
+  | "locations_light" | "images_light"
   | "enrich_1" | "enrich_2" | "enrich_3" | "enrich"
   | "image_prompts" | "images"
   | "animation_prompts" | "videos"
@@ -36,6 +37,7 @@ export interface ExcelHeroCharacter {
   clothes: string;
   char: string;
   rules: string;
+  size?: string;
   ref_ids: string[];
   prompt_name: string | null;
 }
@@ -93,12 +95,17 @@ export interface WorkflowDetail extends WorkflowSummary {
   meta: Record<string, unknown>;
 }
 
+/** Механика, для которой применима группа: v1 / v2 / обе. */
+export type GroupPipelineMode = "v1" | "v2" | "both";
+
 /** Группа нод (пресет канваса) из GET /api/node-groups. */
 export interface NodeGroupSummary {
   id: string;
   title: string;
   description: string;
   category: string;
+  /** Для какой механики группа: v1, v2 или both. */
+  pipeline_mode?: GroupPipelineMode;
   node_count: number;
   nodes: { key: string; label: string; type: string }[];
   default_after_type: string;
@@ -114,6 +121,8 @@ export interface NodeGroupDetail {
   title: string;
   description: string;
   category: string;
+  /** Для какой механики группа: v1, v2 или both. */
+  pipeline_mode?: GroupPipelineMode;
   builtin: boolean;
   updated_at?: string | null;
   default_after_type: string;
@@ -293,6 +302,26 @@ export interface MontageBoardParentRef {
   image_url: string | null;
 }
 
+/** Реф, реально указанный в Image 1…N промта кадра. */
+export interface MontageBoardUsedRef {
+  key: string;
+  kind: string;
+  code?: string;
+  name: string;
+  image_url?: string | null;
+  description?: string;
+  image_index?: number | null;
+  start_index?: number | null;
+  end_index?: number | null;
+  phases?: string[];
+  /** Где именно используется: шот и номер Image в START/END. */
+  usages?: {
+    shot_id: string;
+    start_index?: number | null;
+    end_index?: number | null;
+  }[];
+}
+
 /** Фон кадра: код локации (`f01`) и картинка `backgrounds/f01.png`. */
 export interface MontageBoardBackgroundRef {
   id: string;
@@ -388,11 +417,16 @@ export interface MontageBoardShot {
   закадр?: string;
   /** Still шота: images/<Sx-Ky>.png, пока файла нет — null. */
   image_url?: string | null;
+  /** END-кадр шота: images/<Sx-Ky>-END.png, пока файла нет — null. */
+  end_image_url?: string | null;
   /** Промт картинки шота из attrs["кадры"] — читается под кадром. */
   промт_картинки?: string;
+  /** END-промт доступен и до генерации / после удаления END PNG. */
+  промт_картинки_конец?: string;
   character_refs?: MontageBoardCharacterRef[];
   item_refs?: MontageBoardCharacterRef[];
   background_ref?: MontageBoardBackgroundRef | null;
+  used_refs?: MontageBoardUsedRef[];
 }
 
 export interface MontageBoardFrame {
@@ -414,6 +448,8 @@ export interface MontageBoardFrame {
   item_refs?: MontageBoardCharacterRef[];
   /** Рефы кадра, добавленные вручную с доски. */
   manual_refs?: MontageManualRef[];
+  /** Коды рефов, снятых чекбоксом в окне референсов (обратимо). */
+  hidden_refs?: string[];
   start_ts: number | null;
   end_ts: number | null;
   duration_seconds: number | null;
@@ -508,6 +544,8 @@ export interface MontageBoardFrame {
   shot_leftover?: boolean;
   /** Запланированные шоты кадра из attrs["кадры"]: колонка на каждый. */
   planned_shots?: MontageBoardShot[];
+  /** Все фактические рефы START/END-промтов шотов кадра. */
+  used_refs?: MontageBoardUsedRef[];
 }
 
 export interface MontageBoardMeta {
@@ -589,10 +627,6 @@ export interface MontageCheckFrameResult {
   cell: number | null;
   checked_at: string | null;
   regen_round: number;
-  /** Что автоматика сделала с кадром: пропустила, переделала или ждёт команды. */
-  action?: "skip" | "regenerated" | "wait" | null;
-  /** Промт, который агент вернул для перегенерации (этим кадр и переделали). */
-  regen_prompt?: string | null;
 }
 
 /** Версия картинки кадра в истории (активная или архивная). */
@@ -607,8 +641,6 @@ export interface MontageCheckHistoryItem {
   verdict: "pass" | "fail" | "unknown";
   problems: string[];
   active: boolean;
-  /** Обновлённый промт, с которым перегенерировали эту версию. */
-  regen_prompt?: string | null;
 }
 
 /** Фоновая джоба проверки картинок. */
@@ -631,22 +663,12 @@ export interface MontageCheckDTO {
   job: MontageCheckJob;
   frames: MontageCheckFrameResult[];
   history: MontageCheckHistoryItem[];
-  summary: {
-    total: number;
-    pass: number;
-    fail: number;
-    skip: number;
-    /** Кадры, которые ждут команды человека. */
-    wait?: number;
-    /** Кадры, которые автоматика уже переделала. */
-    regenerated?: number;
-  };
-  /** Итог последнего прогона (не накопленная meta). */
-  last_run?: Record<string, unknown> | null;
+  summary: { total: number; pass: number; fail: number; skip: number };
 }
 
+
 /** Нода, у которой есть проверка вердиктов по карточкам. */
-export type NodeCheckScope = "locations" | "heroes" | "backgrounds" | "frames";
+export type NodeCheckScope = "locations" | "heroes" | "backgrounds" | "frames" | "items";
 
 /** Фоновая джоба проверки карточек ноды. */
 export interface NodeCheckJob {
@@ -681,6 +703,24 @@ export interface NodeCheckCycleItem {
   missing?: boolean;
 }
 
+export interface NodeCheckMechanicScore {
+  id: string;
+  score: number;
+  reason: string;
+}
+
+export interface NodeCheckVariant {
+  id: string;
+  image_url: string | null;
+  path: string | null;
+  score_percent: number | null;
+  verdict: "pass" | "fail" | null;
+  mechanic_scores: NodeCheckMechanicScore[];
+  cycle: number | null;
+  selected: boolean;
+  best: boolean;
+}
+
 /** Вердикт проверки одной карточки (локация, персонаж, фон). */
 export interface NodeCheckUnit {
   key: string;
@@ -701,6 +741,13 @@ export interface NodeCheckUnit {
   cycle?: number | null;
   regen_round?: number | null;
   regen_prompt_used?: string | null;
+  score_percent?: number | null;
+  mechanic_scores?: NodeCheckMechanicScore[];
+  variants?: NodeCheckVariant[];
+  selected_variant_id?: string | null;
+  recommended_variant_id?: string | null;
+  best_variant_id?: string | null;
+  needs_variant_approval?: boolean;
 }
 
 /** Настройки проверки карточек ноды (GET/POST .../settings). */
@@ -717,6 +764,9 @@ export interface NodeCheckSettings {
   mechanics?: Record<string, boolean> | null;
   /** Реакция на ошибку по механике: id → critical / attention / ignore. */
   severity?: Record<string, NodeCheckSeverity> | null;
+  /** Минимальная оценка каждой включённой механики, 0..100; по умолчанию 80. */
+  thresholds?: Record<string, number> | null;
+  best_variant_mode?: "auto" | "confirm";
   /** Отредактированные тексты правил: id → текст (перекрывает дефолт). */
   rule_texts?: Record<string, string> | null;
   /** Свои правила, добавленные вручную. */
@@ -729,6 +779,7 @@ export interface NodeCheckCustomMechanic {
   title: string;
   rule: string;
   severity?: NodeCheckSeverity;
+  threshold?: number;
 }
 
 /** Три варианта реагирования на ошибку: красное, жёлтое, белое. */
@@ -744,8 +795,9 @@ export interface NodeCheckMechanic {
   hint: string;
   /** Реальный текст проверки — то, что уходит агенту. */
   rule: string;
-  severity: NodeCheckSeverity;
-  severity_title: string;
+  threshold: number;
+  severity?: NodeCheckSeverity;
+  severity_title?: string;
   enabled: boolean;
   /** Текст правила правил человек (а не дефолт). */
   edited: boolean;
@@ -783,6 +835,19 @@ export interface NodeCheckResponse {
   mechanics?: NodeCheckMechanic[];
 }
 
+/** Паспорт загрузки, с которым версия попала в историю. */
+export interface NodeCheckHistoryUpload {
+  upload_original_filename?: string | null;
+  upload_content_type?: string | null;
+  upload_id?: string | null;
+  request_id?: string | null;
+  uploaded_at?: string | null;
+  uploaded_by?: string | null;
+  upload_original_sha256?: string | null;
+  image_sha256?: string | null;
+  [key: string]: unknown;
+}
+
 /** Референс из истории версий ноды: артефакт или архивная копия файла. */
 export interface NodeCheckHistoryItem {
   unit_key: string;
@@ -806,6 +871,21 @@ export interface NodeCheckHistoryItem {
   checked_at?: string | null;
   /** Старая версия из <каталог>/history — уже не активна. */
   archived?: boolean;
+  /** Откуда версия: upload, generation, node_check, legacy и т. п. */
+  source?: string | null;
+  /** Паспорт загрузки: имя файла, request/upload id, время и автор. */
+  upload?: NodeCheckHistoryUpload | null;
+  /** Эта версия сейчас показана в ноде. */
+  active?: boolean;
+  /** Версию можно сделать текущей. */
+  selectable?: boolean;
+  /** SHA-256 содержимого файла. */
+  image_sha256?: string | null;
+  archived_reason?: string | null;
+  original_path?: string | null;
+  history_path?: string | null;
+  variant_id?: string | null;
+  artifact_id?: number | null;
 }
 
 /** Ответ `GET /api/projects/{id}/node-check/{scope}/history`. */
@@ -987,3 +1067,38 @@ export type BusEvent =
   | { type: "hitl_decided"; project_id: number; hitl_id: number; decision: string; kind: string }
   | { type: "log"; run_id: number; level: string; line: string }
   | (Record<string, unknown> & { type: string });
+
+/** Панель ноды «Озвучка»: голос и утверждение для персонажа. */
+export interface VoiceCastSpeaker {
+  code: string;
+  name: string;
+  look: string;
+  lines_count: number;
+  emotions: string[];
+  voice_id: string;
+  voice_name: string;
+  approved: boolean;
+  sample_url: string;
+  image_url: string;
+}
+
+/** Реплика сцены для панели озвучки. */
+export interface VoiceCastLine {
+  frame_number: number;
+  order: number;
+  speaker: string;
+  text: string;
+  emotion: string;
+}
+
+/** Ответ GET/PUT /api/projects/{id}/voice-cast. */
+export interface VoiceCastPayload {
+  project_id: number;
+  frames_total: number;
+  frames_with_speech: number;
+  lines_total: number;
+  speakers: VoiceCastSpeaker[];
+  status: { total: number; approved: number; missing: string[]; unapproved: string[]; ready: boolean };
+  lines: VoiceCastLine[];
+  applied?: number;
+}

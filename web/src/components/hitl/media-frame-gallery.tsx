@@ -13,15 +13,19 @@ import {
 } from "@/lib/hitl-visual-bulk";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { MediaGalleryCard, MediaGalleryGrid } from "./media-gallery-card";
+import { Badge } from "@/components/ui/badge";
 import { NodeCheckImageOverlay } from "@/components/studio/node-check-image-overlay";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 /** Код единицы проверки для кадра: номер кадра (`12`) или шот (`12-s2`). */
 function frameCheckCode(frame: MediaFrameItem): string {
   const number = String(frame.number ?? "").trim() || String(frame.frame_id ?? "");
   const label = String(frame.label ?? "").trim();
-  const shot = label.match(/K(\d+)/i)?.[1];
+  // Тот же ключ, что у node-check: `frame:<номер>-<shot_id>`, например
+  // `frame:7-S7-K2`. Сокращать его до `frame:7` нельзя — история пустая.
+  if (/^S\d+-K\d+(?:-END)?$/i.test(label)) return `${number}-${label}`;
+  const shot = label.match(/^K(\d+)$/i)?.[1];
   return shot && Number(shot) > 1 ? `${number}-s${shot}` : number;
 }
 
@@ -36,6 +40,8 @@ export type MediaFrameItem = {
   status?: string;
   preview_url?: string | null;
 };
+
+const COLS = 3;
 
 export function MediaFrameGallery({
   projectId,
@@ -52,9 +58,11 @@ export function MediaFrameGallery({
   visualKind?: VisualHitlKind;
   onFrameDecided?: () => void;
 }) {
+  const tr = useT("canvas");
   const qc = useQueryClient();
   const [editFrame, setEditFrame] = useState<number | null>(null);
   const [editPrompt, setEditPrompt] = useState("");
+  const [zoom, setZoom] = useState<MediaFrameItem | null>(null);
 
   const saveFramePrompt = useMutation({
     mutationFn: ({
@@ -70,7 +78,7 @@ export function MediaFrameGallery({
           : { animation_prompt: prompt }),
       }),
     onSuccess: () => {
-      toast.success("Промт кадра сохранён");
+      toast.success(tr("Промт кадра сохранён"));
       qc.invalidateQueries({ queryKey: ["media-review", projectId, kind] });
       setEditFrame(null);
     },
@@ -91,7 +99,7 @@ export function MediaFrameGallery({
       onFrameDecided?.();
       const pending = await listPendingVisualHitl(projectId, visualKind);
       if (pending.length === 0) {
-        toast.success("Все кадры проверены — пайплайн может продолжить работу");
+        toast.success(tr("Все кадры проверены — пайплайн может продолжить работу"));
       }
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
@@ -103,7 +111,7 @@ export function MediaFrameGallery({
       await api.runProjectStep(projectId, "video", { mode: "resume" });
     },
     onSuccess: () => {
-      toast.success("Перегенерация клипа запущена");
+      toast.success(tr("Перегенерация клипа запущена"));
       qc.invalidateQueries({ queryKey: ["media-review", projectId, "videos"] });
       qc.invalidateQueries({ queryKey: ["project", projectId] });
     },
@@ -113,27 +121,34 @@ export function MediaFrameGallery({
   if (items.length === 0) {
     return (
       <p className="py-6 text-center text-sm text-muted-foreground">
-        Нет кадров с превью. Дождись генерации или открой панель HITL.
+        {tr("Нет кадров с превью. Дождись генерации или открой панель HITL.")}
       </p>
     );
   }
 
   return (
-    <MediaGalleryGrid>
+    <>
+    <div
+      className="grid gap-3"
+      style={{ gridTemplateColumns: `repeat(${COLS}, minmax(0, 1fr))` }}
+    >
       {items.map((frame) => {
         const approved =
           frame.status === "image_approved" || frame.status === "video_approved";
         const rejected = frame.status === "failed";
         return (
-          <MediaGalleryCard key={frame.label ?? frame.frame_id} label={frame.label ?? `#${frame.number}`} status={frame.status}>
+          <div
+            key={frame.label ?? frame.frame_id}
+            className="flex flex-col overflow-hidden rounded-xl border border-white/10 bg-black/40 backdrop-blur-md shadow-sm"
+          >
+            <div className="flex items-center justify-between border-b border-white/10 bg-white/[0.02] px-2.5 py-1.5">
+              <Badge variant="muted" className="font-mono text-[10px] text-cyan-300">
+                {frame.label ?? `#${frame.number}`}
+              </Badge>
+              <span className="text-[9px] text-muted-foreground">{frame.status}</span>
+            </div>
             <div className="relative aspect-[9/16] max-h-48 bg-black/40">
-              {kind === "images" && (
-                <NodeCheckImageOverlay
-                  projectId={projectId}
-                  scope="frames"
-                  code={frameCheckCode(frame)}
-                />
-              )}
+              {kind === "images" && frame.preview_url ? <NodeCheckImageOverlay projectId={projectId} scope="frames" code={frameCheckCode(frame)} /> : null}
               {kind === "videos" ? (
                 <video
                   src={frame.preview_url!}
@@ -141,11 +156,19 @@ export function MediaFrameGallery({
                   className="h-full w-full object-cover"
                 />
               ) : (
-                <img
-                  src={frame.preview_url!}
-                  alt={`Кадр ${frame.number}`}
-                  className="h-full w-full object-cover"
-                />
+                <button
+                  type="button"
+                  title={tr("Открыть изображение")}
+                  aria-label={tr("Открыть изображение {label}", { label: frame.label ?? frame.number })}
+                  className="block h-full w-full cursor-zoom-in bg-black/40"
+                  onClick={() => setZoom(frame)}
+                >
+                  <img
+                    src={frame.preview_url!}
+                    alt={tr("Кадр {n}", { n: frame.number })}
+                    className="h-full w-full object-cover"
+                  />
+                </button>
               )}
             </div>
             <p className="line-clamp-3 px-2.5 py-2 text-[11px] leading-snug text-zinc-300">
@@ -156,7 +179,7 @@ export function MediaFrameGallery({
                 type="button"
                 size="sm"
                 variant="ghost"
-                title="Редактировать промпт"
+                title={tr("Редактировать промпт")}
                 className="h-7 flex-1 px-1 text-[10px] text-zinc-400 hover:text-cyan-300 hover:bg-cyan-950/30 rounded-lg"
                 onClick={() => {
                   setEditFrame(frame.frame_id);
@@ -174,7 +197,7 @@ export function MediaFrameGallery({
                   type="button"
                   size="sm"
                   variant="ghost"
-                  title="Перегенерировать клип кадра"
+                  title={tr("Перегенерировать клип кадра")}
                   className="h-7 px-2 text-[10px] text-zinc-400 hover:text-amber-300 hover:bg-amber-950/30 rounded-lg gap-1"
                   disabled={regenerateClip.isPending}
                   onClick={() => regenerateClip.mutate(frame.frame_id)}
@@ -184,7 +207,7 @@ export function MediaFrameGallery({
                   ) : (
                     <RotateCw className="h-3 w-3" />
                   )}
-                  <span className="hidden sm:inline">Перегенерировать</span>
+                  <span className="hidden sm:inline">{tr("Перегенерировать")}</span>
                 </Button>
               )}
               {frame.preview_url && (
@@ -220,7 +243,7 @@ export function MediaFrameGallery({
                   ) : (
                     <XCircle className="h-3 w-3 text-red-400" />
                   )}
-                  {rejected ? "Отклонено" : "Отклонить"}
+                  {rejected ? tr("Отклонено") : tr("Отклонить")}
                 </Button>
                 <Button
                   type="button"
@@ -242,7 +265,7 @@ export function MediaFrameGallery({
                   ) : (
                     <CheckCircle2 className="h-3 w-3 text-emerald-400" />
                   )}
-                  {approved ? "Одобрено" : "Одобрить"}
+                  {approved ? tr("Одобрено") : tr("Одобрить")}
                 </Button>
               </div>
             )}
@@ -264,13 +287,45 @@ export function MediaFrameGallery({
                     })
                   }
                 >
-                  Сохранить промт
+                  {tr("Сохранить промт")}
                 </Button>
               </div>
             )}
-          </MediaGalleryCard>
+          </div>
         );
       })}
-    </MediaGalleryGrid>
+    </div>
+      {zoom ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={tr("Просмотр изображения")}
+          className="fixed inset-0 z-[300] flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
+          onClick={() => setZoom(null)}
+        >
+          <button
+            type="button"
+            aria-label={tr("Закрыть")}
+            className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-black/50 text-lg text-white/80 hover:bg-white/10 hover:text-white"
+            onClick={() => setZoom(null)}
+          >
+            ✕
+          </button>
+          <div
+            className="flex max-h-[92vh] max-w-[96vw] flex-col items-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={zoom.preview_url ?? ""}
+              alt=""
+              className="max-h-[88vh] max-w-[92vw] rounded-lg object-contain shadow-2xl"
+            />
+            <p className="mt-3 text-center text-sm font-medium text-white/90">
+              {zoom.label ?? `#${zoom.number}`}
+            </p>
+          </div>
+        </div>
+      ) : null}
+    </>
   );
 }

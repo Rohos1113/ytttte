@@ -18,6 +18,7 @@ import {
   findElevenLabsVoice,
 } from "@/lib/elevenlabs-voices";
 import { VoiceLibraryModal, getVoiceById } from "@/components/outsee/voice-library-modal";
+import { VoiceCastPanel } from "@/components/studio/voice-cast-panel";
 import {
   charCountFromDuration,
   effectiveDurationSeconds,
@@ -31,6 +32,7 @@ import {
   type SplitStepParams,
 } from "@/lib/node-step-params";
 import { cn } from "@/lib/utils";
+import { useFormat, useT } from "@/i18n/provider";
 
 function NumField({
   label,
@@ -79,6 +81,7 @@ function PlanScriptFields({
   onSave: (patch: PlanScriptStepParams) => void;
   saving: boolean;
 }) {
+  const t = useT("studio");
   const own = params[step]?.duration_seconds;
   const effective = effectiveDurationSeconds(params, step);
   const [durDraft, setDurDraft] = useState(
@@ -97,18 +100,18 @@ function PlanScriptFields({
         <h3 className="text-sm font-semibold text-foreground">{header}</h3>
         {inheritedFromPlan ? (
           <p className="mt-1 text-xs text-amber-400/90">
-            Длина не задана для закадрового текста — используются значения из «Сценарий» (
-            {effective} сек).
+            {t("Длина не задана для закадрового текста — используются значения из «Сценарий»")} (
+            {effective} {t("сек")}).
           </p>
         ) : null}
       </div>
       <NumField
-        label="Длина, секунд"
+        label={t("Длина, секунд")}
         value={durDraft}
         onChange={setDurDraft}
       />
       <div className="rounded-md border border-white/5 bg-black/20 px-3 py-2 text-sm">
-        <p className="text-muted-foreground">Количество символов (длина × 14)</p>
+        <p className="text-muted-foreground">{t("Количество символов (длина × 14)")}</p>
         <p className="mt-1 font-mono text-foreground">
           = {charCount != null ? charCount : "____"}
         </p>
@@ -125,21 +128,24 @@ function PlanScriptFields({
         }}
       >
         {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-        Сохранить
+        {t("Сохранить")}
       </Button>
     </section>
   );
 }
 
 function AudioFields({
+  projectId,
   params,
   onSave,
   saving,
 }: {
+  projectId: number;
   params: NodeStepParamsMeta;
   onSave: (patch: AudioStepParams) => void;
   saving: boolean;
 }) {
+  const t = useT("studio");
   const savedId = params.audio?.elevenlabs_voice_id ?? DEFAULT_ELEVENLABS_VOICE_ID;
   const [voiceDraft, setVoiceDraft] = useState(savedId);
   const [libraryOpen, setLibraryOpen] = useState(false);
@@ -190,16 +196,16 @@ function AudioFields({
   const handleSelectVoiceFromModal = (voiceId: string, voiceName: string) => {
     setVoiceDraft(voiceId);
     onSave({ elevenlabs_voice_id: voiceId });
-    toast.success(`Выбран голос: ${voiceName}`);
+    toast.success(t("Выбран голос: {name}", { name: voiceName }));
   };
 
   return (
     <section className="flex flex-col gap-4 rounded-lg border border-white/10 bg-white/[0.02] p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-sm font-semibold text-foreground">11Labs — голос</h3>
+          <h3 className="text-sm font-semibold text-foreground">{t("11Labs — голос")}</h3>
           <p className="mt-1 text-xs text-muted-foreground">
-            200 русских премиум-голосов (100 Ж / 100 М) ElevenLabs v4 с естественной интонацией и таймингами ASR.
+            {t("200 русских премиум-голосов (100 Ж / 100 М) ElevenLabs v4 с естественной интонацией и таймингами ASR.")}
           </p>
         </div>
         <Button
@@ -210,7 +216,7 @@ function AudioFields({
           className="h-8 gap-1.5 border-cyan-500/30 text-xs text-cyan-400 hover:bg-cyan-500/10 hover:text-cyan-300"
         >
           <Mic className="h-3.5 w-3.5" />
-          Библиотека 200 голосов
+          {t("Библиотека 200 голосов")}
         </Button>
       </div>
 
@@ -227,7 +233,7 @@ function AudioFields({
                   {selected.name}
                 </span>
                 <span className="shrink-0 rounded border border-cyan-500/30 bg-cyan-500/15 px-1.5 py-0.5 text-[10px] text-cyan-300">
-                  {selected.gender === "female" ? "Женский" : selected.gender === "male" ? "Мужской" : "Стандартный"}
+                  {selected.gender === "female" ? t("Женский") : selected.gender === "male" ? t("Мужской") : t("Стандартный")}
                   {selected.index ? ` #${selected.index}` : ""}
                 </span>
               </div>
@@ -246,7 +252,7 @@ function AudioFields({
                 className="h-8 gap-1.5 text-xs text-foreground"
               >
                 {isPlayingSample ? <Pause className="h-3.5 w-3.5 text-cyan-400" /> : <Play className="h-3.5 w-3.5 text-cyan-400" />}
-                {isPlayingSample ? "Пауза" : "Образец"}
+                {isPlayingSample ? t("Пауза") : t("Образец")}
               </Button>
             ) : null}
             <Button
@@ -256,34 +262,34 @@ function AudioFields({
               onClick={() => setLibraryOpen(true)}
               className="h-8 text-xs text-muted-foreground hover:text-foreground"
             >
-              Выбрать из 200
+              {t("Выбрать из 200")}
             </Button>
           </div>
         </div>
       ) : null}
 
       <label className="flex flex-col gap-1.5">
-        <span className="text-sm font-medium text-foreground">Выбрать из списка</span>
+        <span className="text-sm font-medium text-foreground">{t("Выбрать из списка")}</span>
         <select
           className="h-9 w-full max-w-xl rounded-md border border-white/10 bg-[#0a0a0a] px-2 text-[14px] text-white"
           value={voiceDraft}
           onChange={(e) => setVoiceDraft(e.target.value)}
         >
-          <optgroup label="Женские голоса (100)">
+          <optgroup label={t("Женские голоса (100)")}>
             {FEMALE_RU_VOICES.map((v) => (
               <option key={v.id} value={v.id}>
                 #{v.index} {v.name} — {v.description}
               </option>
             ))}
           </optgroup>
-          <optgroup label="Мужские голоса (100)">
+          <optgroup label={t("Мужские голоса (100)")}>
             {MALE_RU_VOICES.map((v) => (
               <option key={v.id} value={v.id}>
                 #{v.index} {v.name} — {v.description}
               </option>
             ))}
           </optgroup>
-          <optgroup label="Стандартные ElevenLabs (9)">
+          <optgroup label={t("Стандартные ElevenLabs (9)")}>
             {STANDARD_ELEVENLABS_VOICES.map((v) => (
               <option key={v.id} value={v.id}>
                 {v.name} — {v.description}
@@ -304,7 +310,7 @@ function AudioFields({
         }
       >
         {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-        Сохранить
+        {t("Сохранить")}
       </Button>
 
       <VoiceLibraryModal
@@ -313,6 +319,8 @@ function AudioFields({
         selectedVoiceId={voiceDraft}
         onSelectVoice={handleSelectVoiceFromModal}
       />
+
+      <VoiceCastPanel projectId={projectId} />
     </section>
   );
 }
@@ -338,6 +346,7 @@ function StepperControl({
   disabled?: boolean;
   onChange: (next: number) => void;
 }) {
+  const t = useT("studio");
   const dec = () => onChange(Math.max(min, value - step));
   const inc = () => onChange(Math.min(max, value + step));
 
@@ -355,7 +364,7 @@ function StepperControl({
           className="h-8 w-8 shrink-0"
           disabled={disabled || value <= min}
           onClick={dec}
-          aria-label="Уменьшить"
+          aria-label={t("Уменьшить значение")}
         >
           <ChevronDown className="h-4 w-4" />
         </Button>
@@ -369,7 +378,7 @@ function StepperControl({
           className="h-8 w-8 shrink-0"
           disabled={disabled || value >= max}
           onClick={inc}
-          aria-label="Увеличить"
+          aria-label={t("Увеличить значение")}
         >
           <ChevronUp className="h-4 w-4" />
         </Button>
@@ -389,6 +398,7 @@ function AssembleFields({
   onSave: (patch: AssembleStepParams) => void;
   saving: boolean;
 }) {
+  const t = useT("studio");
   const subsOn = params.assemble?.subtitles_enabled === true;
   const tailSaved = params.assemble?.post_voiceover_tail_seconds ?? 0;
   const bgmFromMeta =
@@ -400,30 +410,30 @@ function AssembleFields({
     2,
     Math.max(0, Number(params.assemble?.skip_intro_seconds ?? 0) || 0),
   );
-  const skipIntroLabel = `${skipIntroSec.toFixed(2)} с`;
+  const skipIntroLabel = t("{n} с", { n: skipIntroSec.toFixed(2) });
 
   return (
     <section className="flex flex-col gap-4 rounded-lg border border-white/10 bg-white/[0.02] p-4">
       <div>
-        <h3 className="text-sm font-semibold text-foreground">Сборка FFmpeg</h3>
+        <h3 className="text-sm font-semibold text-foreground">{t("Сборка FFmpeg")}</h3>
         <p className="mt-1 text-xs text-muted-foreground">
-          Субтитры, хвост после озвучки, пропуск начала ролика и громкость фона из music/.
+          {t("Субтитры, хвост после озвучки, пропуск начала ролика и громкость фона из music/.")}
         </p>
       </div>
       <StepperControl
-        label="Время видео после окончания озвучки"
-        description="Секунды: последний кадр держится после конца голоса; музыка продолжается."
+        label={t("Время видео после окончания озвучки")}
+        description={t("Секунды: последний кадр держится после конца голоса; музыка продолжается.")}
         value={tailSaved}
         min={0}
         max={120}
         step={1}
-        valueLabel={`${tailSaved} с`}
+        valueLabel={t("{n} с", { n: tailSaved })}
         disabled={saving}
         onChange={(next) => onSave({ post_voiceover_tail_seconds: next })}
       />
       <StepperControl
-        label="Громкость фоновой музыки"
-        description="Файл bgm.mp3 в music/. 100% = 0 дБ на шкале слайдера."
+        label={t("Громкость фоновой музыки")}
+        description={t("Файл bgm.mp3 в music/. 100% = 0 дБ на шкале слайдера.")}
         value={bgmSaved}
         min={0}
         max={100}
@@ -446,12 +456,12 @@ function AssembleFields({
       >
         <span className="flex flex-col">
           <span className={cn("text-sm font-medium transition-colors", sendToMain ? "text-emerald-300" : "text-white/90")}>
-            Отправить на основной ПК
+            {t("Отправить на основной ПК")}
           </span>
           <span className={cn("text-xs transition-colors", sendToMain ? "text-emerald-400/80" : "text-zinc-400")}>
             {sendToMain
-              ? "После музыки проект уйдёт на hub для ASR и FFmpeg"
-              : "Монтаж локально на этой станции"}
+              ? t("После музыки проект уйдёт на hub для ASR и FFmpeg")
+              : t("Монтаж локально на этой станции")}
           </span>
         </span>
         <span
@@ -484,10 +494,10 @@ function AssembleFields({
       >
         <span className="flex flex-col">
           <span className={cn("text-sm font-medium transition-colors", subsOn ? "text-emerald-300" : "text-white/90")}>
-            Субтитры в ролике
+            {t("Субтитры в ролике")}
           </span>
           <span className={cn("text-xs transition-colors", subsOn ? "text-emerald-400/80" : "text-zinc-400")}>
-            {subsOn ? "Включены — ASS вшивается при сборке" : "Выключены — без прожига текста"}
+            {subsOn ? t("Включены — ASS вшивается при сборке") : t("Выключены — без прожига текста")}
           </span>
         </span>
         <span
@@ -525,12 +535,12 @@ function AssembleFields({
       >
         <span className="flex flex-col">
           <span className={cn("text-sm font-medium transition-colors", skipIntroOn ? "text-emerald-300" : "text-white/90")}>
-            Не учитывать первые секунды
+            {t("Не учитывать первые секунды")}
           </span>
           <span className={cn("text-xs transition-colors", skipIntroOn ? "text-emerald-400/80" : "text-zinc-400")}>
             {skipIntroOn
-              ? `Отрезаем начало ролика: ${skipIntroLabel}`
-              : "Выкл — ролик с 0:00 без обрезки начала"}
+              ? t("Отрезаем начало ролика: {label}", { label: skipIntroLabel })
+              : t("Выкл — ролик с 0:00 без обрезки начала")}
           </span>
         </span>
         <span
@@ -551,8 +561,8 @@ function AssembleFields({
       </button>
       {skipIntroOn ? (
         <StepperControl
-          label="Сколько секунд от начала отрезать"
-          description="Шаг 0.01 с (сотые). Диапазон 0.00–2.00. Не учитываются в финальном mp4."
+          label={t("Сколько секунд от начала отрезать")}
+          description={t("Шаг 0.01 с (сотые). Диапазон 0.00–2.00. Не учитываются в финальном mp4.")}
           value={Number(skipIntroSec.toFixed(2))}
           min={0}
           max={2}
@@ -570,7 +580,7 @@ function AssembleFields({
       {saving ? (
         <span className="flex items-center gap-1 text-[10px] text-muted-foreground">
           <Loader2 className="h-3 w-3 animate-spin" />
-          Сохранение…
+          {t("Сохранение…")}
         </span>
       ) : null}
     </section>
@@ -588,6 +598,7 @@ function SplitFields({
   onSave: (patch: SplitStepParams) => void;
   saving: boolean;
 }) {
+  const t = useT("studio");
   const split = params.split || {};
   const [minDraft, setMinDraft] = useState(split.cell_min_chars?.toString() ?? "");
   const [maxDraft, setMaxDraft] = useState(split.cell_max_chars?.toString() ?? "");
@@ -625,16 +636,16 @@ function SplitFields({
   }, [targetFrames, charCount]);
 
   const parseOpt = (s: string) => {
-    const t = s.trim();
-    if (!t) return null;
-    const n = Math.round(Number(t));
+    const txt = s.trim();
+    if (!txt) return null;
+    const n = Math.round(Number(txt));
     return Number.isFinite(n) && n > 0 ? n : null;
   };
 
   return (
     <section className="flex flex-col gap-4 rounded-lg border border-white/10 bg-white/[0.02] p-4">
       <div className="flex items-center justify-between">
-        <h3 className="text-sm font-semibold text-foreground">Разбивка</h3>
+        <h3 className="text-sm font-semibold text-foreground">{t("Разбивка")}</h3>
       </div>
 
       {calc && targetFrames ? (
@@ -642,7 +653,7 @@ function SplitFields({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold text-cyan-100 flex items-center gap-1.5">
               <Calculator className="h-3.5 w-3.5 text-cyan-400" />
-              Расчёт под сценарий ролика
+              {t("Расчёт под сценарий ролика")}
             </span>
             <Button
               type="button"
@@ -654,45 +665,51 @@ function SplitFields({
                 setAvgMinDraft(calc.avgMin.toString());
                 setAvgMaxDraft(calc.avgMax.toString());
                 toast.success(
-                  `Подставлены параметры под ${targetFrames} кадров: ${calc.min} / ${calc.max} / ${calc.avgMin}–${calc.avgMax}`,
+                  t("Подставлены параметры под {n} кадров: {min} / {max} / {avgMin}–{avgMax}", {
+                    n: targetFrames,
+                    min: calc.min,
+                    max: calc.max,
+                    avgMin: calc.avgMin,
+                    avgMax: calc.avgMax,
+                  }),
                 );
               }}
             >
-              Применить расчёт ({targetFrames} кадр.)
+              {t("Применить расчёт ({n} кадр.)", { n: targetFrames })}
             </Button>
           </div>
           <p className="text-cyan-200/80 leading-relaxed">
-            В сценарии <strong>{targetFrames} кадров</strong>, закадровый текст <strong>{charCount} знаков</strong>.
-            Средняя длина кадра: <strong>~{calc.avg} знаков (~{Math.round((calc.avg / 14) * 10) / 10} сек)</strong>.
+            {t("В сценарии")} <strong>{t("{n} кадров", { n: targetFrames })}</strong>{", "}{t("закадровый текст")} <strong>{t("{n} знаков", { n: charCount })}</strong>.
+            {t("Средняя длина кадра:")} <strong>{t("~{n} знаков (~{sec} сек)", { n: calc.avg, sec: Math.round((calc.avg / 14) * 10) / 10 })}</strong>.
           </p>
         </div>
       ) : null}
 
       <NumField
-        label="Минимальное количество символов в кадре"
-        description="Стандартное значение: 30 символов (~2 сек озвучки)"
+        label={t("Минимальное количество символов в кадре")}
+        description={t("Стандартное значение: 30 символов (~2 сек озвучки)")}
         placeholder="30"
         value={minDraft}
         onChange={setMinDraft}
       />
       <NumField
-        label="Максимальное количество символов в кадре"
-        description="Стандартное значение: 120 символов (~8 сек озвучки)"
+        label={t("Максимальное количество символов в кадре")}
+        description={t("Стандартное значение: 120 символов (~8 сек озвучки)")}
         placeholder="120"
         value={maxDraft}
         onChange={setMaxDraft}
       />
       <div className="grid gap-3 sm:grid-cols-2">
         <NumField
-          label="Среднее значение — от"
-          description="Стандарт: 50 знаков"
+          label={t("Среднее значение — от")}
+          description={t("Стандарт: 50 знаков")}
           placeholder="50"
           value={avgMinDraft}
           onChange={setAvgMinDraft}
         />
         <NumField
-          label="Среднее значение — до"
-          description="Стандарт: 80 знаков"
+          label={t("Среднее значение — до")}
+          description={t("Стандарт: 80 знаков")}
           placeholder="80"
           value={avgMaxDraft}
           onChange={setAvgMaxDraft}
@@ -712,7 +729,7 @@ function SplitFields({
         }
       >
         {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-        Сохранить
+        {t("Сохранить")}
       </Button>
     </section>
   );
@@ -729,6 +746,8 @@ function MediaStreamsFields({
   saving: boolean;
   nodeType: "images" | "videos";
 }) {
+  const t = useT("studio");
+  const fmt = useFormat();
   const currentStreams = Number(
     metaRecord.outsee_streams ?? metaRecord.img_streams ?? 2,
   );
@@ -753,10 +772,12 @@ function MediaStreamsFields({
     <section className="flex flex-col gap-3 rounded-lg border border-white/10 bg-white/[0.02] p-4">
       <div>
         <h3 className="text-sm font-semibold text-foreground">
-          Параллельные потоки генерации
+          {t("Параллельные потоки генерации")}
         </h3>
         <p className="mt-1 text-xs text-muted-foreground">
-          Количество одновременных задач в VIA Render для генерации {nodeType === "images" ? "картинок" : "видео"}.
+          {nodeType === "images"
+            ? t("Количество одновременных задач в VIA Render для генерации картинок.")
+            : t("Количество одновременных задач в VIA Render для генерации видео.")}
         </p>
       </div>
 
@@ -776,9 +797,9 @@ function MediaStreamsFields({
             )}
             onClick={() => handleSelect(num)}
           >
-            {num} {num === 1 ? "поток" : num < 5 ? "потока" : "потоков"}
-            {num === 2 && <span className="ml-1 opacity-60 text-[10px]">(дефолт)</span>}
-            {num === 4 && <span className="ml-1 opacity-60 text-[10px]">(макс)</span>}
+            {num} {t(fmt.plural(num, { one: "поток", few: "потока", many: "потоков", other: "потоков" }))}
+            {num === 2 && <span className="ml-1 opacity-60 text-[10px]">{t("(дефолт)")}</span>}
+            {num === 4 && <span className="ml-1 opacity-60 text-[10px]">{t("(макс)")}</span>}
           </Button>
         ))}
       </div>
@@ -794,6 +815,7 @@ export function NodeStepParamsPanel({
   projectId: number;
   nodeType: string;
 }) {
+  const t = useT("studio");
   const qc = useQueryClient();
   const step =
     nodeType === "plan" ||
@@ -819,7 +841,7 @@ export function NodeStepParamsPanel({
       meta: Record<string, unknown>;
     }) => api.patchProject(projectId, { meta }),
     onSuccess: () => {
-      toast.success("Параметры сохранены");
+      toast.success(t("Параметры сохранены"));
       qc.invalidateQueries({ queryKey: ["project", projectId] });
       qc.invalidateQueries({ queryKey: ["gpt-text", projectId] });
     },
@@ -846,7 +868,7 @@ export function NodeStepParamsPanel({
     <div className="flex flex-col gap-4">
       {step === "plan" ? (
         <PlanScriptFields
-          header="Сценарий"
+          header={t("Сценарий")}
           step="plan"
           params={params}
           inheritedFromPlan={false}
@@ -856,7 +878,7 @@ export function NodeStepParamsPanel({
       ) : null}
       {step === "script" ? (
         <PlanScriptFields
-          header="Закадровый текст"
+          header={t("Закадровый текст")}
           step="script"
           params={params}
           inheritedFromPlan={
@@ -871,7 +893,12 @@ export function NodeStepParamsPanel({
         <SplitFields params={params} project={project.data} onSave={persist} saving={save.isPending} />
       ) : null}
       {step === "audio" ? (
-        <AudioFields params={params} onSave={persist} saving={save.isPending} />
+        <AudioFields
+          projectId={projectId}
+          params={params}
+          onSave={persist}
+          saving={save.isPending}
+        />
       ) : null}
       {step === "assemble" ? (
         <AssembleFields
@@ -887,6 +914,7 @@ export function NodeStepParamsPanel({
 
 /** Compact streams selector (project meta outsee_streams/img_streams, read by generate_images/videos/hero). */
 export function StreamsPicker({ projectId }: { projectId: number }) {
+  const t = useT("studio");
   const qc = useQueryClient();
   const project = useQuery({ queryKey: ["project", projectId], queryFn: () => api.getProject(projectId), enabled: projectId > 0 });
   const meta = (project.data?.meta || {}) as Record<string, unknown>;
@@ -899,7 +927,7 @@ export function StreamsPicker({ projectId }: { projectId: number }) {
   });
   return (
     <div data-vp-streams className="flex items-center gap-2">
-      <span className="text-[11px] uppercase tracking-[0.12em] text-white/50">Потоки</span>
+      <span className="text-[11px] uppercase tracking-[0.12em] text-white/50">{t("Потоки")}</span>
       <div className="flex">
         {[1, 2, 3, 4].map((n) => (
           <button

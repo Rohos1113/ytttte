@@ -45,6 +45,8 @@ NODE_LABELS: dict[str, str] = {
     "hero": "Персонажи",
     "items": "Предметы",
     "locations": "Локации",
+    "locations_light": "Локации со светом",
+    "images_light": "Кадры со светом",
     "backgrounds": "Фоны",
     "image_prompts": "Промты картинок",
     "images": "Картинки",

@@ -17,10 +17,12 @@ import {
 import {PlanCard} from "../action-layer/plan-card";
 import {RunProgress} from "../action-layer/run-progress";
 import {cn} from "@/lib/utils";
+import {useT} from "@/i18n/provider";
 
 type NodeState = {data?: RecoveryAssessment; error?: string};
 
 export function MediaRecoverySection({projectId}: {projectId: number | null}) {
+  const tr = useT("orchestrator");
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [nodes, setNodes] = useState<Record<string, NodeState>>({});
@@ -48,19 +50,19 @@ export function MediaRecoverySection({projectId}: {projectId: number | null}) {
     ]);
     if (isCancelled()) return;
     if (cov.status === "fulfilled") { setCoverage(cov.value); setCoverageError(""); }
-    else { setCoverage(null); setCoverageError("Покрытие нод недоступно: сервер не ответил."); }
+    else { setCoverage(null); setCoverageError(tr("Покрытие нод недоступно: сервер не ответил.")); }
     if (unk.status === "fulfilled") { setUnknown(unk.value as UnknownOutcomes); setUnknownError(""); }
-    else { setUnknown(null); setUnknownError("Список блокировок недоступен: сервер не ответил."); }
+    else { setUnknown(null); setUnknownError(tr("Список блокировок недоступен: сервер не ответил.")); }
     const next: Record<string, NodeState> = {};
     MEDIA_NODES.forEach((n, i) => {
       const r = assessed[i];
       next[n.node_type] = r.status === "fulfilled"
         ? {data: r.value as RecoveryAssessment}
-        : {error: "Состояние не прочитано: сервер не ответил."};
+        : {error: tr("Состояние не прочитано: сервер не ответил.")};
     });
     setNodes(next);
     setLoading(false);
-  }, []);
+  }, [tr]);
 
   useEffect(() => {
     if (!open || projectId == null) return;
@@ -80,7 +82,7 @@ export function MediaRecoverySection({projectId}: {projectId: number | null}) {
   async function planResume(nodeType: string, title: string) {
     if (projectId == null) return;
     setBusyNode(nodeType); setPlanError("");
-    const label = `Докачать медиа: ${title}`;
+    const label = tr("Докачать медиа: {title}", {title: tr(title)});
     try {
       showPlan(await previewPlan([{action_id: RESUME_ACTION, params: resumeParams(projectId, nodeType)}], label));
     } catch (e) {
@@ -95,7 +97,7 @@ export function MediaRecoverySection({projectId}: {projectId: number | null}) {
   async function planRelease() {
     if (projectId == null || !release || !reasonOk(reason)) return;
     setReasonBusy(true); setDialogError("");
-    const label = `Снять блокировку неизвестного исхода: ${release.key} (${providerLabel(release.provider)})`;
+    const label = tr("Снять блокировку неизвестного исхода: {key} ({provider})", {key: release.key, provider: providerLabel(release.provider)});
     try {
       const r = await previewPlan([{action_id: RELEASE_ACTION, params: releaseParams(projectId, release, reason)}], label);
       setRelease(null); setReason("");
@@ -116,23 +118,21 @@ export function MediaRecoverySection({projectId}: {projectId: number | null}) {
   return (
     <details data-testid="media-recovery-panel" className="space-y-2 rounded border border-white/10 p-2 text-xs"
       onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
-      <summary className="cursor-pointer font-semibold text-white/80">Восстановление медиа</summary>
+      <summary className="cursor-pointer font-semibold text-white/80">{tr("Восстановление медиа")}</summary>
       <p className="mt-2 text-white/40">
-        Что можно сделать с оплаченными клипами, предметами, музыкой и озвучкой после сбоя, не платя второй раз.
-        Эта панель только читает. «Докачать» и «Снять блокировку…» не выполняются сразу: они составляют план,
-        который вы проверите и подтвердите в карточке плана.
+        {tr("Что можно сделать с оплаченными клипами, предметами, музыкой и озвучкой после сбоя, не платя второй раз. Эта панель только читает. «Докачать» и «Снять блокировку…» не выполняются сразу: они составляют план, который вы проверите и подтвердите в карточке плана.")}
       </p>
       <div className="flex items-center gap-2">
         <Button type="button" size="sm" variant="outline" className="h-7 text-xs" disabled={loading} onClick={reload}>
-          {loading ? "Загрузка…" : "Обновить"}
+          {loading ? tr("Загрузка…") : tr("Обновить")}
         </Button>
         {coverage && !coverageError && (
           <span data-testid="media-recovery-coverage-summary" className="text-white/60">
-            Покрытие нод: {coverageSummaryLine(coverage.summary)}
+            {tr("Покрытие нод: {summary}", {summary: coverageSummaryLine(coverage.summary)})}
           </span>
         )}
       </div>
-      {loading && Object.keys(nodes).length === 0 && <p data-testid="media-recovery-loading" className="text-white/50">Загрузка…</p>}
+      {loading && Object.keys(nodes).length === 0 && <p data-testid="media-recovery-loading" className="text-white/50">{tr("Загрузка…")}</p>}
       {coverageError && <p role="alert" className="text-amber-200">{coverageError}</p>}
       {planError && <p role="alert" className="text-red-300">{planError}</p>}
 
@@ -146,7 +146,7 @@ export function MediaRecoverySection({projectId}: {projectId: number | null}) {
       </div>
 
       {Object.keys(nodes).length > 0 && (
-        <ul className="space-y-1.5" aria-label="Медиа-ноды">
+        <ul className="space-y-1.5" aria-label={tr("Медиа-ноды")}>
           {MEDIA_NODES.map((n) => {
             const st = nodes[n.node_type];
             if (!st) return null;
@@ -158,7 +158,7 @@ export function MediaRecoverySection({projectId}: {projectId: number | null}) {
               <li key={n.node_type} data-testid="media-recovery-row" data-node={n.node_type}
                 className="space-y-1 rounded border border-white/[0.08] p-1.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-white/85">{n.title}</span>
+                  <span className="text-white/85">{tr(n.title)}</span>
                   <code className="text-[10px] text-white/40">{n.node_type}</code>
                   {a && (
                     <span data-testid="media-recovery-verdict" data-mode={a.verdict.mode}
@@ -168,7 +168,7 @@ export function MediaRecoverySection({projectId}: {projectId: number | null}) {
                   )}
                   {cov && (
                     <span className={cn("whitespace-nowrap rounded border px-1.5 text-[10px]", COVERAGE_LEVEL_CLASS[cov.level])}
-                      title="Уровень из панели «Покрытие нод»">
+                      title={tr("Уровень из панели «Покрытие нод»")}>
                       {coverageLevelLabel(cov.level)}
                     </span>
                   )}
@@ -177,9 +177,9 @@ export function MediaRecoverySection({projectId}: {projectId: number | null}) {
                     <Button type="button" size="sm" variant="outline" className="h-7 text-xs"
                       data-testid="media-resume-button"
                       disabled={why !== null || busyNode !== "" || running}
-                      title={why ?? "Составить план: спросить задачу у провайдера и скачать готовое, без новой оплаты"}
+                      title={why ?? tr("Составить план: спросить задачу у провайдера и скачать готовое, без новой оплаты")}
                       onClick={() => void planResume(n.node_type, n.title)}>
-                      {busyNode === n.node_type ? "Составляю…" : "Докачать"}
+                      {busyNode === n.node_type ? tr("Составляю…") : tr("Докачать")}
                     </Button>
                   )}
                 </div>
@@ -189,15 +189,15 @@ export function MediaRecoverySection({projectId}: {projectId: number | null}) {
                     <p className="text-white/65">{modeExplain(a.verdict.mode, a.verdict.code)}</p>
                     <p className="text-white/45">
                       {codeText(a.verdict.code)}
-                      {" · "}задача провайдера: {hasTaskId(a) ? <code className="text-white/60">{ids.slice(0, 2).join(", ")}{ids.length > 2 ? "…" : ""}</code> : "нет"}
+                      {" · "}{tr("задача провайдера:")} {hasTaskId(a) ? <code className="text-white/60">{ids.slice(0, 2).join(", ")}{ids.length > 2 ? "…" : ""}</code> : tr("нет")}
                       {" · "}{ledgerCounts(a.keys)}
                       {" · "}{ledgerText(a.ledger)}
                     </p>
-                    {why && RESUME_NODES.includes(n.node_type) && <p className="text-white/45" data-testid="media-resume-why">Докачать нельзя: {why}</p>}
+                    {why && RESUME_NODES.includes(n.node_type) && <p className="text-white/45" data-testid="media-resume-why">{tr("Докачать нельзя: {why}", {why})}</p>}
                   </>
                 )}
                 {cov && (
-                  <p className="text-white/40" data-testid="media-recovery-forbidden">Автовосстановление по реестру: {forbiddenText(cov)}</p>
+                  <p className="text-white/40" data-testid="media-recovery-forbidden">{tr("Автовосстановление по реестру: {text}", {text: forbiddenText(cov)})}</p>
                 )}
               </li>
             );
@@ -206,18 +206,17 @@ export function MediaRecoverySection({projectId}: {projectId: number | null}) {
       )}
 
       {open && (Object.keys(nodes).length > 0 || unknown || unknownError) && (
-        <section data-testid="media-unknown-block" aria-label="Неизвестный исход" className="space-y-1.5 rounded border border-red-400/20 p-1.5">
-          <h5 className="font-semibold text-white/85">Неизвестный исход отправки</h5>
+        <section data-testid="media-unknown-block" aria-label={tr("Неизвестный исход")} className="space-y-1.5 rounded border border-red-400/20 p-1.5">
+          <h5 className="font-semibold text-white/85">{tr("Неизвестный исход отправки")}</h5>
           <p className="text-white/45">
-            Ответ на платную отправку потерян: запрос мог быть принят и оплачен, поэтому повтор заблокирован на время окна.
-            Блокировку снимает только человек после сверки кабинета провайдера.
+            {tr("Ответ на платную отправку потерян: запрос мог быть принят и оплачен, поэтому повтор заблокирован на время окна. Блокировку снимает только человек после сверки кабинета провайдера.")}
           </p>
           {unknownError && <p role="alert" className="text-amber-200">{unknownError}</p>}
           {unknown && !unknown.window_enabled && (
-            <p className="text-white/50">Журнал возобновления выключен (MEDIA_RESUME_WINDOW_S=0): блокировок нет.</p>
+            <p className="text-white/50">{tr("Журнал возобновления выключен (MEDIA_RESUME_WINDOW_S=0): блокировок нет.")}</p>
           )}
           {unknown && unknown.window_enabled && blocked.length === 0 && (
-            <p data-testid="media-unknown-empty" className="text-white/50">Блокировок неизвестного исхода нет.</p>
+            <p data-testid="media-unknown-empty" className="text-white/50">{tr("Блокировок неизвестного исхода нет.")}</p>
           )}
           {blocked.length > 0 && (
             <ul className="space-y-1">
@@ -226,12 +225,12 @@ export function MediaRecoverySection({projectId}: {projectId: number | null}) {
                   className="flex flex-wrap items-center gap-2 rounded border border-white/[0.08] p-1.5">
                   <code className="text-white/85">{b.key}</code>
                   <span className="rounded border border-red-400/40 px-1.5 text-[10px] text-red-300">{providerLabel(b.provider)}</span>
-                  <span className="text-white/55">возраст {formatAge(b.age_s)} · {formatBlockedUntil(b.blocked_until)}</span>
+                  <span className="text-white/55">{tr("возраст")} {formatAge(b.age_s)} · {formatBlockedUntil(b.blocked_until)}</span>
                   <span className="flex-1" />
                   <Button type="button" size="sm" variant="outline" className="h-7 border-red-400/40 text-xs text-red-200"
                     data-testid="media-release-button" disabled={running}
                     onClick={() => { setRelease(b); setReason(""); setDialogError(""); }}>
-                    Снять блокировку…
+                    {tr("Снять блокировку…")}
                   </Button>
                 </li>
               ))}
@@ -243,36 +242,35 @@ export function MediaRecoverySection({projectId}: {projectId: number | null}) {
       <Dialog open={release !== null} onOpenChange={(o) => { if (!o && !reasonBusy) setRelease(null); }}>
         <DialogContent className="z-[130] max-w-md text-xs" overlayClassName="z-[125]" data-testid="media-release-dialog">
           <DialogHeader>
-            <DialogTitle className="text-sm">Снять блокировку неизвестного исхода</DialogTitle>
+            <DialogTitle className="text-sm">{tr("Снять блокировку неизвестного исхода")}</DialogTitle>
             <DialogDescription className="text-xs text-white/55">
-              Ключ {release?.key}, провайдер {providerLabel(release?.provider)}, возраст {formatAge(release?.age_s)}.
+              {tr("Ключ {key}, провайдер {provider}, возраст {age}.", {key: release?.key ?? "", provider: providerLabel(release?.provider), age: formatAge(release?.age_s)})}
             </DialogDescription>
           </DialogHeader>
           <div role="alert" className="space-y-1 rounded border border-red-400/40 bg-red-500/10 p-2 text-red-100" data-testid="media-release-warning">
-            <p className="font-semibold">{SECOND_CHARGE_WARNING}</p>
+            <p className="font-semibold">{tr(SECOND_CHARGE_WARNING)}</p>
             <p>
-              Откройте кабинет {providerLabel(release?.provider)} и убедитесь, что задачи по этому ключу нет или она не оплачена.
-              Блокировка снимается только у этого провайдера и только по этому ключу.
+              {tr("Откройте кабинет {provider} и убедитесь, что задачи по этому ключу нет или она не оплачена. Блокировка снимается только у этого провайдера и только по этому ключу.", {provider: providerLabel(release?.provider)})}
             </p>
           </div>
           <label className="block space-y-1">
-            <span className="text-white/70">Причина (что проверено в кабинете), не короче {MIN_REASON_CHARS} символов</span>
+            <span className="text-white/70">{tr("Причина (что проверено в кабинете), не короче {min} символов", {min: MIN_REASON_CHARS})}</span>
             <textarea rows={3} value={reason} maxLength={MAX_REASON_CHARS} onChange={(e) => setReason(e.target.value)}
               data-testid="media-release-reason"
               className="w-full rounded border border-white/10 bg-black/40 p-1.5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary" />
             <span className={cn("block", reasonOk(reason) ? "text-white/40" : "text-amber-200")}>
-              {cleanReason(reason).length} / {MIN_REASON_CHARS} символов минимум
+              {tr("{n} / {min} символов минимум", {n: cleanReason(reason).length, min: MIN_REASON_CHARS})}
             </span>
           </label>
-          <p className="text-white/45">Дальше будет показан план. Блокировка снимется только после вашего подтверждения в карточке плана.</p>
+          <p className="text-white/45">{tr("Дальше будет показан план. Блокировка снимется только после вашего подтверждения в карточке плана.")}</p>
           {dialogError && <p role="alert" className="text-red-300">{dialogError}</p>}
           <div className="flex gap-2">
             <Button type="button" size="sm" variant="destructive" className="h-7 text-xs" data-testid="media-release-plan"
               disabled={!reasonOk(reason) || reasonBusy} onClick={() => void planRelease()}>
-              {reasonBusy ? "Составляю…" : "Показать план"}
+              {reasonBusy ? tr("Составляю…") : tr("Показать план")}
             </Button>
             <Button type="button" size="sm" variant="ghost" className="h-7 text-xs" disabled={reasonBusy} onClick={() => setRelease(null)}>
-              Отмена
+              {tr("Отмена")}
             </Button>
           </div>
         </DialogContent>

@@ -52,6 +52,7 @@ import {
 } from "@/lib/api";
 import { errorMessageFromUnknown } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
+import { useFormat, useT } from "@/i18n/provider";
 import { MarkdownRenderer } from "./markdown-renderer";
 
 const GPT_ERR_NETWORK = "Нет связи с сервером. Проверьте интернет и повторите.";
@@ -209,6 +210,8 @@ type Props = {
 };
 
 export function GptWorkspace({ open, onOpenChange }: Props) {
+  const t = useT("gpt");
+  const fmt = useFormat();
   const qc = useQueryClient();
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -370,7 +373,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
       setEditingTitleId(null);
       void qc.invalidateQueries({ queryKey: ["gpt-workspace", "sessions"] });
       void qc.invalidateQueries({ queryKey: ["gpt-workspace", "session", s.id] });
-      toast.success("Чат переименован");
+      toast.success(t("Чат переименован"));
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
   });
@@ -383,7 +386,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
         setSessionId(remaining[0]?.id || null);
       }
       void qc.invalidateQueries({ queryKey: ["gpt-workspace", "sessions"] });
-      toast.success("Чат удален");
+      toast.success(t("Чат удален"));
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
   });
@@ -397,7 +400,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
         setSessionId(sid);
       } catch (e) {
         console.error("[gpt-workspace] gptCreateSession failed", e);
-        toast.error(friendlyGptError(e, "Не получилось создать чат, попробуйте ещё раз."));
+        toast.error(t(friendlyGptError(e, "Не получилось создать чат, попробуйте ещё раз.")));
         return;
       }
     }
@@ -426,7 +429,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
     abortControllerRef.current = new AbortController();
     setIsStreaming(true);
     setStreamingText("");
-    setStreamingPhase("Анализ запроса…");
+    setStreamingPhase(t("Анализ запроса…"));
 
     try {
       await api.gptAskStream(
@@ -454,7 +457,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
             setStreamingPhase(null);
             setIsStreaming(false);
             console.error("[gpt-workspace] stream error:", err);
-            toast.error(friendlyGptError(err));
+            toast.error(t(friendlyGptError(err)));
             restoreDraft();
             void qc.invalidateQueries({ queryKey: ["gpt-workspace", "session", sid] });
           },
@@ -463,10 +466,10 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
       );
     } catch (e: any) {
       if (e?.name === "AbortError") {
-        toast.info("Генерация остановлена");
+        toast.info(t("Генерация остановлена"));
       } else {
         console.error("[gpt-workspace] gptAskStream failed", e);
-        toast.error(friendlyGptError(e));
+        toast.error(t(friendlyGptError(e)));
         restoreDraft();
       }
       void qc.invalidateQueries({ queryKey: ["gpt-workspace", "session", sid] });
@@ -487,7 +490,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
     setIsStreaming(false);
     setStreamingText(null);
     setStreamingPhase(null);
-    toast.info("Генерация остановлена");
+    toast.info(t("Генерация остановлена"));
     if (sessionId) {
       void qc.invalidateQueries({ queryKey: ["gpt-workspace", "session", sessionId] });
     }
@@ -510,7 +513,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
     if (userPrompt) {
       void handleAsk(userPrompt);
     } else {
-      toast.error("Не найден предыдущий запрос пользователя");
+      toast.error(t("Не найден предыдущий запрос пользователя"));
     }
   };
 
@@ -537,7 +540,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
       void qc.invalidateQueries({ queryKey: ["gpt-workspace", "sessions"] });
       void qc.invalidateQueries({ queryKey: ["gpt-workspace", "session", sid] });
       const n = Array.isArray(result) ? result.length : 1;
-      toast.success(n > 1 ? `Прикреплено файлов: ${n}` : "Файл прикреплен");
+      toast.success(n > 1 ? t("Прикреплено файлов: {n}", { n }) : t("Файл прикреплен"));
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
   });
@@ -546,7 +549,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
     mutationFn: ({ sid, name }: { sid: string; name: string }) => api.gptDeleteAttachment(sid, name),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["gpt-workspace", "session", sessionId] });
-      toast.success("Вложение удалено");
+      toast.success(t("Вложение удалено"));
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
   });
@@ -564,13 +567,13 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["text-llm-status"] });
       setModelPickerOpen(false);
-      toast.success("Модель успешно изменена");
+      toast.success(t("Модель успешно изменена"));
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
   });
 
   const busy = isStreaming || session?.status === "running";
-  const phaseLabel = streamingPhase || session?.phase_detail || (busy ? "Генерация ответа…" : "");
+  const phaseLabel = streamingPhase || session?.phase_detail || (busy ? t("Генерация ответа…") : "");
 
   const [elapsedSec, setElapsedSec] = useState(0);
   useEffect(() => {
@@ -578,8 +581,8 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
       setElapsedSec(0);
       return;
     }
-    const t = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
-    return () => window.clearInterval(t);
+    const timer = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    return () => window.clearInterval(timer);
   }, [busy]);
 
   const filesByName = useMemo(() => {
@@ -662,8 +665,8 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
       {dragOver && (
         <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-zinc-950/80 backdrop-blur-md border-2 border-dashed border-[#22d3ee]/80 animate-in fade-in">
           <Upload className="h-12 w-12 text-[#22d3ee] animate-bounce mb-3" />
-          <h3 className="text-lg font-bold text-white">Перетащите файлы сюда</h3>
-          <p className="text-sm text-white/60">Изображения, таблицы Excel, документы PDF/Word, скрипты</p>
+          <h3 className="text-lg font-bold text-white">{t("Перетащите файлы сюда")}</h3>
+          <p className="text-sm text-white/60">{t("Изображения, таблицы Excel, документы PDF/Word, скрипты")}</p>
         </div>
       )}
 
@@ -680,17 +683,17 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
             <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#22d3ee]/15 border border-[#22d3ee]/30 text-[#22d3ee]">
               <Bot className="h-4 w-4" />
             </div>
-            <span className="text-sm font-bold tracking-tight text-white">ИИ Чат</span>
+            <span className="text-sm font-bold tracking-tight text-white">{t("ИИ Чат")}</span>
           </div>
           <button
             type="button"
             onClick={() => createMut.mutate()}
             disabled={createMut.isPending}
             className="flex items-center gap-1.5 rounded-lg border border-[#22d3ee]/40 bg-[#22d3ee]/10 px-2.5 py-1.5 text-xs font-semibold text-[#22d3ee] transition hover:bg-[#22d3ee]/20 shadow-sm outline-none focus:outline-none focus-visible:outline-none ring-0"
-            title="Создать новый диалог"
+            title={t("Создать новый диалог")}
           >
             <Plus className="h-3.5 w-3.5" />
-            <span>Новый чат</span>
+            <span>{t("Новый чат")}</span>
           </button>
         </div>
 
@@ -700,7 +703,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
             <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-white/40" />
             <input
               type="text"
-              placeholder="Поиск диалогов..."
+              placeholder={t("Поиск диалогов...")}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="h-8 w-full rounded-lg border border-white/10 bg-white/[0.04] pl-8 pr-3 text-xs text-white placeholder:text-white/40 focus:border-[#22d3ee]/50 focus:outline-none focus:ring-1 focus:ring-[#22d3ee]/30 outline-none"
@@ -712,7 +715,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
           {filteredSessions.length === 0 ? (
             <div className="p-4 text-center text-xs text-white/40">
-              {searchQuery ? "Ничего не найдено" : "Пока нет диалогов. Создайте новый чат!"}
+              {searchQuery ? t("Ничего не найдено") : t("Пока нет диалогов. Создайте новый чат!")}
             </div>
           ) : (
             filteredSessions.map((s) => {
@@ -760,7 +763,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                       />
                     ) : (
                       <span className="truncate" title={s.title}>
-                        {s.title || "Диалог"}
+                        {s.title || t("Диалог")}
                       </span>
                     )}
                   </div>
@@ -775,7 +778,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                           setEditTitleValue(s.title || "");
                         }}
                         className="rounded p-1 text-white/50 hover:bg-white/10 hover:text-white outline-none"
-                        title="Переименовать"
+                        title={t("Переименовать")}
                       >
                         <Edit2 className="h-3 w-3" />
                       </button>
@@ -783,12 +786,12 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (confirm("Удалить этот чат?")) {
+                          if (confirm(t("Удалить этот чат?"))) {
                             deleteMut.mutate(s.id);
                           }
                         }}
                         className="rounded p-1 text-white/50 hover:bg-red-950/60 hover:text-red-400 outline-none"
-                        title="Удалить"
+                        title={t("Удалить")}
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -810,7 +813,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
             type="button"
             onClick={() => setSidebarOpen(false)}
             className="rounded-lg p-1.5 text-white/50 hover:bg-white/10 hover:text-white outline-none"
-            title="Свернуть боковую панель"
+            title={t("Свернуть боковую панель")}
           >
             <ChevronLeft className="h-4 w-4" />
           </button>
@@ -827,7 +830,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                 type="button"
                 onClick={() => setSidebarOpen(true)}
                 className="rounded-lg border border-white/10 bg-white/[0.04] p-1.5 text-white/60 hover:bg-white/10 hover:text-white outline-none"
-                title="Развернуть историю"
+                title={t("Развернуть историю")}
               >
                 <ChevronRight className="h-4 w-4" />
               </button>
@@ -835,7 +838,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
 
             <div className="flex items-center gap-2 min-w-0">
               <span className="truncate text-sm font-semibold text-white">
-                {session?.title || "Новый диалог"}
+                {session?.title || t("Новый диалог")}
               </span>
             </div>
           </div>
@@ -856,7 +859,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
               {modelPickerOpen && (
                 <div className="absolute right-0 top-full mt-2 z-[100] w-80 rounded-2xl border border-white/15 bg-[#16161b]/98 p-2.5 shadow-2xl backdrop-blur-2xl animate-in fade-in zoom-in-95 duration-150 ring-1 ring-white/10">
                   <div className="px-2.5 py-1.5 text-[11px] font-bold uppercase tracking-wider text-[#22d3ee] border-b border-white/[0.08] mb-1 flex items-center justify-between">
-                    <span>Выберите ИИ модель</span>
+                    <span>{t("Выберите ИИ модель")}</span>
                     <span className="text-[10px] text-white/40 font-mono">52 / vibecode / kie</span>
                   </div>
                   <div className="max-h-96 overflow-y-auto space-y-2 pr-1">
@@ -933,13 +936,13 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                   type="text"
                   value={msgSearchQuery}
                   onChange={(e) => setMsgSearchQuery(e.target.value)}
-                  placeholder="Поиск по сообщениям…"
+                  placeholder={t("Поиск по сообщениям…")}
                   autoFocus
                   className="w-32 sm:w-44 bg-transparent text-xs text-white placeholder:text-white/40 border-0 outline-none focus:outline-none ring-0"
                 />
                 {msgSearchQuery && (
                   <span className="text-[10px] text-[#22d3ee] font-mono whitespace-nowrap">
-                    {messagesToRender.length} совп.
+                    {messagesToRender.length} {t("совп.")}
                   </span>
                 )}
                 <button
@@ -949,7 +952,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                     setMsgSearchOpen(false);
                   }}
                   className="text-white/40 hover:text-white transition outline-none p-0.5"
-                  title="Закрыть поиск"
+                  title={t("Закрыть поиск")}
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -959,10 +962,10 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                 type="button"
                 onClick={() => setMsgSearchOpen(true)}
                 className="flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.04] px-2.5 py-1.5 text-xs font-semibold text-white/80 transition hover:bg-white/[0.08] hover:text-white outline-none"
-                title="Поиск сообщений в этом чате"
+                title={t("Поиск сообщений в этом чате")}
               >
                 <Search className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Поиск</span>
+                <span className="hidden sm:inline">{t("Поиск")}</span>
               </button>
             )}
 
@@ -972,7 +975,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
               onClick={() => {
                 const next = !autoScroll;
                 setAutoScroll(next);
-                toast.info(next ? "Автопрокрутка вниз включена" : "Автопрокрутка вниз выключена");
+                toast.info(next ? t("Автопрокрутка вниз включена") : t("Автопрокрутка вниз выключена"));
               }}
               className={cn(
                 "flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition outline-none",
@@ -980,10 +983,10 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                   ? "border-[#22d3ee]/40 bg-[#22d3ee]/10 text-[#22d3ee]"
                   : "border-white/10 bg-white/[0.04] text-white/50 hover:bg-white/[0.08] hover:text-white"
               )}
-              title={autoScroll ? "Автоскролл активен (нажмите, чтобы отключить)" : "Автоскролл отключен (нажмите, чтобы включить)"}
+              title={autoScroll ? t("Автоскролл активен (нажмите, чтобы отключить)") : t("Автоскролл отключен (нажмите, чтобы включить)")}
             >
               <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", autoScroll ? "text-[#22d3ee]" : "text-white/40")} />
-              <span className="hidden md:inline">Автоскролл: {autoScroll ? "Вкл" : "Выкл"}</span>
+              <span className="hidden md:inline">{t("Автоскролл:")} {autoScroll ? t("Вкл") : t("Выкл")}</span>
             </button>
 
             {/* ZIP Download button if session has outputs */}
@@ -992,7 +995,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                 href={api.gptOutputsZipUrl(session!.id)}
                 download
                 className="flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.04] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-white/[0.08] outline-none"
-                title="Скачать все сгенерированные файлы архивом"
+                title={t("Скачать все сгенерированные файлы архивом")}
               >
                 <Archive className="h-3.5 w-3.5 text-[#22d3ee]" />
                 <span>ZIP ({session!.outputs.length})</span>
@@ -1004,7 +1007,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
               type="button"
               onClick={() => onOpenChange(false)}
               className="rounded-xl border border-white/10 bg-white/[0.04] p-2 text-white/60 transition hover:bg-white/10 hover:text-white outline-none"
-              title="Закрыть (Esc)"
+              title={t("Закрыть (Esc)")}
             >
               <X className="h-4 w-4" />
             </button>
@@ -1021,13 +1024,13 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
           {msgSearchQuery.trim() && messagesToRender.length === 0 && (
             <div className="flex flex-col items-center justify-center py-12 text-center">
               <Search className="h-8 w-8 text-white/20 mb-2" />
-              <p className="text-xs text-white/50">По запросу «{msgSearchQuery}» ничего не найдено</p>
+              <p className="text-xs text-white/50">{t("По запросу «{q}» ничего не найдено", { q: msgSearchQuery })}</p>
               <button
                 type="button"
                 onClick={() => setMsgSearchQuery("")}
                 className="mt-3 text-xs text-[#22d3ee] underline underline-offset-2 hover:opacity-80"
               >
-                Сбросить фильтр
+                {t("Сбросить фильтр")}
               </button>
             </div>
           )}
@@ -1040,10 +1043,10 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                 <img src="/icon.svg" alt="Studio" className="h-10 w-10 shrink-0 rounded-lg shadow-sm" />
               </div>
               <h2 className="text-2xl font-bold tracking-tight text-white mb-2">
-                Чем я могу помочь сегодня?
+                {t("Чем я могу помочь сегодня?")}
               </h2>
               <p className="text-xs text-white/50 mb-8 max-w-md leading-relaxed">
-                Свободный ИИ-чат для сценариев, идей, анализа Excel/PDF и генерации документов. Прикрепляйте файлы через скрепку или перетаскиванием.
+                {t("Свободный ИИ-чат для сценариев, идей, анализа Excel/PDF и генерации документов. Прикрепляйте файлы через скрепку или перетаскиванием.")}
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full">
@@ -1059,7 +1062,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                   >
                     <div className="text-xl mb-2">{item.icon}</div>
                     <div className="text-xs font-bold text-white group-hover:text-[#22d3ee] transition-colors">
-                      {item.title}
+                      {t(item.title)}
                     </div>
                     <div className="text-[11px] text-white/45 line-clamp-2 mt-1">
                       {item.prompt}
@@ -1115,7 +1118,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                                 type="button"
                                 onClick={() => setPreviewImage({ url: f.url, title: name, downloadUrl: f.download_url })}
                                 className="group/att relative flex items-center gap-1.5 rounded-lg bg-black/40 px-2 py-1 text-[11px] font-medium text-[#22d3ee] border border-[#22d3ee]/30 hover:border-[#22d3ee] hover:bg-[#22d3ee]/10 transition-all outline-none"
-                                title="Нажмите, чтобы открыть изображение"
+                                title={t("Нажмите, чтобы открыть изображение")}
                               >
                                 {/* eslint-disable-next-line @next/next/no-img-element */}
                                 <img
@@ -1157,7 +1160,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                       <div className="mt-3.5 pt-3 border-t border-white/10 space-y-2">
                         <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#22d3ee]">
                           <FolderOutput className="h-3.5 w-3.5" />
-                          <span>Сгенерированные файлы ({m.output_files!.length})</span>
+                          <span>{t("Сгенерированные файлы (")}{m.output_files!.length})</span>
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           {m.output_files!.map((name) => {
@@ -1177,7 +1180,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                                       type="button"
                                       onClick={() => setPreviewImage({ url: f.url, title: label, downloadUrl: f.download_url })}
                                       className="group/thumb relative h-9 w-9 shrink-0 rounded-lg overflow-hidden border border-white/20 hover:border-[#22d3ee] transition-all outline-none"
-                                      title="Открыть полноразмерное изображение"
+                                      title={t("Открыть полноразмерное изображение")}
                                     >
                                       {/* eslint-disable-next-line @next/next/no-img-element */}
                                       <img src={f.url} alt="" className="h-full w-full object-cover bg-black group-hover/thumb:scale-110 transition-transform" />
@@ -1214,10 +1217,10 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                                     type="button"
                                     onClick={() => triggerDownload(f)}
                                     className="flex items-center gap-1 rounded-lg bg-[#22d3ee]/15 border border-[#22d3ee]/30 px-2 py-1 text-[11px] font-semibold text-[#22d3ee] hover:bg-[#22d3ee]/25 transition shadow-sm outline-none"
-                                    title="Скачать файл"
+                                    title={t("Скачать файл")}
                                   >
                                     <Download className="h-3 w-3" />
-                                    <span>Скачать</span>
+                                    <span>{t("Скачать")}</span>
                                   </button>
                                 )}
                               </div>
@@ -1231,7 +1234,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                     {!isUser && (
                       <div className="mt-3 flex items-center justify-between pt-2 border-t border-white/[0.06] text-[11px] text-white/40">
                         <div className="flex items-center gap-2">
-                          <span>{m.at ? new Date(m.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""}</span>
+                          <span>{m.at ? fmt.date(m.at, { hour: "2-digit", minute: "2-digit" }) : ""}</span>
                           {m.model && (
                             <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[9px] text-white/60">
                               {m.model}
@@ -1244,26 +1247,26 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                             onClick={() => handleRegenerate(idx)}
                             disabled={busy}
                             className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-white/60 hover:bg-white/10 hover:text-[#22d3ee] transition outline-none disabled:opacity-40"
-                            title="Сгенерировать ответ заново"
+                            title={t("Сгенерировать ответ заново")}
                           >
                             <RotateCcw className="h-3 w-3" />
-                            <span>Регенерировать</span>
+                            <span>{t("Регенерировать")}</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => copyToClipboard(cleanContent, m.id || String(idx))}
                             className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-white/60 hover:bg-white/10 hover:text-white transition outline-none"
-                            title="Скопировать текст ответа"
+                            title={t("Скопировать текст ответа")}
                           >
                             {copiedMessageId === (m.id || String(idx)) ? (
                               <>
                                 <Check className="h-3 w-3 text-[#22d3ee]" />
-                                <span className="text-[#22d3ee]">Скопировано</span>
+                                <span className="text-[#22d3ee]">{t("Скопировано")}</span>
                               </>
                             ) : (
                               <>
                                 <Copy className="h-3 w-3" />
-                                <span>Копировать</span>
+                                <span>{t("Копировать")}</span>
                               </>
                             )}
                           </button>
@@ -1274,21 +1277,21 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                     {/* User Message Actions */}
                     {isUser && (
                       <div className="mt-2 flex items-center justify-end gap-2 text-[10px] text-white/40">
-                        <span>{m.at ? new Date(m.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""}</span>
+                        <span>{m.at ? fmt.date(m.at, { hour: "2-digit", minute: "2-digit" }) : ""}</span>
                         <button
                           type="button"
                           onClick={() => handleEditPrompt(m.content)}
                           className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-white/50 hover:bg-white/10 hover:text-white transition outline-none"
-                          title="Редактировать запрос"
+                          title={t("Редактировать запрос")}
                         >
                           <Edit2 className="h-2.5 w-2.5" />
-                          <span>Редактировать</span>
+                          <span>{t("Редактировать")}</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => copyToClipboard(m.content, m.id || String(idx))}
                           className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-white/50 hover:bg-white/10 hover:text-white transition outline-none"
-                          title="Копировать запрос"
+                          title={t("Копировать запрос")}
                         >
                           {copiedMessageId === (m.id || String(idx)) ? (
                             <Check className="h-2.5 w-2.5 text-[#22d3ee]" />
@@ -1322,7 +1325,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                   <div className="mb-2.5 flex items-center gap-2 text-[11px] text-[#22d3ee] font-medium border-b border-white/[0.08] pb-1.5">
                     <Loader2 className="h-3 w-3 animate-spin" />
                     <span>{streamingPhase}</span>
-                    <span className="ml-auto font-mono text-[10px] text-white/40">{elapsedSec} сек</span>
+                    <span className="ml-auto font-mono text-[10px] text-white/40">{elapsedSec} {t("сек")}</span>
                   </div>
                 )}
                 {streamingText ? (
@@ -1331,7 +1334,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                   </div>
                 ) : (
                   <div className="flex items-center gap-1.5 py-1 text-white/40 text-xs italic animate-pulse">
-                    <span>Печатает ответ…</span>
+                    <span>{t("Печатает ответ…")}</span>
                   </div>
                 )}
               </div>
@@ -1348,7 +1351,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                 <Loader2 className="h-4 w-4 animate-spin text-[#22d3ee]" />
                 <div className="flex flex-col gap-0.5">
                   <span className="text-xs font-semibold text-white">{phaseLabel}</span>
-                  <span className="text-[10px] text-white/40 font-mono">Прошло: {elapsedSec} сек</span>
+                  <span className="text-[10px] text-white/40 font-mono">{t("Прошло:")} {elapsedSec} {t("сек")}</span>
                 </div>
               </div>
             </div>
@@ -1361,10 +1364,10 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                 type="button"
                 onClick={scrollToBottom}
                 className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-[#22d3ee]/40 bg-[#16161b]/95 backdrop-blur-md px-3.5 py-1.5 text-xs font-semibold text-white shadow-xl hover:bg-[#22d3ee]/20 hover:text-[#22d3ee] transition-all animate-in fade-in"
-                title="Прокрутить к последнему сообщению"
+                title={t("Прокрутить к последнему сообщению")}
               >
                 <ChevronDown className="h-4 w-4 text-[#22d3ee]" />
-                <span>Вниз</span>
+                <span>{t("Вниз")}</span>
               </button>
             </div>
           )}
@@ -1393,7 +1396,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                           type="button"
                           onClick={() => setPreviewImage({ url: f.url, title: label, downloadUrl: f.download_url })}
                           className="relative h-5 w-5 shrink-0 rounded overflow-hidden hover:opacity-80 transition outline-none"
-                          title="Открыть просмотр"
+                          title={t("Открыть просмотр")}
                         >
                           {/* eslint-disable-next-line @next/next/no-img-element */}
                           <img src={f.url} alt="" className="h-full w-full object-cover bg-black" />
@@ -1406,7 +1409,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                           type="button"
                           onClick={() => setPreviewImage({ url: f.url, title: label, downloadUrl: f.download_url })}
                           className="truncate max-w-[150px] font-medium text-left hover:text-[#22d3ee] transition outline-none"
-                          title="Открыть просмотр"
+                          title={t("Открыть просмотр")}
                         >
                           {label}
                         </button>
@@ -1420,7 +1423,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                         type="button"
                         onClick={() => deleteAttachMut.mutate({ sid: session!.id, name: f.name })}
                         className="text-white/40 hover:text-red-400 transition outline-none"
-                        title="Удалить вложение"
+                        title={t("Удалить вложение")}
                       >
                         <X className="h-3 w-3" />
                       </button>
@@ -1440,7 +1443,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                 onKeyDown={handleKeyDown}
                 rows={1}
                 style={{ outline: "none" }}
-                placeholder="Спросите что угодно или перетащите файл (Enter — отправить, Shift+Enter — перенос строки)..."
+                placeholder={t("Спросите что угодно или перетащите файл (Enter — отправить, Shift+Enter — перенос строки)...")}
                 className="w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-xs text-white placeholder:text-white/40 border-0 outline-none ring-0 focus:outline-none focus:ring-0 focus:border-0 min-h-[44px] max-h-[180px] leading-relaxed"
               />
 
@@ -1466,20 +1469,20 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                     onClick={() => fileInputRef.current?.click()}
                     disabled={busy || uploadMut.isPending}
                     className="flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.04] px-2.5 py-1 text-xs font-medium text-white/80 hover:bg-white/10 hover:text-white transition shadow-sm outline-none"
-                    title="Прикрепить файлы (картинки, Excel, PDF, Word, скрипты)"
+                    title={t("Прикрепить файлы (картинки, Excel, PDF, Word, скрипты)")}
                   >
                     {uploadMut.isPending ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-[#22d3ee]" />
                     ) : (
                       <Paperclip className="h-3.5 w-3.5 text-[#22d3ee]" />
                     )}
-                    <span>Прикрепить</span>
+                    <span>{t("Прикрепить")}</span>
                   </button>
                 </div>
 
                 <div className="flex items-center gap-2">
                   <span className="text-[10px] text-white/40 hidden sm:inline font-mono">
-                    Shift+Enter для переноса
+                    {t("Shift+Enter для переноса")}
                   </span>
 
                   {/* Send or Stop Button */}
@@ -1488,10 +1491,10 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                       type="button"
                       onClick={handleStop}
                       className="flex h-8 items-center gap-1.5 rounded-xl bg-red-600/90 hover:bg-red-500 text-white px-3 text-xs font-semibold transition-all shadow-md outline-none cursor-pointer scale-105 animate-pulse"
-                      title="Остановить генерацию"
+                      title={t("Остановить генерацию")}
                     >
                       <Square className="h-3.5 w-3.5 fill-current" />
-                      <span>Стоп</span>
+                      <span>{t("Стоп")}</span>
                     </button>
                   ) : (
                     <button
@@ -1504,7 +1507,7 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                           ? "bg-[#22d3ee] hover:bg-[#06b6d4] text-black shadow-[#22d3ee]/20 cursor-pointer scale-105 font-bold"
                           : "bg-white/[0.06] text-white/30 cursor-not-allowed opacity-60"
                       )}
-                      title="Отправить сообщение"
+                      title={t("Отправить сообщение")}
                     >
                       <Send className="h-3.5 w-3.5" />
                     </button>
@@ -1542,25 +1545,25 @@ export function GptWorkspace({ open, onOpenChange }: Props) {
                   target="_blank"
                   rel="noreferrer"
                   className="flex items-center gap-1 rounded-lg border border-white/15 bg-white/[0.05] px-2.5 py-1 text-xs text-white/80 hover:bg-white/10 hover:text-white transition outline-none"
-                  title="Открыть в новой вкладке"
+                  title={t("Открыть в новой вкладке")}
                 >
                   <ExternalLink className="h-3 w-3" />
-                  <span className="hidden sm:inline">В новой вкладке</span>
+                  <span className="hidden sm:inline">{t("В новой вкладке")}</span>
                 </a>
                 <a
                   href={previewImage.downloadUrl || `${previewImage.url}${previewImage.url.includes("?") ? "&" : "?"}download=1`}
                   download
                   className="flex items-center gap-1 rounded-lg bg-[#22d3ee]/20 border border-[#22d3ee]/40 px-2.5 py-1 text-xs font-semibold text-[#22d3ee] hover:bg-[#22d3ee]/30 transition outline-none"
-                  title="Скачать изображение"
+                  title={t("Скачать изображение")}
                 >
                   <Download className="h-3 w-3" />
-                  <span className="hidden sm:inline">Скачать</span>
+                  <span className="hidden sm:inline">{t("Скачать")}</span>
                 </a>
                 <button
                   type="button"
                   onClick={() => setPreviewImage(null)}
                   className="rounded-lg p-1 text-white/60 hover:bg-white/10 hover:text-white transition outline-none ml-1"
-                  title="Закрыть (Esc)"
+                  title={t("Закрыть (Esc)")}
                 >
                   <X className="h-4 w-4" />
                 </button>

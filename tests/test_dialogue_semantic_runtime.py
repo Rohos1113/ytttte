@@ -7,7 +7,7 @@ from app.services.plan_cinema import dialogue_semantics, nodes
 
 
 @pytest.mark.parametrize("reject_always", [False, True])
-async def test_dialogue_semantic_retry_before_publish(monkeypatch, reject_always, tmp_path):
+async def test_dialogue_semantic_singleton_rejection_before_publish(monkeypatch, reject_always, tmp_path):
     scene = {"id": "uuid1", "номер": 1, "персонажи": [], "id_плана": ["P1"]}
     apply = SimpleNamespace(
         load_scenes=AsyncMock(return_value=[object()]),
@@ -25,13 +25,10 @@ async def test_dialogue_semantic_retry_before_publish(monkeypatch, reject_always
     monkeypatch.setattr(dialogue_semantics, "validate_dialogue_semantics", review)
     project = SimpleNamespace(id=4, data_dir=tmp_path)
     session = SimpleNamespace(commit=AsyncMock())
-    if reject_always:
-        with pytest.raises(RuntimeError, match="R-DLG-SEMANTIC"):
-            await nodes._run_dialogues(session, project, node_key="test")
-        apply.write_scene_attrs.assert_not_awaited()
-        assert ask.await_count == 3
-    else:
+    # P1 is already the smallest source-owned unit. Even a later successful
+    # verdict must not cause an implicit retry or publish unaccepted speech.
+    with pytest.raises(RuntimeError, match="минимальная логическая пачка не принята.*missing"):
         await nodes._run_dialogues(session, project, node_key="test")
-        assert ask.await_count == 2
-        apply.write_scene_attrs.assert_awaited_once()
-        assert "missing" in ask.await_args_list[1].args[3]
+    apply.write_scene_attrs.assert_not_awaited()
+    assert ask.await_count == 1
+    assert review.await_count == 1

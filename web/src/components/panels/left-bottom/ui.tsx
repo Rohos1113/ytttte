@@ -1,9 +1,11 @@
 "use client";
 import { useEffect, useState } from "react";
+import { useT } from "@/i18n/provider";
 
 export const ACCENT = "#2dd4bf";
 
 export function PanelShell({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+  const t = useT("misc");
   const [shown, setShown] = useState(false);
   useEffect(() => { const t = requestAnimationFrame(() => setShown(true)); return () => cancelAnimationFrame(t); }, []);
   return (
@@ -11,9 +13,9 @@ export function PanelShell({ title, onClose, children }: { title: string; onClos
       <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3">
         <div className="flex items-center gap-2">
           <span className="text-[17px] font-medium text-white">{title}</span>
-          <span className="rounded-md px-1.5 py-0.5 text-sm" style={{ color: ACCENT, background: "rgba(45,212,191,0.12)" }}>демо-данные</span>
+          <span className="rounded-md px-1.5 py-0.5 text-sm" style={{ color: ACCENT, background: "rgba(45,212,191,0.12)" }}>{t("демо-данные")}</span>
         </div>
-        <button type="button" onClick={onClose} aria-label="Закрыть" className="flex h-8 w-8 items-center justify-center rounded-lg text-[18px] text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-white">×</button>
+        <button type="button" onClick={onClose} aria-label={t("Закрыть")} className="flex h-8 w-8 items-center justify-center rounded-lg text-[18px] text-zinc-400 transition-colors hover:bg-white/[0.06] hover:text-white">×</button>
       </div>
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">{children}</div>
     </div>
@@ -48,8 +50,9 @@ export function Chips<T extends string>({ value, options, onChange }: { value: T
 }
 
 export function StatusPill({ s }: { s: "успешно" | "ожидает" | "ошибка" }) {
+  const t = useT("misc");
   const c = s === "успешно" ? ACCENT : s === "ожидает" ? "#fbbf24" : "#f87171";
-  return <span className="rounded-md px-1.5 py-0.5 text-sm" style={{ color: c, background: c + "1f" }}>{s}</span>;
+  return <span className="rounded-md px-1.5 py-0.5 text-sm" style={{ color: c, background: c + "1f" }}>{t(s)}</span>;
 }
 
 export function Empty({ text }: { text: string }) {

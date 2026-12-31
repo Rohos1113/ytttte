@@ -1,12 +1,13 @@
 "use client";
 
 import { useState } from "react";
+import { useFormat, useT } from "@/i18n/provider";
 import { Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PlanCard } from "@/components/action-layer/plan-card";
 import { RunProgress } from "@/components/action-layer/run-progress";
 import { describeError, previewFromError, previewPlan, type PlanPreviewResponse } from "@/lib/action-layer";
-import { formatNoticeTime, NOTICE_LEVEL_RU, type ChatNotice, type NoticeAction } from "@/lib/chat-notices";
+import { NOTICE_LEVEL_RU, type ChatNotice, type NoticeAction } from "@/lib/chat-notices";
 import { cn } from "@/lib/utils";
 
 const LEVEL_CLASS: Record<ChatNotice["level"], string> = {
@@ -32,6 +33,8 @@ export function ChatNoticeCard({
   showProject: boolean;
   onRead: (id: number) => void;
 }) {
+  const t = useT("orchestrator");
+  const fmt = useFormat();
   const [plan, setPlan] = useState<PlanPreviewResponse | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -61,11 +64,11 @@ export function ChatNoticeCard({
       className={cn("mb-3 rounded-xl border px-3 py-2.5 text-[12px]", LEVEL_CLASS[notice.level], notice.read && "opacity-70")}
     >
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-        <span className={cn("text-[10px] font-semibold", LEVEL_TEXT[notice.level])}>{NOTICE_LEVEL_RU[notice.level]}</span>
+        <span className={cn("text-[10px] font-semibold", LEVEL_TEXT[notice.level])}>{t(NOTICE_LEVEL_RU[notice.level])}</span>
         {showProject && notice.project_id != null ? (
-          <span className="text-[10px] text-white/45">проект #{notice.project_id}</span>
+          <span className="text-[10px] text-white/45">{t("проект #{id}", { id: notice.project_id })}</span>
         ) : null}
-        <span className="text-[10px] text-white/35">{formatNoticeTime(notice.created_at)}</span>
+        <span className="text-[10px] text-white/35">{notice.created_at ? fmt.dateTime(notice.created_at, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : ""}</span>
       </div>
       <div className="mt-0.5 font-medium text-white/90">{notice.title}</div>
       {notice.text ? <p className="mt-0.5 whitespace-pre-wrap leading-relaxed text-white/70">{notice.text}</p> : null}
@@ -81,7 +84,7 @@ export function ChatNoticeCard({
             disabled={busy != null}
             onClick={() => void preview(action)}
           >
-            {busy === action.action_id ? "Готовлю план…" : action.label}
+            {busy === action.action_id ? t("Готовлю план…") : t(action.label)}
           </Button>
         ))}
         {!notice.read ? (
@@ -94,10 +97,10 @@ export function ChatNoticeCard({
             onClick={() => onRead(notice.id)}
           >
             <Check className="h-3 w-3" />
-            Прочитано
+            {t("Прочитано")}
           </Button>
         ) : (
-          <span className="text-[10px] text-white/35">прочитано</span>
+          <span className="text-[10px] text-white/35">{t("прочитано")}</span>
         )}
       </div>
       {error ? <p role="alert" className="mt-2 text-[11px] text-red-300">{error}</p> : null}

@@ -1,4 +1,4 @@
-{{STYLE:aspect}} Create a dense professional vertical avatar and turnaround sheet for the SAME exact character.
+Create a dense professional avatar and turnaround sheet for the SAME exact character.
 
 Use the character data from the database fields:
 
@@ -25,7 +25,7 @@ Minimal margins.
 Minimal spacing between views.
 
 ORIENTATION:
-the whole sheet is composed for a vertical portrait canvas
+the whole sheet fills the supplied image area; preserve the three-band composition
 all rows are stacked top to bottom, never side by side across the full width
 horizontal bands of drawings separated by minimal gaps
 

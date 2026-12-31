@@ -1,5 +1,7 @@
 /** Опции разрешения / качества / aspect для карточек в NodeModelPicker. */
 
+import { readUserPrefs } from "./user-prefs.ts";
+
 export type MediaQualityId = "low" | "medium" | "high";
 
 export const NODE_IMAGE_QUALITY_OPTIONS: { id: MediaQualityId; label: string }[] = [
@@ -34,6 +36,9 @@ export const NANO_BANANA_ASPECTS = [
 
 const SEEDREAM_ASPECTS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] as const;
 
+/** Seedream 5.5 принимает и 3:2/2:3; у Nano Banana 3 их нет — шлюз отдаёт 16:9. */
+const SEEDREAM_55_ASPECTS = [...SEEDREAM_ASPECTS, "3:2", "2:3"] as const;
+
 export type NodeMediaOptions = {
   resolutions: string[];
   qualities: { id: MediaQualityId; label: string }[];
@@ -53,9 +58,9 @@ export function mediaOptionsForModel(modelId: string | null | undefined): NodeMe
   const id = normalizeModelId(modelId || "");
   if (!id) return null;
 
-  if (id === "gpt-image-2" || id === "gpt-image-2.6-sunburst") {
+  if (id === "gpt-image-2") {
     return {
-      resolutions: ["1K", "2K"],
+      resolutions: ["1K", "2K", "4K"],
       qualities: NODE_IMAGE_QUALITY_OPTIONS,
       aspects: [...GPT_IMAGE_ASPECTS],
       defaultResolution: "2K",
@@ -113,6 +118,28 @@ export function mediaOptionsForModel(modelId: string | null | undefined): NodeMe
     return {
       resolutions,
       qualities: NODE_IMAGE_QUALITY_OPTIONS,
+      aspects: [...NANO_BANANA_ASPECTS],
+      defaultResolution: "2K",
+      defaultQuality: "medium",
+      defaultAspect: "16:9",
+    };
+  }
+
+  if (id === "seedream-5.5") {
+    return {
+      resolutions: ["1K", "2K"],
+      qualities: [],
+      aspects: [...SEEDREAM_55_ASPECTS],
+      defaultResolution: "2K",
+      defaultQuality: "medium",
+      defaultAspect: "16:9",
+    };
+  }
+
+  if (id === "gemini-nano-banana-3") {
+    return {
+      resolutions: ["1K", "2K"],
+      qualities: [],
       aspects: [...NANO_BANANA_ASPECTS],
       defaultResolution: "2K",
       defaultQuality: "medium",
@@ -220,5 +247,14 @@ export function resolutionToProjectId(resolution: string): string {
 }
 
 export function qualityLabel(id: string | null | undefined): string {
-  return NODE_IMAGE_QUALITY_OPTIONS.find((q) => q.id === id)?.label ?? id ?? "";
+  const found = NODE_IMAGE_QUALITY_OPTIONS.find((q) => q.id === id);
+  if (!found) return id ?? "";
+  let en = false;
+  try {
+    en = readUserPrefs().lang === "en";
+  } catch {
+    en = false;
+  }
+  if (en) return found.id === "low" ? "low" : found.id === "high" ? "max" : "medium";
+  return found.label;
 }

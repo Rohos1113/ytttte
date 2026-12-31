@@ -434,7 +434,10 @@ async def _run_worker_loop(bot) -> None:  # Bot | NoopBot
                 except Exception:  # noqa: BLE001
                     logger.exception("fallback unstick after policy fail #{}", project_id)
         finally:
-            unregister_advance_task(project_id)
+            unregister_advance_task(project_id, asyncio.current_task())
+            from app.services.pipeline_worker import wake_worker
+
+            wake_worker()
 
     _last_mass_pause_log = False
 
@@ -513,13 +516,63 @@ async def _run_worker_loop(bot) -> None:  # Bot | NoopBot
                 projects = (
                     (await s.execute(select(Project).where(Project.status.in_(active)))).scalars().all()
                 )
+                # Отложенные ручные ▶: проект уже не выполняет шаг (*_ready),
+                # но его нода ждёт своей очереди — поднимаем её здесь.
+                from app.services.project_steps import (
+                    QUEUED_START_IDS,
+                    start_queued_manual_start,
+                )
+
+                for queued_id in list(QUEUED_START_IDS):
+                    if any(p.id == queued_id for p in projects) or is_generation_active(queued_id):
+                        continue
+                    queued_project = await s.get(Project, queued_id)
+                    if queued_project is None or is_user_stopped(queued_project):
+                        continue
+                    try:
+                        queued_status = await start_queued_manual_start(s, queued_project)
+                    except Exception:  # noqa: BLE001
+                        logger.exception("worker: отложенный ▶ #%s не запустился", queued_id)
+                        continue
+                    if queued_status:
+                        await s.commit()
+                        logger.info(
+                            "worker: отложенный ▶ #{} → {}", queued_id, queued_status
+                        )
+                        try:
+                            from app.services.pipeline_worker import wake_worker
+
+                            wake_worker()
+                        except Exception:  # noqa: BLE001
+                            pass
                 max_parallel = worker_max_parallel()
-                slots_free = max(0, max_parallel - active_advance_count())
+                # Слоты делят продвижения проектов и параллельные ноды: иначе
+                # «Параллель проектов = 2» и две ноды в работе давали бы три
+                # одновременные работы.
+                from app.services.node_jobs import active_node_jobs
+
+                slots_free = max(
+                    0, max_parallel - active_advance_count() - active_node_jobs()
+                )
                 to_start: list[tuple[int, str]] = []
                 # Чат-оркестратор читает, почему проект не взят (очередь, а не простой).
                 keep_worker_waits(p.id for p in projects)
 
                 for idx, p in enumerate(projects):
+                    if not is_generation_active(p.id) and isinstance(p.meta, dict) and p.meta.get("queued_manual_start"):
+                        from app.services.project_steps import start_queued_manual_start
+
+                        try:
+                            started_status = await start_queued_manual_start(s, p)
+                        except Exception:  # noqa: BLE001
+                            logger.exception("worker: отложенный ▶ #%s не запустился", p.id)
+                            started_status = None
+                        if started_status:
+                            await s.commit()
+                            from app.services.pipeline_worker import wake_worker
+
+                            wake_worker()
+                            continue
                     if is_user_stopped(p):
                         note_worker_wait(p.id, "user_stop")
                         logger.debug(
@@ -626,27 +679,16 @@ async def _run_worker_loop(bot) -> None:  # Bot | NoopBot
                     )
                 for project_id, prev_status_value in to_start:
                     key = (project_id, prev_status_value)
-                    if max_parallel <= 1:
-                        # N=1: как раньше — дождаться шага до следующего тика.
-                        wrapper = asyncio.create_task(
-                            _handle_one_advance(
-                                project_id,
-                                prev_status_value,
-                                key=key,
-                            )
+                    # Даже при N=1 петля продолжает тикать: увеличение лимита
+                    # и стоп других проектов применяются во время длинного шага.
+                    wrapper = asyncio.create_task(
+                        _handle_one_advance(
+                            project_id,
+                            prev_status_value,
+                            key=key,
                         )
-                        register_advance_task(project_id, wrapper)
-                        await wrapper
-                    else:
-                        # N>1: fire-and-forget, слоты считает active_advance_count.
-                        wrapper = asyncio.create_task(
-                            _handle_one_advance(
-                                project_id,
-                                prev_status_value,
-                                key=key,
-                            )
-                        )
-                        register_advance_task(project_id, wrapper)
+                    )
+                    register_advance_task(project_id, wrapper)
 
                 # --- auto_mode ---
                 # 1) auto-advance: для auto_mode проектов в *_ready

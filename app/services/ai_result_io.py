@@ -303,16 +303,37 @@ def parse_json_object(reply: str) -> dict[str, Any]:
     start = text.find("{")
     if start < 0:
         raise ValueError("в ответе нет JSON-объекта")
-    depth = 0
-    for i in range(start, len(text)):
-        ch = text[i]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                try:
-                    return json.loads(text[start : i + 1])
-                except json.JSONDecodeError as e:
-                    raise ValueError(f"JSON не парсится: {e}") from e
-    raise ValueError("JSON-объект не закрыт")
+    decoder = json.JSONDecoder(strict=False)
+    try:
+        payload, _end = decoder.raw_decode(text, start)
+    except json.JSONDecodeError as exc:
+        # Some relays append an unfinished bookkeeping string after a complete
+        # ops array. Recover only that complete field, never an unfinished op.
+        cursor = start + 1
+        while cursor < len(text) and text[cursor].isspace():
+            cursor += 1
+        try:
+            key, cursor = decoder.raw_decode(text, cursor)
+            while cursor < len(text) and text[cursor].isspace():
+                cursor += 1
+            if key != "ops" or text[cursor:cursor + 1] != ":":
+                raise ValueError("not an ops object")
+            cursor += 1
+            while cursor < len(text) and text[cursor].isspace():
+                cursor += 1
+            ops, cursor = decoder.raw_decode(text, cursor)
+            if not isinstance(ops, list):
+                raise ValueError("ops is not an array")
+            remainder = text[cursor:].lstrip()
+            if not remainder.startswith(","):
+                raise ValueError("no bookkeeping suffix")
+            remainder = remainder[1:].lstrip()
+            suffix_key, suffix_end = decoder.raw_decode(remainder)
+            if suffix_key != "z_end_turn_review" or not remainder[suffix_end:].lstrip().startswith(":"):
+                raise ValueError("not a bookkeeping suffix")
+            return {"ops": ops}
+        except (json.JSONDecodeError, ValueError, IndexError):
+            raise ValueError(f"JSON не парсится: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("ответ — не JSON-объект")
+    return payload

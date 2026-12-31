@@ -14,7 +14,7 @@ def test_camera_roles_bound_to_exact_source_and_first_in_both_phase_bases():
     shot["эмоции"] = "правый профиль — текст в контексте, не роль камеры"
     shot["съемка"]["начало"]["ракурс"]["горизонтальный"] = "правый профиль"
     shot["съемка"]["конец"]["ракурс"]["горизонтальный"] = "со спины"
-    value = compiler.build_card(shot, attrs, characters, location, TEMPLATE, metadata_only=True)["image_prompt_v2"]
+    value = compiler.build_card(shot, attrs, characters, location, TEMPLATE, metadata_only=True)["image_prompt"]
     assert value["status"] == "ready", value["reasons"]
     for phase, source in (("start", "начало"), ("end", "конец")):
         state = value[phase]
@@ -38,11 +38,11 @@ def test_camera_roles_bound_to_exact_source_and_first_in_both_phase_bases():
         contract = {"start": state, "end": None} if phase == "start" else {"start": {"required_text": [], "visible_characters": []}, "end": state}
         if phase == "start":
             row.pop("промт_картинки_конец")
-        node.validate_prompt_row(row, {"image_prompt_v2": contract})
+        node.validate_prompt_row(row, {"image_prompt": contract})
         field = "промт_картинки" if phase == "start" else "промт_картинки_конец"
         row[field] += "\nКамера как на референсе."
         with pytest.raises(ValueError, match="неизменяемой основе"):
-            node.validate_prompt_row(row, {"image_prompt_v2": contract})
+            node.validate_prompt_row(row, {"image_prompt": contract})
 
 
 def test_missing_principal_is_not_invented_and_reference_inventory_not_visibility():
@@ -50,7 +50,7 @@ def test_missing_principal_is_not_invented_and_reference_inventory_not_visibilit
     shot["съемка"]["задача"] = "Показать стол и письмо."
     description = "Один стол и два шкафа."
     attrs["паспорт_локации"]["description"] = description
-    state = compiler.build_card(shot, attrs, characters, location, TEMPLATE, metadata_only=True)["image_prompt_v2"]["start"]
+    state = compiler.build_card(shot, attrs, characters, location, TEMPLATE, metadata_only=True)["image_prompt"]["start"]
     optics = state["shot_data"]["оптика_шота"]
     assert "Задача/субъект: Показать стол и письмо." in optics
     assert "основной участник" not in optics.lower()

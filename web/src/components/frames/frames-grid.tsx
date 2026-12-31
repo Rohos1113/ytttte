@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 export function FramesGrid({
   projectId,
@@ -20,6 +21,7 @@ export function FramesGrid({
   open: boolean;
   onOpenChange: (o: boolean) => void;
 }) {
+  const tr = useT("canvas");
   const frames = useQuery({
     queryKey: ["frames", projectId],
     queryFn: () => api.listFrames(projectId!),
@@ -31,7 +33,7 @@ export function FramesGrid({
       <SheetContent side="right" className="!max-w-5xl">
         <SheetHeader>
           <SheetTitle>
-            Кадры проекта{" "}
+            {tr("Кадры проекта")}{" "}
             {frames.data && (
               <Badge variant="muted" className="ml-2 h-5 px-2">
                 {frames.data.length}
@@ -39,21 +41,19 @@ export function FramesGrid({
             )}
           </SheetTitle>
           <SheetDescription>
-            Все кадры с озвучкой, image-prompts и animation-prompts. Все поля
-            редактируются inline — изменения сохраняются по Cmd/Ctrl+Enter или
-            кнопке.
+            {tr("Все кадры с озвучкой, image-prompts и animation-prompts. Все поля редактируются inline — изменения сохраняются по Cmd/Ctrl+Enter или кнопке.")}
           </SheetDescription>
         </SheetHeader>
 
         <div className="flex-1 overflow-auto">
           {!projectId ? (
-            <EmptyMessage text="Выбери проект сначала." />
+            <EmptyMessage text={tr("Выбери проект сначала.")} />
           ) : frames.isLoading ? (
             <div className="flex h-full items-center justify-center">
               <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
             </div>
           ) : !frames.data || frames.data.length === 0 ? (
-            <EmptyMessage text="Кадров пока нет — пройди шаги «Сценарий → Закадровый текст → Разбивка»." />
+            <EmptyMessage text={tr("Кадров пока нет — пройди шаги «Сценарий → Закадровый текст → Разбивка».")} />
           ) : (
             <div className="flex flex-col divide-y divide-border">
               {frames.data.map((frame) => (
@@ -68,6 +68,7 @@ export function FramesGrid({
 }
 
 function FrameRow({ frame }: { frame: FrameDTO }) {
+  const tr = useT("canvas");
   const qc = useQueryClient();
   const [voiceover, setVoiceover] = useState(frame.voiceover_text);
   const [imagePrompt, setImagePrompt] = useState(frame.image_prompt ?? "");
@@ -93,10 +94,10 @@ function FrameRow({ frame }: { frame: FrameDTO }) {
         animation_prompt: animPrompt || null,
       }),
     onSuccess: () => {
-      toast.success(`Кадр #${frame.number} сохранён`);
+      toast.success(tr("Кадр #{n} сохранён", { n: frame.number }));
       qc.invalidateQueries({ queryKey: ["frames", frame.project_id] });
     },
-    onError: (e) => toast.error(`Не удалось сохранить: ${String(e)}`),
+    onError: (e) => toast.error(tr("Не удалось сохранить: {error}", { error: String(e) })),
   });
 
   const handleSave = () => {
@@ -130,10 +131,10 @@ function FrameRow({ frame }: { frame: FrameDTO }) {
       </div>
 
       <Field
-        label="Озвучка"
+        label={tr("Озвучка")}
         value={voiceover}
         onChange={setVoiceover}
-        placeholder="Закадровый текст..."
+        placeholder={tr("Закадровый текст...")}
         rows={3}
         onKeyDown={onKeyDown}
       />
@@ -141,7 +142,7 @@ function FrameRow({ frame }: { frame: FrameDTO }) {
         label="Image prompt"
         value={imagePrompt}
         onChange={setImagePrompt}
-        placeholder="Промт для генерации картинки..."
+        placeholder={tr("Промт для генерации картинки...")}
         rows={3}
         onKeyDown={onKeyDown}
       />
@@ -149,7 +150,7 @@ function FrameRow({ frame }: { frame: FrameDTO }) {
         label="Animation prompt"
         value={animPrompt}
         onChange={setAnimPrompt}
-        placeholder="Промт для оживления (Veo)..."
+        placeholder={tr("Промт для оживления (Veo)...")}
         rows={3}
         onKeyDown={onKeyDown}
       />

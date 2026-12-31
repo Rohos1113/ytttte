@@ -161,6 +161,16 @@ async def _concat_mp3(parts: list[Path], out_path: Path) -> Path:
     return out_path
 
 
+def _http_client(timeout: float) -> httpx.AsyncClient:
+    """HTTP-клиент 11Labs с прокси из ``ELEVENLABS_PROXY_URL``, если задан."""
+    from app.settings import settings
+
+    proxy = (settings.elevenlabs_api_proxy_url or "").strip()
+    if proxy:
+        return httpx.AsyncClient(timeout=timeout, proxy=proxy)
+    return httpx.AsyncClient(timeout=timeout)
+
+
 class ElevenLabsApi:
     """TTS через HTTP. Сигнатура `tts` совместима с `ElevenLabsBot`."""
 
@@ -177,7 +187,11 @@ class ElevenLabsApi:
             "Accept": "audio/mpeg",
         }
 
-    def _body(self, text: str) -> dict[str, object]:
+    def _body(
+        self,
+        text: str,
+        voice_settings_override: dict[str, float] | None = None,
+    ) -> dict[str, object]:
         from app.settings import settings
 
         body: dict[str, object] = {
@@ -189,6 +203,12 @@ class ElevenLabsApi:
             voice_settings["stability"] = float(settings.elevenlabs_stability)
         if settings.elevenlabs_similarity_boost is not None:
             voice_settings["similarity_boost"] = float(settings.elevenlabs_similarity_boost)
+        # Эмоция реплики сильнее глобальных настроек: она задаёт характер
+        # конкретной строки, а не всего проекта.
+        if voice_settings_override:
+            voice_settings.update(
+                {key: float(value) for key, value in voice_settings_override.items()}
+            )
         if voice_settings:
             body["voice_settings"] = voice_settings
         return body
@@ -199,6 +219,7 @@ class ElevenLabsApi:
         text: str,
         voice_id: str,
         out_path: Path,
+        voice_settings_override: dict[str, float] | None = None,
     ) -> Path:
         from app.bots.wavespeed_http import (
             WaveSpeedError,
@@ -211,8 +232,11 @@ class ElevenLabsApi:
 
         if wavespeed_configured():
             payload: dict[str, Any] = {"text": text, "voice_id": voice_id}
-            if settings.elevenlabs_stability is not None:
-                payload["stability"] = float(settings.elevenlabs_stability)
+            stability = settings.elevenlabs_stability
+            if voice_settings_override and "stability" in voice_settings_override:
+                stability = float(voice_settings_override["stability"])
+            if stability is not None:
+                payload["stability"] = float(stability)
             if settings.elevenlabs_similarity_boost is not None:
                 payload["similarity"] = float(settings.elevenlabs_similarity_boost)
             try:
@@ -228,7 +252,7 @@ class ElevenLabsApi:
             url,
             headers=self._headers(),
             params={"output_format": settings.elevenlabs_output_format},
-            json=self._body(text),
+            json=self._body(text, voice_settings_override),
         )
         if resp.status_code != 200:
             detail = resp.text[:300]
@@ -252,14 +276,23 @@ class ElevenLabsApi:
         timeout: float = 300,
         voice_id: str | None = None,
         project_id: int | None = None,
+        voice_settings: dict[str, float] | None = None,
+        audio_tag: str | None = None,
     ) -> Path:
-        """Озвучить текст в `out_path` (mp3). Возвращает путь к файлу."""
+        """Озвучить текст в `out_path` (mp3). Возвращает путь к файлу.
+
+        ``voice_settings`` — настройки одной реплики (эмоция), перекрывают
+        глобальные из ``.env``; ``audio_tag`` — тег v3, добавляется к тексту
+        только осознанно (для v2 тег стал бы произносимым текстом).
+        """
         from app.bots.wavespeed_http import wavespeed_configured
         from app.services.elevenlabs_voices import DEFAULT_ELEVENLABS_VOICE_ID
         from app.services.media_ledger import media_call
         from app.settings import settings
 
         vid = (voice_id or DEFAULT_ELEVENLABS_VOICE_ID).strip()
+        if audio_tag:
+            text = f"{audio_tag} {text}"
         chunks = split_text_for_tts(text)
         if not chunks:
             raise ElevenLabsApiError("11Labs API: пустой текст озвучки")
@@ -282,14 +315,14 @@ class ElevenLabsApi:
             unit="char",
             project_id=project_id,
         ):
-            async with httpx.AsyncClient(timeout=float(timeout)) as client:
+            async with _http_client(float(timeout)) as client:
                 if len(chunks) == 1:
-                    await self._one_request(client, chunks[0], vid, out_path)
+                    await self._one_request(client, chunks[0], vid, out_path, voice_settings)
                 else:
                     parts: list[Path] = []
                     for i, chunk in enumerate(chunks, start=1):
                         part = out_path.parent / f"{out_path.stem}_part{i:02d}.mp3"
-                        await self._one_request(client, chunk, vid, part)
+                        await self._one_request(client, chunk, vid, part, voice_settings)
                         parts.append(part)
                     await _concat_mp3(parts, out_path)
                     for part in parts:

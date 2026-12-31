@@ -24,6 +24,7 @@ import {
   type GenStyleDef,
 } from "@/lib/inspiration-styles";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 /** Габариты окна: слева категории, в центре стили, справа карточка. */
 const PANEL_W = 860;
@@ -109,6 +110,7 @@ export function InspirationMenu({
   onChange: (id: string) => void;
   className?: string;
 }) {
+  const tr = useT("outsee");
   const [open, setOpen] = useState(false);
   const [artUrls, setArtUrls] = useState<Record<string, string>>({});
   const [catId, setCatId] = useState<string>(INSPIRATION_CATEGORIES[0]?.id ?? "");
@@ -168,9 +170,9 @@ export function InspirationMenu({
       }
       onChange(style.id);
       setOpen(false);
-      toast.success(`Стиль «${style.name}» выбран`);
+      toast.success(tr("Стиль «{name}» выбран", { name: style.name }));
     },
-    [onChange],
+    [onChange, tr],
   );
 
   const reset = useCallback(() => {
@@ -189,12 +191,12 @@ export function InspirationMenu({
         ref={buttonRef}
         type="button"
         data-testid="inspiration-button"
-        aria-label="Вдохновение — каталог стилей"
+        aria-label={tr("Вдохновение — каталог стилей")}
         aria-pressed={open}
         title={
           active
-            ? `Вдохновение — каталог стилей. Выбран «${active.name}»`
-            : "Вдохновение — каталог стилей"
+            ? tr("Вдохновение — каталог стилей. Выбран «{name}»", { name: active.name })
+            : tr("Вдохновение — каталог стилей")
         }
         onClick={() => setOpen((o) => !o)}
         className={cn(
@@ -216,7 +218,7 @@ export function InspirationMenu({
           ref={panelRef}
           data-testid="inspiration-menu"
           role="dialog"
-          aria-label="Каталог стилей"
+          aria-label={tr("Каталог стилей")}
           style={{ width: detail ? PANEL_W : PANEL_W - 398, height: PANEL_H }}
           onPointerDown={(e) => e.stopPropagation()}
           className="absolute bottom-full left-[-20px] z-50 mb-3 flex flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#121216]/95 shadow-[0_25px_70px_rgba(0,0,0,0.85)] ring-1 ring-white/10 backdrop-blur-2xl"
@@ -225,13 +227,13 @@ export function InspirationMenu({
           <div className="flex shrink-0 items-center justify-between gap-3 border-b border-white/[0.08] bg-[#16161b]/95 px-3 py-2.5">
             <div className="flex min-w-0 items-center gap-2">
               <span data-testid="inspiration-title" className="text-[13px] font-bold tracking-tight text-white/90">
-                Каталог стилей
+                {tr("Каталог стилей")}
               </span>
               <span className="rounded-full bg-white/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#2dd4bf]">
-                {INSPIRATION_CATEGORIES.length} кат. · {INSPIRATION_STYLES.length} стилей
+                {tr("{cats} кат. · {styles} стилей", { cats: INSPIRATION_CATEGORIES.length, styles: INSPIRATION_STYLES.length })}
               </span>
               {active ? (
-                <span className="truncate text-[10.5px] text-white/40">выбран «{active.name}»</span>
+                <span className="truncate text-[10.5px] text-white/40">{tr("выбран «{name}»", { name: active.name })}</span>
               ) : null}
             </div>
             <div className="flex shrink-0 items-center gap-2">
@@ -241,13 +243,13 @@ export function InspirationMenu({
                   onClick={reset}
                   className="rounded-lg border border-white/12 px-2.5 py-1 text-[11px] text-white/60 transition hover:border-[#2dd4bf]/50 hover:text-white"
                 >
-                  Без стиля
+                  {tr("Без стиля")}
                 </button>
               ) : null}
               <button
                 type="button"
                 onClick={() => setOpen(false)}
-                aria-label="Закрыть каталог"
+                aria-label={tr("Закрыть каталог")}
                 className="rounded-lg border border-white/10 p-1 text-white/50 transition hover:bg-white/10 hover:text-white"
               >
                 <X className="h-3.5 w-3.5" />
@@ -261,10 +263,10 @@ export function InspirationMenu({
               data-testid="inspiration-categories"
               className="w-[196px] shrink-0 overflow-y-auto border-r border-white/[0.08] p-2"
               role="tablist"
-              aria-label="Категории стилей"
+              aria-label={tr("Категории стилей")}
             >
               <p className="mb-1.5 px-1 text-[9px] font-bold tracking-[0.14em] text-white/30 uppercase">
-                Категории
+                {tr("Категории")}
               </p>
               {INSPIRATION_CATEGORIES.map((c) => {
                 const isActive = c.id === category?.id;
@@ -303,7 +305,7 @@ export function InspirationMenu({
                         {c.name}
                       </span>
                       <span className="mt-0.5 flex items-center gap-1 text-[10px] text-white/40">
-                        {c.styles.length} стилей
+                        {tr("{n} стилей", { n: c.styles.length })}
                         {hasSelected ? <Check className="h-2.5 w-2.5 text-[#2dd4bf]" /> : null}
                       </span>
                     </span>
@@ -317,7 +319,7 @@ export function InspirationMenu({
               className="w-[264px] shrink-0 overflow-y-auto border-r border-white/[0.08] p-2"
             >
               <p className="mb-1.5 px-1 text-[9px] font-bold tracking-[0.14em] text-white/30 uppercase">
-                Стили
+                {tr("Стили")}
               </p>
               {(category?.styles ?? []).map((s) => {
                 const isOpen = s.id === detailId;
@@ -346,7 +348,7 @@ export function InspirationMenu({
                     </div>
                     {s.id === value ? (
                       <span className="absolute top-1 right-1 flex items-center gap-0.5 rounded bg-[#2dd4bf] px-1 py-0.5 text-[9px] font-bold text-black">
-                        <Check className="h-2.5 w-2.5" /> выбран
+                        <Check className="h-2.5 w-2.5" /> {tr("выбран")}
                       </span>
                     ) : null}
                   </button>
@@ -378,7 +380,7 @@ export function InspirationMenu({
                       </div>
                     ) : null}
                     <div className="mt-2 mb-1 text-[10px] font-semibold tracking-wide text-white/40 uppercase">
-                      Промпт
+                      {tr("Промпт")}
                     </div>
                     <div
                       data-testid="inspiration-style-prompt"
@@ -400,10 +402,10 @@ export function InspirationMenu({
                   >
                     {detail.id === value ? (
                       <>
-                        <Check className="h-3.5 w-3.5" /> Выбран
+                        <Check className="h-3.5 w-3.5" /> {tr("Выбран")}
                       </>
                     ) : (
-                      "Выбрать стиль"
+                      tr("Выбрать стиль")
                     )}
                   </button>
                 </>

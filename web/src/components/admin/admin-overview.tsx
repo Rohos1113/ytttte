@@ -17,6 +17,7 @@ import {
   UserX,
 } from "lucide-react";
 import { adminApi, type AdminOverview } from "@/lib/admin-api";
+import { useT } from "@/i18n/provider";
 import {
   Badge,
   Btn,
@@ -27,14 +28,11 @@ import {
   Seg,
   Skel,
   Stat,
-  fmtDateTime,
-  fmtNum,
-  fmtRub,
-  fmtUsd,
   tableCls,
   tableWrap,
   tdCls,
   thCls,
+  useAdminFormat,
 } from "./admin-kit";
 
 const PERIODS: { v: number; t: string }[] = [
@@ -50,33 +48,36 @@ const SOURCES: { key: keyof AdminOverview["sources"]; label: string }[] = [
   { key: "cloud", label: "Облако (CDN)" },
 ];
 
-const shortDate = (s: string) => {
-  if (s.length >= 10) {
-    const parts = s.slice(0, 10).split("-");
-    if (parts.length === 3) return `${parts[2]}.${parts[1]}`;
-    return s.slice(5);
-  }
-  return s;
-};
-
 export function AdminOverviewTab() {
+  const t = useT("admin");
+  const af = useAdminFormat();
   const [days, setDays] = useState(30);
   const q = useQuery({
     queryKey: ["admin", "overview", days],
     queryFn: () => adminApi.overview(days),
   });
   const o = q.data;
+  const shortDate = (s: string) =>
+    s.length >= 10
+      ? af.date(s, { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit" })
+      : s;
 
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-3">
-        <span className="text-[13px] text-zinc-500">Период</span>
+        <span className="text-[13px] text-zinc-500">{t("Период")}</span>
         <div className="w-[300px]">
-          <Seg value={days} options={PERIODS} onChange={setDays} />
+          <Seg
+            value={days}
+            options={PERIODS.map((p) => ({ v: p.v, t: t(p.t) }))}
+            onChange={setDays}
+          />
         </div>
         <div className="flex-1" />
         {o ? (
-          <span className="text-[12px] text-zinc-600">обновлено {fmtDateTime(o.generated_at)}</span>
+          <span className="text-[12px] text-zinc-600">
+            {t("обновлено {date}", { date: af.dateTime(o.generated_at) })}
+          </span>
         ) : null}
       </div>
 
@@ -97,62 +98,80 @@ export function AdminOverviewTab() {
           <Skel h={240} />
         </div>
       ) : !o ? (
-        <Empty text="Нет данных обзора" action={<Btn onClick={() => void q.refetch()}>Обновить</Btn>} />
+        <Empty text={t("Нет данных обзора")} action={<Btn onClick={() => void q.refetch()}>{t("Обновить")}</Btn>} />
       ) : (
         <>
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <Stat
-              label="Пользователи"
-              value={fmtNum(o.users.total)}
-              hint={`+${fmtNum(o.users.new_period)} новых за ${fmtNum(o.period_days)} дн`}
+              label={t("Пользователи")}
+              value={af.num(o.users.total)}
+              hint={t("+{n} новых за {days} дн", {
+                n: af.num(o.users.new_period),
+                days: af.num(o.period_days),
+              })}
             />
             <Stat
-              label="Активных за 7 дней"
-              value={fmtNum(o.users.active_7d)}
-              hint={`админов: ${fmtNum(o.users.admins)} · блокировано: ${fmtNum(o.users.blocked)}`}
+              label={t("Активных за 7 дней")}
+              value={af.num(o.users.active_7d)}
+              hint={t("админов: {admins} · блокировано: {blocked}", {
+                admins: af.num(o.users.admins),
+                blocked: af.num(o.users.blocked),
+              })}
               tone="ok"
             />
             <Stat
-              label="Проекты"
-              value={fmtNum(o.projects.total)}
-              hint={`${fmtNum(o.projects.active)} в работе · ${fmtNum(o.projects.done)} готово`}
+              label={t("Проекты")}
+              value={af.num(o.projects.total)}
+              hint={t("{active} в работе · {done} готово", {
+                active: af.num(o.projects.active),
+                done: af.num(o.projects.done),
+              })}
             />
             <Stat
-              label="Генераций за период"
-              value={fmtNum(o.generations.period)}
-              hint={`всего ${fmtNum(o.generations.total)} · финалов ${fmtNum(o.generations.finals)}`}
+              label={t("Генераций за период")}
+              value={af.num(o.generations.period)}
+              hint={t("всего {total} · финалов {finals}", {
+                total: af.num(o.generations.total),
+                finals: af.num(o.generations.finals),
+              })}
             />
             <Stat
-              label="Запросов за период"
-              value={fmtNum(o.requests.period_calls)}
-              hint={o.sources.tracker_db ? `всего ${fmtNum(o.requests.total)}` : "API Tracker недоступен"}
+              label={t("Запросов за период")}
+              value={af.num(o.requests.period_calls)}
+              hint={o.sources.tracker_db ? t("всего {total}", { total: af.num(o.requests.total) }) : t("API Tracker недоступен")}
               tone={o.sources.tracker_db ? undefined : "warn"}
             />
             <Stat
-              label="Расход за период"
-              value={fmtUsd(o.requests.period_cost_usd)}
-              hint={`ошибок: ${fmtNum(o.requests.period_errors)}`}
+              label={t("Расход за период")}
+              value={af.usd(o.requests.period_cost_usd)}
+              hint={t("ошибок: {n}", { n: af.num(o.requests.period_errors) })}
               tone={o.requests.period_errors > 0 ? "warn" : undefined}
             />
             <Stat
-              label="Баланс кредитов у клиентов"
-              value={fmtNum(o.credits.balance_total)}
-              hint={`выдано ${fmtNum(o.credits.issued)} · списано ${fmtNum(o.credits.spent)}`}
+              label={t("Баланс кредитов у клиентов")}
+              value={af.num(o.credits.balance_total)}
+              hint={t("выдано {issued} · списано {spent}", {
+                issued: af.num(o.credits.issued),
+                spent: af.num(o.credits.spent),
+              })}
             />
             <Stat
-              label="Доход по подпискам (MRR)"
-              value={fmtRub(o.subscriptions.mrr_monthly_rub)}
-              hint={`в месяц · ${fmtNum(o.subscriptions.active)} активных · ${fmtNum(o.subscriptions.expiring_7d)} истекают`}
+              label={t("Доход по подпискам (MRR)")}
+              value={af.rub(o.subscriptions.mrr_monthly_rub)}
+              hint={t("в месяц · {active} активных · {expiring} истекают", {
+                active: af.num(o.subscriptions.active),
+                expiring: af.num(o.subscriptions.expiring_7d),
+              })}
               extra={
                 o.subscriptions.mrr_rub > o.subscriptions.mrr_monthly_rub
-                  ? `Сумма по активным подпискам: ${fmtRub(o.subscriptions.mrr_rub)}`
+                  ? t("Сумма по активным подпискам: {rub}", { rub: af.rub(o.subscriptions.mrr_rub) })
                   : undefined
               }
             />
           </div>
 
           <div className="grid gap-3 lg:grid-cols-2">
-            <Card title={`Генерации · ${days} дн`} icon={<Images className="h-4 w-4" />}>
+            <Card title={t("Генерации · {days} дн", { days: af.num(days) })} icon={<Images className="h-4 w-4" />}>
               {o.series.some((p) => p.generations > 0) ? (
                 <MiniBars
                   points={o.series.map((p) => ({
@@ -161,14 +180,14 @@ export function AdminOverviewTab() {
                     hint: p.date,
                   }))}
                   height={120}
-                  format={fmtNum}
+                  format={af.num}
                 />
               ) : (
-                <Empty text="Нет генераций за период" />
+                <Empty text={t("Нет генераций за период")} />
               )}
             </Card>
 
-            <Card title={`Запросы · ${days} дн`} icon={<Activity className="h-4 w-4" />}>
+            <Card title={t("Запросы · {days} дн", { days: af.num(days) })} icon={<Activity className="h-4 w-4" />}>
               {o.sources.tracker_db ? (
                 o.series.some((p) => p.requests > 0) ? (
                   <MiniBars
@@ -178,18 +197,18 @@ export function AdminOverviewTab() {
                       hint: p.date,
                     }))}
                     height={120}
-                    format={fmtNum}
+                    format={af.num}
                     accent="#38bdf8"
                   />
                 ) : (
-                  <Empty text="Нет запросов за период" />
+                  <Empty text={t("Нет запросов за период")} />
                 )
               ) : (
-                <Empty text="API Tracker недоступен — статистика запросов не собирается" />
+                <Empty text={t("API Tracker недоступен — статистика запросов не собирается")} />
               )}
             </Card>
 
-            <Card title={`Расход · ${days} дн`} icon={<CreditCard className="h-4 w-4" />}>
+            <Card title={t("Расход · {days} дн", { days: af.num(days) })} icon={<CreditCard className="h-4 w-4" />}>
               {o.series.some((p) => p.cost_usd > 0) ? (
                 <MiniBars
                   points={o.series.map((p) => ({
@@ -198,15 +217,15 @@ export function AdminOverviewTab() {
                     hint: p.date,
                   }))}
                   height={120}
-                  format={(n) => fmtUsd(n)}
+                  format={(n) => af.usd(n)}
                   accent="#fbbf24"
                 />
               ) : (
-                <Empty text="Нет расходов за период" />
+                <Empty text={t("Нет расходов за период")} />
               )}
             </Card>
 
-            <Card title={`Списания кредитов · ${days} дн`} icon={<Coins className="h-4 w-4" />}>
+            <Card title={t("Списания кредитов · {days} дн", { days: af.num(days) })} icon={<Coins className="h-4 w-4" />}>
               {o.series.some((p) => p.credits_spent > 0) ? (
                 <MiniBars
                   points={o.series.map((p) => ({
@@ -215,31 +234,31 @@ export function AdminOverviewTab() {
                     hint: p.date,
                   }))}
                   height={120}
-                  format={fmtNum}
+                  format={af.num}
                   accent="#a78bfa"
                 />
               ) : (
-                <Empty text="Нет списаний за период" />
+                <Empty text={t("Нет списаний за период")} />
               )}
             </Card>
           </div>
 
           <div className="grid gap-3 xl:grid-cols-2">
             <Card
-              title="Топ пользователей"
+              title={t("Топ пользователей")}
               icon={<Users className="h-4 w-4" />}
-              right={<span className="text-[12px] text-zinc-500">{o.top_users.length} в списке</span>}
+              right={<span className="text-[12px] text-zinc-500">{t("{n} в списке", { n: af.num(o.top_users.length) })}</span>}
             >
               {o.top_users.length ? (
                 <div className={tableWrap}>
                   <table className={tableCls}>
                     <thead>
                       <tr>
-                        <th className={thCls}>Пользователь</th>
-                        <th className={thCls}>Генерации</th>
-                        <th className={thCls}>Запросы</th>
-                        <th className={thCls}>Расход</th>
-                        <th className={thCls}>Баланс</th>
+                        <th className={thCls}>{t("Пользователь")}</th>
+                        <th className={thCls}>{t("Генерации")}</th>
+                        <th className={thCls}>{t("Запросы")}</th>
+                        <th className={thCls}>{t("Расход")}</th>
+                        <th className={thCls}>{t("Баланс")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -249,11 +268,11 @@ export function AdminOverviewTab() {
                             <div className="text-white">{u.name || u.username || `#${u.user_id}`}</div>
                             <div className="text-[12px] text-zinc-500">@{u.username || "—"}</div>
                           </td>
-                          <td className={tdCls}>{fmtNum(u.generations)}</td>
-                          <td className={tdCls}>{fmtNum(u.requests)}</td>
-                          <td className={tdCls}>{fmtUsd(u.cost_usd)}</td>
+                          <td className={tdCls}>{af.num(u.generations)}</td>
+                          <td className={tdCls}>{af.num(u.requests)}</td>
+                          <td className={tdCls}>{af.usd(u.cost_usd)}</td>
                           <td className={tdCls + (u.balance_credits < 0 ? " text-red-400" : "")}>
-                            {fmtNum(u.balance_credits)}
+                            {af.num(u.balance_credits)}
                           </td>
                         </tr>
                       ))}
@@ -261,24 +280,24 @@ export function AdminOverviewTab() {
                   </table>
                 </div>
               ) : (
-                <Empty text="Пока нет активности пользователей" />
+                <Empty text={t("Пока нет активности пользователей")} />
               )}
             </Card>
 
             <Card
-              title="Топ моделей"
+              title={t("Топ моделей")}
               icon={<BarChart3 className="h-4 w-4" />}
-              right={<span className="text-[12px] text-zinc-500">{o.models.length} в списке</span>}
+              right={<span className="text-[12px] text-zinc-500">{t("{n} в списке", { n: af.num(o.models.length) })}</span>}
             >
               {o.models.length ? (
                 <div className={tableWrap}>
                   <table className={tableCls}>
                     <thead>
                       <tr>
-                        <th className={thCls}>Провайдер</th>
-                        <th className={thCls}>Модель</th>
-                        <th className={thCls}>Вызовы</th>
-                        <th className={thCls}>Расход</th>
+                        <th className={thCls}>{t("Провайдер")}</th>
+                        <th className={thCls}>{t("Модель")}</th>
+                        <th className={thCls}>{t("Вызовы")}</th>
+                        <th className={thCls}>{t("Расход")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -288,57 +307,58 @@ export function AdminOverviewTab() {
                           <td className={tdCls}>
                             <span className="font-mono text-[13px] text-white">{m.model}</span>
                           </td>
-                          <td className={tdCls}>{fmtNum(m.calls)}</td>
-                          <td className={tdCls}>{fmtUsd(m.cost_usd)}</td>
+                          <td className={tdCls}>{af.num(m.calls)}</td>
+                          <td className={tdCls}>{af.usd(m.cost_usd)}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
               ) : (
-                <Empty text="Нет вызовов моделей за период" />
+                <Empty text={t("Нет вызовов моделей за период")} />
               )}
             </Card>
           </div>
 
           <div className="grid gap-3 xl:grid-cols-2">
             <Card
-              title="Без владельца"
+              title={t("Без владельца")}
               icon={<UserX className="h-4 w-4" />}
-              right={<span className="text-[12px] text-zinc-500">не привязано к аккаунтам</span>}
+              right={<span className="text-[12px] text-zinc-500">{t("не привязано к аккаунтам")}</span>}
             >
               <div className="grid grid-cols-2 gap-2">
-                <Stat label="Проекты" value={fmtNum(o.unattributed.projects)} />
-                <Stat label="Генерации" value={fmtNum(o.unattributed.generations)} />
-                <Stat label="Запросы" value={fmtNum(o.unattributed.requests)} />
-                <Stat label="Расход" value={fmtUsd(o.unattributed.cost_usd)} />
+                <Stat label={t("Проекты")} value={af.num(o.unattributed.projects)} />
+                <Stat label={t("Генерации")} value={af.num(o.unattributed.generations)} />
+                <Stat label={t("Запросы")} value={af.num(o.unattributed.requests)} />
+                <Stat label={t("Расход")} value={af.usd(o.unattributed.cost_usd)} />
               </div>
               <div className="mt-2 text-[12px] text-zinc-600">
-                Старые проекты и запросы без owner_id — их расходы не попадают в карточки пользователей.
+                {t("Старые проекты и запросы без owner_id — их расходы не попадают в карточки пользователей.")}
               </div>
             </Card>
 
-            <Card title="Источники данных" icon={<Database className="h-4 w-4" />}>
+            <Card title={t("Источники данных")} icon={<Database className="h-4 w-4" />}>
               <div className="flex flex-wrap gap-2">
                 {SOURCES.map((s) => {
                   const ok = o.sources[s.key];
                   return (
                     <div key={s.key} className="flex items-center gap-2 rounded-[10px] bg-black/25 px-3 py-2">
-                      <span className="text-[13px] text-zinc-300">{s.label}</span>
-                      <Badge tone={ok ? "ok" : "neutral"}>{ok ? "доступно" : "нет данных"}</Badge>
+                      <span className="text-[13px] text-zinc-300">{t(s.label)}</span>
+                      <Badge tone={ok ? "ok" : "neutral"}>{ok ? t("доступно") : t("нет данных")}</Badge>
                     </div>
                   );
                 })}
               </div>
               {!o.sources.tracker_db ? (
                 <div className="mt-2 text-[12px] text-amber-400/90">
-                  API Tracker не отвечает — данные запросов, расходов и моделей могут быть неполными. Проверь путь к
-                  tracker-базе во вкладке «Настройки».
+                  {t(
+                    "API Tracker не отвечает — данные запросов, расходов и моделей могут быть неполными. Проверь путь к tracker-базе во вкладке «Настройки».",
+                  )}
                 </div>
               ) : null}
               {!o.sources.cloud ? (
                 <div className="mt-2 text-[12px] text-amber-400/90">
-                  Облачная синхронизация не подключена — расходы с других ПК не видны.
+                  {t("Облачная синхронизация не подключена — расходы с других ПК не видны.")}
                 </div>
               ) : null}
             </Card>

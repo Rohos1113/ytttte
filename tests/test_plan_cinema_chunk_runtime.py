@@ -47,10 +47,11 @@ async def test_chunks_validated_and_written_only_after_success(monkeypatch, tmp_
     ask = AsyncMock(return_value=reply())
     project, saved, ensure = setup_runtime(monkeypatch, tmp_path, ask)
     result = await nodes._run_scenes(SimpleNamespace(), project, node_key="n_excel_gpt_pk_scenes")
-    assert ask.await_count >= 3
+    # The first request contains complete semantic source units; successful
+    # answers need no fixed character-sized fragmentation.
+    assert ask.await_count == 1
     for call in ask.await_args_list:
         chunk = call.args[2].removeprefix("Сценарий: ")
-        assert len(chunk) <= 4000
         assert chunk.rstrip().endswith(".")
     final = saved[nodes.ARTIFACT_SCENES]
     assert len(final["пункты"]) == ask.await_count
@@ -62,9 +63,16 @@ async def test_chunks_validated_and_written_only_after_success(monkeypatch, tmp_
 
 @pytest.mark.asyncio
 async def test_bad_later_chunk_never_publishes_partial_result(monkeypatch, tmp_path):
-    ask = AsyncMock(side_effect=[reply(), "{}", "{}", "{}"])
+    calls = 0
+
+    async def ask(*args):
+        nonlocal calls
+        calls += 1
+        # Reject the root, accept the left child, then reject all right descendants.
+        return reply() if calls == 2 else "{}"
+
     project, saved, ensure = setup_runtime(monkeypatch, tmp_path, ask)
-    with pytest.raises(RuntimeError, match="фрагмент 2"):
+    with pytest.raises(RuntimeError, match="минимальная"):
         await nodes._run_scenes(SimpleNamespace(), project, node_key="n_excel_gpt_pk_scenes")
     assert nodes.ARTIFACT_SCENES not in saved
     ensure.assert_not_awaited()
@@ -78,11 +86,10 @@ async def test_resume_uses_only_identical_request_cache(monkeypatch, tmp_path):
     calls = ask.await_count
     await nodes._run_scenes(SimpleNamespace(), project, node_key="n_excel_gpt_pk_scenes")
     assert ask.await_count == calls
-    assert all(row["cached"] for row in saved[nodes.ARTIFACT_SCENES]["chunks"])
-    request = tmp_path / "excel_gpt_uploads/n_excel_gpt_pk_scenes/scenes-request-001-attempt-1.json"
-    data = json.loads(request.read_text(encoding="utf-8"))
-    data["prompt"] = "другой запрос"
-    request.write_text(json.dumps(data), encoding="utf-8")
+    checkpoints = list((tmp_path / "excel_gpt_uploads/n_excel_gpt_pk_scenes/semantic/scenes").glob("*.json"))
+    assert checkpoints
+    assert all(json.loads(path.read_text(encoding="utf-8")).get("complete") for path in checkpoints)
+    monkeypatch.setattr(nodes, "_read_master", lambda *_: "Другой запрос: {{ПЛАН}}")
     await nodes._run_scenes(SimpleNamespace(), project, node_key="n_excel_gpt_pk_scenes")
     assert ask.await_count == calls + 1
 

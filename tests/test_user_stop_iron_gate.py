@@ -1,4 +1,4 @@
-"""STOP (user_stop): железная блокировка auto_advance и очереди."""
+"""STOP disables automatic mode; legacy user-stop gates remain readable."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ async def session(tmp_path, monkeypatch) -> AsyncSession:
 
 
 @pytest.mark.asyncio
-async def test_stop_on_script_ready_sets_user_stop(session: AsyncSession) -> None:
+async def test_stop_on_script_ready_disables_auto_without_gate(session: AsyncSession) -> None:
     p = Project(
         slug="t",
         topic="t",
@@ -45,7 +45,8 @@ async def test_stop_on_script_ready_sets_user_stop(session: AsyncSession) -> Non
 
     assert info["ok"] is True
     assert info["stopped_kind"] == "gate"
-    assert is_user_stopped(p)
+    assert not is_user_stopped(p)
+    assert p.auto_mode is False
     assert p.status is ProjectStatus.script_ready
 
 
@@ -128,13 +129,15 @@ async def test_stop_generating_hero_does_not_auto_restart(
     info = await stop_project_running(session, p)
     assert info["ok"] is True
     assert p.status is ProjectStatus.frames_ready
-    assert is_user_stopped(p)
-    assert auto_awaits_manual_start(p)
+    assert not is_user_stopped(p)
+    assert p.auto_mode is False
+    assert not auto_awaits_manual_start(p)
 
     advanced = await maybe_auto_advance(session, p, bot=None)
     assert advanced is False
     assert p.status is ProjectStatus.frames_ready
-    assert is_user_stopped(p)
+    assert not is_user_stopped(p)
+    assert p.auto_mode is False
 
 
 @pytest.mark.asyncio

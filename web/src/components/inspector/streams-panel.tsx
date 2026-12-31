@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { errorMessageFromUnknown } from "@/lib/error-message";
 import { api } from "@/lib/api";
 import type { ProjectDetail } from "@/lib/types";
+import { useFormat, useT } from "@/i18n/provider";
 
 type RuntimeStreams = {
   worker_max_parallel: number;
@@ -14,6 +15,7 @@ type RuntimeStreams = {
   default_check_streams: number;
   worker_busy?: number;
   create_max_parallel_outsee?: number;
+  limits?: { worker_max_parallel?: [number, number] };
 };
 
 function StreamButtons({
@@ -51,6 +53,8 @@ function StreamButtons({
 
 /** Отдельный блок потоков: глобальная параллель проектов + per-project Outsee/check. */
 export function StreamsPanel({ project, hideTextModels = false, bare = false }: { project: ProjectDetail | null; hideTextModels?: boolean; bare?: boolean }) {
+  const t = useT("studio-extra");
+  const fmt = useFormat();
   const qc = useQueryClient();
   const runtime = useQuery({
     queryKey: ["runtime-streams"],
@@ -59,7 +63,8 @@ export function StreamsPanel({ project, hideTextModels = false, bare = false }: 
   });
 
   const cfg = (runtime.data || {}) as RuntimeStreams;
-  const workerCur = Math.max(1, Math.min(4, Number(cfg.worker_max_parallel ?? 1) || 1));
+  const workerMax = cfg.limits?.worker_max_parallel?.[1] ?? 10;
+  const workerCur = Math.max(1, Math.min(workerMax, Number(cfg.worker_max_parallel ?? 1) || 1));
   const [workerLocal, setWorkerLocal] = useState(workerCur);
 
   useEffect(() => {
@@ -70,9 +75,9 @@ export function StreamsPanel({ project, hideTextModels = false, bare = false }: 
     mutationFn: (body: Partial<RuntimeStreams>) => api.patchRuntimeStreams(body),
     onSuccess: (data, vars) => {
       if (vars.worker_max_parallel != null) {
-        toast.success(`Параллель проектов: ${vars.worker_max_parallel}`);
+        toast.success(t("Параллель проектов: {n}", { n: vars.worker_max_parallel }));
       } else if (vars.default_outsee_streams != null) {
-        toast.success(`Потоки по умолчанию: ${vars.default_outsee_streams}`);
+        toast.success(t("Потоки по умолчанию: {n}", { n: vars.default_outsee_streams }));
       } else if (vars.default_check_streams != null) {
         toast.success(`Default check: ${vars.default_check_streams}`);
       }
@@ -108,7 +113,7 @@ export function StreamsPanel({ project, hideTextModels = false, bare = false }: 
 
   const patchProject = useMutation({
     mutationFn: (body: { meta: Record<string, number> }) => {
-      if (!project) throw new Error("Нет проекта");
+      if (!project) throw new Error(t("Нет проекта"));
       return api.patchProject(project.id, body);
     },
     onSuccess: (data, vars) => {
@@ -117,16 +122,16 @@ export function StreamsPanel({ project, hideTextModels = false, bare = false }: 
         const n = Number(m.img_streams ?? m.outsee_streams);
         toast.success(
           n === 0
-            ? "Потоки генерации: 0 (без генерации)"
-            : `Потоки генерации (проект): ${n}`,
+            ? t("Потоки генерации: 0 (без генерации)")
+            : t("Потоки генерации (проект): {n}", { n }),
         );
         outseeHoldUntilRef.current = Date.now() + 8000;
       }
       if (m.check_streams != null) {
         toast.success(
           m.check_streams === 0
-            ? "Потоки проверки: 0"
-            : `Потоки проверки (проект): ${m.check_streams}`,
+            ? t("Потоки проверки: 0")
+            : t("Потоки проверки (проект): {n}", { n: m.check_streams }),
         );
         checkHoldUntilRef.current = Date.now() + 8000;
       }
@@ -157,25 +162,25 @@ export function StreamsPanel({ project, hideTextModels = false, bare = false }: 
     <div className={bare ? "flex flex-col gap-3" : "flex flex-col gap-3 rounded-2xl border border-sky-500/25 bg-zinc-900/80 p-3.5 shadow-lg"}>
       <div className="flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-sky-300">
         <Layers className="h-4 w-4" />
-        Потоки генерации
+        {t("Потоки генерации")}
         {pending ? <Loader2 className="h-3.5 w-3.5 animate-spin opacity-70" /> : null}
       </div>
       <p className="text-sm leading-relaxed text-zinc-400">
-        Проекты — для всех, картинки и проверка — для текущего.
+        {t("Проекты — для всех, картинки и проверка — для текущего.")}
       </p>
 
       <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
         <div className="mb-1 flex items-center justify-between gap-2">
-          <div className="text-sm font-semibold text-zinc-100">Параллель проектов</div>
+          <div className="text-sm font-semibold text-zinc-100">{t("Параллель проектов")}</div>
           <span className="text-sm font-mono font-medium text-sky-400">
-            занято {busy}/{workerLocal}
+            {t("занято {busy}/{total}", { busy, total: workerLocal })}
           </span>
         </div>
         <p className="mb-2.5 text-sm leading-relaxed text-zinc-400">
-          Сколько проектов из очереди идут одновременно.
+          {t("Максимум одновременно выполняемых шагов. В каждом проекте — одна активная нода.")}
         </p>
         <StreamButtons
-          values={[1, 2, 3, 4]}
+          values={Array.from({ length: workerMax }, (_, i) => i + 1)}
           local={workerLocal}
           disabled={patchGlobal.isPending}
           onPick={(n) => {
@@ -189,13 +194,14 @@ export function StreamsPanel({ project, hideTextModels = false, bare = false }: 
         <>
           <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
             <div className="mb-1 flex items-center justify-between gap-2">
-              <div className="mb-1 text-sm font-semibold text-zinc-100">Картинки + Видео</div>
+              <div className="mb-1 text-sm font-semibold text-zinc-100">{t("Картинки + Видео")}</div>
               <span className="text-sm font-mono font-medium text-sky-400">
-                занято {Number((cfg as Record<string, unknown>).outsee_busy ?? 0)}/{Number(cfg.create_max_parallel_outsee ?? 4)}
+                {outseeLocal}{" "}
+                {t(fmt.plural(outseeLocal, { one: "поток", few: "потока", many: "потоков", other: "потоков" }))}
               </span>
             </div>
             <p className="mb-2.5 text-sm leading-relaxed text-zinc-400">
-              0 — выкл., 1 — по одному, 2–4 — параллельно.
+              {t("Общий максимум одновременно создаваемых картинок и видео в этом проекте. 0 — генерация выключена.")}
             </p>
             <StreamButtons
               values={[0, 1, 2, 3, 4]}
@@ -212,9 +218,9 @@ export function StreamsPanel({ project, hideTextModels = false, bare = false }: 
 
           {!hideTextModels && (
           <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
-            <div className="mb-1 text-sm font-semibold text-zinc-100">Текстовые модели</div>
+            <div className="mb-1 text-sm font-semibold text-zinc-100">{t("Текстовые модели")}</div>
             <p className="mb-2.5 text-sm leading-relaxed text-zinc-400">
-              Параллельных проверок кадров (0–10).
+              {t("Параллельных проверок кадров (0–10).")}
             </p>
             <StreamButtons
               values={[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}
@@ -230,7 +236,7 @@ export function StreamsPanel({ project, hideTextModels = false, bare = false }: 
         </>
       ) : (
         <p className="text-sm text-zinc-400">
-          Выберите проект слева, чтобы настроить потоки генерации.
+          {t("Выберите проект слева, чтобы настроить потоки генерации.")}
         </p>
       )}
     </div>

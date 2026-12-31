@@ -75,20 +75,24 @@ export const DEFAULT_IMAGE_MODEL_ID = "gpt-image-2";
 export const DEFAULT_VIDEO_MODEL_ID = "veo-3-1-lite";
 export const IMAGE_NODE_TYPES = new Set([
   "images",
-  "locations",
   "hero",
   "items",
   "backgrounds",
+  "locations",
   "hitl_images",
+  "locations_light",
+  "images_light",
 ]);
 export const VIDEO_NODE_TYPES = new Set(["videos", "hitl_videos"]);
 export const MEDIA_NODE_TYPES = new Set([
   "images",
-  "locations",
   "hero",
   "items",
   "backgrounds",
+  "locations",
   "hitl_images",
+  "locations_light",
+  "images_light",
   "videos",
   "hitl_videos",
   "audio",
@@ -105,7 +109,29 @@ export const MEDIA_NODE_TYPES = new Set([
 export function isTextNodeType(nodeType: string): boolean {
   return !MEDIA_NODE_TYPES.has(nodeType);
 }
-export const IMAGE_MODEL_ALIASES: Record<string, string> = { "gpt-image-2-vip": "gpt-image-2" };
+export function modelKindForNodeType(nodeType: string | null | undefined): ModelKind {
+  return IMAGE_NODE_TYPES.has(nodeType || "")
+    ? "image"
+    : VIDEO_NODE_TYPES.has(nodeType || "")
+      ? "video"
+      : "text";
+}
+export function coerceModelIdForNodeType(
+  nodeType: string | null | undefined,
+  modelId: string | null | undefined,
+): string {
+  const raw = (modelId || "").trim();
+  const fallback = defaultModelIdForNodeType(nodeType);
+  if (!raw) return fallback;
+  const found = findCatalogModel(localCatalog(), raw);
+  if (found && found.kind !== modelKindForNodeType(nodeType)) return fallback;
+  return raw;
+}
+export const IMAGE_MODEL_ALIASES: Record<string, string> = {
+  "gpt-image-2-vip": "gpt-image-2",
+  "seedream-5-5": "seedream-5.5",
+  "nano-banana-3": "gemini-nano-banana-3",
+};
 export const HIDDEN_IMAGE_IDS = new Set([
   "nano-banana",
   "nano-banana-pro",
@@ -217,6 +243,8 @@ function kindOf(row: SnapshotRow, isVideo = false): ModelKind {
 const TOP_MODEL_IDS = new Set([
   "flux-2-pro",
   "seedream-5-pro",
+  "seedream-5.5",
+  "gemini-nano-banana-3",
   "gpt-image-2-vip",
   "gpt-image-2",
   "nano-banana-2",
@@ -259,6 +287,34 @@ const IMAGE_EXTRA: CatalogModel[] = [
     api_model: "seedream-5-pro",
     provider: "kie",
     image_generator: "seedream_5_pro",
+    channel: "stable",
+  },
+  {
+    id: "seedream-5.5",
+    label: "ByteDance Seedream 5.5",
+    vendor: "images",
+    kind: "image",
+    online: true,
+    is_top: true,
+    resolution: "1K/2K",
+    pricing: { currency: "usd", markup: PRICE_MARKUP },
+    api_model: "seedream-5.5",
+    provider: "pay52",
+    image_generator: "seedream_5_5",
+    channel: "stable",
+  },
+  {
+    id: "gemini-nano-banana-3",
+    label: "Gemini Nano Banana 3",
+    vendor: "images",
+    kind: "image",
+    online: true,
+    is_top: true,
+    resolution: "1K/2K",
+    pricing: { currency: "usd", markup: PRICE_MARKUP },
+    api_model: "gemini-nano-banana-3",
+    provider: "pay52",
+    image_generator: "gemini_nano_banana_3",
     channel: "stable",
   },
   {
@@ -455,11 +511,7 @@ export function catalogForNodeType(
   catalog: ModelCatalogPayload,
   nodeType: string | null | undefined,
 ): ModelCatalogPayload {
-  const kind: ModelKind = IMAGE_NODE_TYPES.has(nodeType || "")
-    ? "image"
-    : VIDEO_NODE_TYPES.has(nodeType || "")
-      ? "video"
-      : "text";
+  const kind: ModelKind = modelKindForNodeType(nodeType);
   let models = catalog.models.filter((m) => m.kind === kind);
   let vendors = catalog.vendors
     .map((v) => {

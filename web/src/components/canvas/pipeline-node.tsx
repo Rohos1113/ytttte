@@ -23,12 +23,24 @@ import {
   Clock,
 } from "lucide-react";
 import type { NodeRunStatus } from "@/lib/types";
+import { nodeProgressPercent } from "@/lib/node-progress";
+import { localizedProgressText } from "@/lib/node-run-progress";
+import { localizedResultSummary } from "@/lib/node-result-summary";
 import { getNodeSpec, formatNodeTypeLabel, SD_AGENT_LABELS } from "@/lib/node-catalog";
 import { getNodeIcon } from "@/lib/node-icons";
 import { groupHue } from "@/lib/group-color";
 import { cn, parseUtcDate } from "@/lib/utils";
 import { toThumbnailUrl } from "@/lib/thumbnail-url";
 import { api } from "@/lib/api";
+import { runProjectCommand } from "@/lib/project-command-state";
+import {
+  beginNodesStop,
+  cancelProjectPolls,
+  markNodeRunsStopped,
+  storeProjectDetail,
+} from "@/lib/project-run-cache";
+import { useProjectCommand } from "@/hooks/use-project-command";
+import { useT } from "@/i18n/provider";
 import { toast } from "sonner";
 import { errorMessageFromUnknown } from "@/lib/error-message";
 import {
@@ -37,7 +49,6 @@ import {
 } from "./canvas-actions-context";
 import { NodeVMenu } from "./node-v-menu";
 import { NodeResultBadge } from "./node-result-badge";
-import { NodeCheckImageOverlay, frameNumberFromLabel, unitCodeFromTitle } from "@/components/studio/node-check-image-overlay";
 import { hideResultBadgeForNodeType } from "@/lib/xlsx-sheets";
 import { isHitlNodeType } from "@/lib/gpt-text-steps";
 import { ExcelFeedPanel } from "./excel-feed-panel";
@@ -95,8 +106,11 @@ export interface PipelineNodeData extends Record<string, unknown> {
   reasoningEffort?: string;
   /** Custom uploaded tile background (URL). */
   customBg?: string;
+  /** Контейнер настроек узла: promptSlots (включая style), excelGpt и т.п. */
+  config?: Record<string, unknown>;
   status: NodeRunStatus;
   progress: number;
+  progressTracked?: boolean;
   progressText: string | null;
   error: string | null;
   attempts: number;
@@ -118,6 +132,7 @@ function NodeExecutionTimer({
   startedAt?: string | null;
   finishedAt?: string | null;
 }) {
+  const t = useT("canvas");
   const [now, setNow] = useState(() => Date.now());
   const localStartRef = useRef<number | null>(null);
   const localDurationRef = useRef<number | null>(null);
@@ -156,7 +171,7 @@ function NodeExecutionTimer({
     const timeStr = `${m}:${s.toString().padStart(2, "0")}`;
     return (
       <span
-        title="Время выполнения ноды"
+        title={t("Время выполнения ноды")}
         className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-amber-400/60 bg-[#17140e]/95 px-2.5 py-0.5 text-[11px] font-mono font-semibold text-amber-300 shadow-[0_0_18px_rgba(245,158,11,0.35)] backdrop-blur-md tabular-nums"
       >
         <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
@@ -180,10 +195,10 @@ function NodeExecutionTimer({
     if (durSec != null) {
       const m = Math.floor(durSec / 60);
       const s = durSec % 60;
-      const timeStr = m > 0 ? `${m}м ${s}с` : `${s}с`;
+      const timeStr = m > 0 ? t("{m}м {s}с", { m, s }) : t("{s}с", { s });
       return (
         <span
-          title={`Итоговое время выполнения: ${durSec}с`}
+          title={t("Итоговое время выполнения: {durSec}с", { durSec })}
           className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-emerald-500/50 bg-[#0d1612]/95 px-2.5 py-0.5 text-[10.5px] font-mono font-medium text-emerald-300 shadow-[0_0_16px_rgba(16,185,129,0.25)] backdrop-blur-md tabular-nums"
         >
           ⏱ {timeStr}
@@ -195,7 +210,35 @@ function NodeExecutionTimer({
   return null;
 }
 
+function NodeExecutionProgress({ data }: { data: PipelineNodeData }) {
+  const t = useT("canvas");
+  const percent = nodeProgressPercent(data.status, data.progress, data.progressTracked);
+  const running = data.status === "running";
+  const complete = percent === 100;
+  return (
+    <div className="pointer-events-none absolute -top-3.5 left-1/2 z-30 -translate-x-1/2">
+      <span
+        data-node-progress
+        role="progressbar"
+        aria-label={t("Выполнение ноды")}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={percent}
+        title={t("Выполнено: {percent}%", { percent }) + (data.progressText ? ` · ${localizedProgressText(data.progressText)}` : "")}
+        className={cn(
+          "node-execution-progress pointer-events-auto inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-mono font-semibold backdrop-blur-md tabular-nums",
+          running ? "node-execution-progress-running" : complete ? "node-execution-progress-done" : data.status === "failed" ? "node-execution-progress-failed" : "node-execution-progress-idle",
+        )}
+      >
+        {running && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />}
+        {percent}%
+      </span>
+    </div>
+  );
+}
+
 export function PipelineNode({ data, selected }: NodeProps) {
+  const t = useT("canvas");
   const d = data as PipelineNodeData;
   const spec = getNodeSpec(d.type);
   const Icon = getNodeIcon(spec.iconKey);
@@ -226,7 +269,7 @@ export function PipelineNode({ data, selected }: NodeProps) {
             ? {
                 ...s,
                 preferredFile: `sd_${agentName}`,
-                title: `Промт: ${SD_AGENT_LABELS[agentName] ?? agentName}`,
+                title: t("Промт: {title}", { title: SD_AGENT_LABELS[agentName] ?? agentName }),
               }
             : s,
         )
@@ -304,12 +347,13 @@ export function PipelineNode({ data, selected }: NodeProps) {
   const showNii67 = d.type === "script" && projectUsesNii67Script(actions?.project ?? null);
 
   const title = showNii67
-    ? "НИИ 67 · двери"
-    : (d.label && d.label.trim()) || spec.label || formatNodeTypeLabel(d.type);
+    ? t("НИИ 67 · двери")
+    : t((d.label && d.label.trim()) || spec.label || formatNodeTypeLabel(d.type));
 
   return (
     <>
       <div className="relative">
+        <NodeExecutionProgress data={d} />
         {isShotMenu && actions?.projectId && (
           <ShotMenuTrigger
             active={actions.shotMenuOpen}
@@ -401,7 +445,6 @@ export function PipelineNode({ data, selected }: NodeProps) {
             )}
             <PosterTile
               projectId={actions?.projectId ?? null}
-              nodeType={d.type}
               title={title}
               customBg={d.customBg}
               onFlyDelete={actions ? () => actions.onDeleteNode(d.nodeKey) : undefined}
@@ -420,7 +463,7 @@ export function PipelineNode({ data, selected }: NodeProps) {
                         if (!res.ok) throw new Error(await res.text());
                         const j = (await res.json()) as { preview_url: string };
                         window.dispatchEvent(new CustomEvent("canvas-patch-node-data", { detail: { nodeKey: d.nodeKey, patch: { customBg: j.preview_url } } }));
-                        toast.success("Фон ноды обновлён");
+                        toast.success(t("Фон ноды обновлён"));
                       } catch (e) {
                         toast.error(errorMessageFromUnknown(e));
                       }
@@ -460,24 +503,28 @@ export function PipelineNode({ data, selected }: NodeProps) {
                 actions?.projectId
                   ? async () => {
                       const pid = actions.projectId as number;
-                      try {
-                        const r = await api.stopProject(pid);
-                        toast.success(r.message || "Остановлено");
-                        qc.invalidateQueries({ queryKey: ["project-run", pid] });
-                        qc.invalidateQueries({ queryKey: ["project", pid] });
-                        qc.invalidateQueries({ queryKey: ["runs"] });
-                        await Promise.all([
-                          qc.refetchQueries({ queryKey: ["project", pid] }),
-                          qc.refetchQueries({ queryKey: ["project-run", pid] }),
-                        ]);
-                      } catch (e) {
-                        toast.error(errorMessageFromUnknown(e));
-                      }
+                      await runProjectCommand(pid, { kind: "stop" }, async () => {
+                        cancelProjectPolls(qc, pid);
+                        // Ноды перестают «думать» сразу, не дожидаясь ответа.
+                        const rollback = beginNodesStop(qc, pid);
+                        try {
+                          const r = await api.stopProject(pid);
+                          storeProjectDetail(qc, r.project);
+                          markNodeRunsStopped(qc, pid, Boolean(r.generation_still_active));
+                          toast.success(r.message || t("Остановлено"));
+                          void qc.invalidateQueries({ queryKey: ["project-run", pid] });
+                          void qc.invalidateQueries({ queryKey: ["project", pid] });
+                          void qc.invalidateQueries({ queryKey: ["runs"] });
+                        } catch (e) {
+                          rollback();
+                          toast.error(errorMessageFromUnknown(e));
+                        }
+                      });
                     }
                   : undefined
               }
-              description={(d.description && d.description.trim()) || spec.description || fallbackDescription(d.type, title)}
-              settingsLines={isPublish ? [] : buildSettingsLines(d, slots, isExcelGpt, isSdAgent, agentName)}
+              description={t((d.description && d.description.trim()) || spec.description || fallbackDescription(d.type, title, t))}
+              settingsLines={isPublish ? [] : buildSettingsLines(d, slots, isExcelGpt, isSdAgent, agentName, t)}
               nodeKey={d.nodeKey}
               onOpenSettings={openSettings}
             />
@@ -572,7 +619,7 @@ export function PipelineNode({ data, selected }: NodeProps) {
                     e.preventDefault();
                     actions.setVMenuNodeKey(vMenuOpen ? null : d.nodeKey);
                   }}
-                  title="Меню промтов (V)"
+                  title={t("Меню промтов (V)")}
                 >
                   V
                 </button>
@@ -664,11 +711,11 @@ export function PipelineNode({ data, selected }: NodeProps) {
               </span>
               <span className={cn("status-pill", statusConfig.bg, statusConfig.text)}>
                 {running ? <Loader2 className="h-2.5 w-2.5 animate-spin" /> : <StatusIcon className="h-2.5 w-2.5" />}
-                {statusConfig.label}
+                {t(statusConfig.label)}
               </span>
               {isShotsReportNode(d.nodeKey) ? (
                 <span className="mt-0.5 rounded-full border border-sky-400/25 bg-sky-500/10 px-1 py-0.5 text-[8px] font-medium text-sky-100/90">
-                  HTML-отчёт
+                  {t("HTML-отчёт")}
                 </span>
               ) : isExcelGptNode(d.type) ? (
                 <div className="mt-0.5 flex max-w-full flex-wrap justify-center gap-0.5">
@@ -677,7 +724,7 @@ export function PipelineNode({ data, selected }: NodeProps) {
                   </span>
                   {isBranchingRole(d.role || d.workMode) ? (
                     <span className="rounded-full border border-amber-400/30 bg-amber-500/10 px-1 py-0.5 text-[8px] font-medium text-amber-100/90">
-                      ок · не ок
+                      {t("ок · не ок")}
                     </span>
                   ) : (
                     <span className="rounded-full border border-emerald-400/20 bg-emerald-500/10 px-1 py-0.5 text-[8px] font-medium text-emerald-100/90">
@@ -688,7 +735,7 @@ export function PipelineNode({ data, selected }: NodeProps) {
               ) : null}
               {disabled && (
                 <span className="text-[9px] font-medium uppercase tracking-wider text-amber-400">
-                  отключена
+                  {t("отключена")}
                 </span>
               )}
               {d.error && d.status === "failed" && (
@@ -696,7 +743,7 @@ export function PipelineNode({ data, selected }: NodeProps) {
               )}
               {d.progressText && d.status === "running" && (
                 <span className="line-clamp-1 font-mono text-[9px] text-muted-foreground">
-                  {d.progressText}
+                  {localizedProgressText(d.progressText)}
                 </span>
               )}
             </div>
@@ -710,7 +757,7 @@ export function PipelineNode({ data, selected }: NodeProps) {
 function VTrigger({
   open,
   onToggle,
-  title = "Меню промтов (V)",
+  title,
   label = "V",
 }: {
   open: boolean;
@@ -718,10 +765,11 @@ function VTrigger({
   title?: string;
   label?: string;
 }) {
+  const t = useT("canvas");
   return (
     <button
       type="button"
-      title={title}
+      title={title ?? t("Меню промтов (V)")}
       className={cn(
         "node-v-trigger nodrag nopan nowheel absolute bottom-[9px] right-2 z-30 flex h-6 min-w-6 items-center justify-center rounded-none border px-1 backdrop-blur transition-colors",
         open
@@ -744,6 +792,7 @@ function VTrigger({
 
 /** Невидимая полоса справа: тянуть выходные связи с края, без точки. */
 function SideSourceStrip({ nodeKey }: { nodeKey: string }) {
+  const t = useT("canvas");
   return (
     <div
       className="group/out pointer-events-none absolute inset-y-0 -right-2 z-20 w-4"
@@ -753,7 +802,7 @@ function SideSourceStrip({ nodeKey }: { nodeKey: string }) {
         type="source"
         position={Position.Right}
         id="out"
-        title="Тяни связь с правого края"
+        title={t("Тяни связь с правого края")}
         className={cn(
           "!pointer-events-auto !left-auto !right-0 !top-0 !h-full !w-3 !translate-x-0 !translate-y-0",
           "!cursor-crosshair !rounded-none !border-0 !bg-transparent !opacity-0",
@@ -768,6 +817,7 @@ function SideSourceStrip({ nodeKey }: { nodeKey: string }) {
 
 /** Невидимая полоса слева: принимать связи на весь левый край, без точки. */
 function SideTargetStrip({ nodeKey }: { nodeKey: string }) {
+  const t = useT("canvas");
   return (
     <div
       className="group/in pointer-events-none absolute inset-y-0 -left-2 z-20 w-4"
@@ -777,7 +827,7 @@ function SideTargetStrip({ nodeKey }: { nodeKey: string }) {
         type="target"
         position={Position.Left}
         id="in"
-        title="Подключи сюда с левого края"
+        title={t("Подключи сюда с левого края")}
         className={cn(
           "!pointer-events-auto !left-0 !right-auto !top-0 !h-full !w-3 !translate-x-0 !translate-y-0",
           "!cursor-crosshair !rounded-none !border-0 !bg-transparent !opacity-0",
@@ -788,8 +838,8 @@ function SideTargetStrip({ nodeKey }: { nodeKey: string }) {
       <div className="pointer-events-none absolute inset-y-1 left-0 w-0.5 rounded-full bg-emerald-400/0 transition group-hover/in:bg-emerald-400/45" />
       <button
         type="button"
-        title="Отсоединить вход"
-        aria-label="Отсоединить вход"
+        title={t("Отсоединить вход")}
+        aria-label={t("Отсоединить вход")}
         className="nodrag pointer-events-auto absolute left-0 top-1 z-30 flex h-4 w-4 -translate-x-1/2 items-center justify-center rounded-full border border-destructive/60 bg-destructive text-destructive-foreground opacity-0 shadow ring-1 ring-background transition group-hover/in:opacity-100"
         onMouseDown={(e) => {
           e.preventDefault();
@@ -854,12 +904,12 @@ function truncate(s: string, n: number): string {
   return s.slice(0, n - 1) + "…";
 }
 
-function fallbackDescription(type: string, title: string): string {
-  if (isExcelGptNode(type)) return "Обрабатывает данные проекта моделью GPT по промту этой ноды.";
-  if (type.includes("image") || type.includes("hero") || type.includes("items")) return "Генерирует изображения по промтам проекта.";
-  if (type.includes("video")) return "Генерирует видео по кадрам проекта.";
-  if (type.includes("audio") || type.includes("voice") || type.includes("music")) return "Создаёт аудиодорожку для ролика.";
-  return `Шаг «${title}» пайплайна.`;
+function fallbackDescription(type: string, title: string, t: ReturnType<typeof useT>): string {
+  if (isExcelGptNode(type)) return t("Обрабатывает данные проекта моделью GPT по промту этой ноды.");
+  if (type.includes("image") || type.includes("hero") || type.includes("items")) return t("Генерирует изображения по промтам проекта.");
+  if (type.includes("video")) return t("Генерирует видео по кадрам проекта.");
+  if (type.includes("audio") || type.includes("voice") || type.includes("music")) return t("Создаёт аудиодорожку для ролика.");
+  return t("Шаг «{title}» пайплайна.", { title });
 }
 
 function isVideoItem(i: { kind: string; previewUrl?: string | null }): boolean {
@@ -949,6 +999,17 @@ function PosterTile({
   projectId?: number | null;
   nodeType?: string;
 }) {
+  const t = useT("canvas");
+  const command = useProjectCommand(projectId);
+  // Статус уже показан оптимистично (running/pending) — лишний спиннер
+  // «Запуск.../Остановка...» держим только для нод, которым статус ещё не
+  // успели проставить (нет NodeRun в кэше).
+  const commandLabel =
+    command?.kind === "stop"
+      ? (status === "running" ? t("Остановка...") : null)
+      : command?.nodeKey === nodeKey && status !== "running"
+        ? t("Запуск...")
+        : null;
   const genBg = useNodeBg(nodeKey, projectId ?? null);
   const fixedBg = customBg && customBg.startsWith("/api/files?path=") && /[\\:]/.test(customBg.slice(16)) ? "/api/files?path=" + encodeURIComponent(customBg.slice(16)) : customBg;
   const nodeBg = fixedBg || genBg;
@@ -975,20 +1036,8 @@ function PosterTile({
   const media = isPublish ? [] : (has ? items.filter((i) => i.previewUrl && (i.kind === "image" || isVideoItem(i) || i.kind === "frames")) : []);
   const audio = isPublish ? [] : (has ? items.filter((i) => i.kind === "audio" && (i.previewUrl || i.downloadUrl)) : []);
   const text = has && !media.length && !audio.length
-    ? (items.map((i) => i.content).filter(Boolean).join("\n\n") || snapshot?.summary || "").trim()
+    ? localizedResultSummary((items.map((i) => i.content).filter(Boolean).join("\n\n") || snapshot?.summary || "").trim()) ?? ""
     : "";
-  // Меню проверки живёт слева сверху самой ноды (локации/персонажи/фоны),
-  // а не только в полноэкранном просмотре результата.
-  const checkScope =
-    nodeType === "locations"
-      ? ("locations" as const)
-      : nodeType === "hero"
-        ? ("heroes" as const)
-        : nodeType === "backgrounds"
-          ? ("backgrounds" as const)
-          : nodeType === "images"
-            ? ("frames" as const)
-            : null;
   const cfg = STATUS_CONFIG[status];
   const dot =
     status === "done" ? (
@@ -1008,38 +1057,15 @@ function PosterTile({
     body = null;
   } else if (media.length) {
     body = (
-      <div
-        className={cn(
-          "absolute inset-0 grid gap-px bg-black",
-          shown.length === 1 ? "grid-cols-1 grid-rows-1" : shown.length <= 2 ? "grid-cols-2 grid-rows-1" : "grid-cols-2 grid-rows-2",
+      <div className={cn("absolute inset-0 grid gap-px bg-black", shown.length === 1 ? "grid-cols-1" : "grid-cols-2")}>
+        {shown.map((m) =>
+          isVideoItem(m) ? (
+            <video key={m.id} src={m.previewUrl ?? undefined} muted preload="metadata" controls={false} className={cn("h-full w-full object-cover", blur)} />
+          ) : (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img key={m.id} src={toThumbnailUrl(m.previewUrl) ?? undefined} alt={m.label} draggable={false} className={cn("h-full w-full object-cover", blur)} loading="lazy" />
+          ),
         )}
-      >
-        {shown.map((m) => {
-          const code = !checkScope
-            ? null
-            : checkScope === "frames"
-              ? (m.frameNumber != null
-                ? String(m.frameNumber)
-                : (frameNumberFromLabel(m.label) ??
-                  frameNumberFromLabel(m.filePath) ??
-                  frameNumberFromLabel(m.previewUrl)))
-              : (unitCodeFromTitle(m.label) ??
-                unitCodeFromTitle(m.filePath) ??
-                unitCodeFromTitle(m.previewUrl));
-          return (
-            <div key={m.id} className="relative min-h-0 min-w-0 overflow-hidden">
-              {isVideoItem(m) ? (
-                <video src={m.previewUrl ?? undefined} muted preload="metadata" controls={false} className={cn("h-full w-full object-cover", blur)} />
-              ) : (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={toThumbnailUrl(m.previewUrl) ?? undefined} alt={m.label} draggable={false} className={cn("h-full w-full object-cover", blur)} loading="lazy" />
-              )}
-              {checkScope && code ? (
-                <NodeCheckImageOverlay projectId={projectId} scope={checkScope} code={code} />
-              ) : null}
-            </div>
-          );
-        })}
       </div>
     );
   } else if (settingsLines.length) {
@@ -1131,11 +1157,11 @@ function PosterTile({
           >
             <span className="pointer-events-none absolute right-0 top-0 z-[60] h-7 w-7" data-vp-flyout={fly ? "open" : "closed"}>
                 {[
-                  { k: "delete", t: "Удалить ноду", icon: FlyTrash, cls: "bg-red-600 text-white hover:bg-red-500", fn: () => onFlyDelete?.(), show: !!onFlyDelete },
-                  { k: "rename", t: "Переименовать", icon: FlyPencil, cls: "bg-black/75 text-white hover:bg-black/90", fn: () => { setDraftTitle(title); setRenaming(true); }, show: !!onFlyRename },
-                  { k: "bg", t: "Свой фон", icon: FlyImage, cls: "bg-black/75 text-white hover:bg-black/90", fn: () => bgInputRef.current?.click(), show: !!onFlyBg },
-                  { k: "copy", t: "Скопировать ноду", icon: FlyCopy, cls: "bg-black/75 text-white hover:bg-black/90", fn: () => onFlyCopy?.(), show: !!onFlyCopy },
-                  { k: "restart", t: "Перезапустить ноду — старые данные сотрутся", icon: FlyRestart, cls: "bg-black/75 text-white hover:bg-black/90", fn: () => onFlyRestart?.(), show: !!onFlyRestart },
+                  { k: "delete", t: t("Удалить ноду"), icon: FlyTrash, cls: "bg-red-600 text-white hover:bg-red-500", fn: () => onFlyDelete?.(), show: !!onFlyDelete },
+                  { k: "rename", t: t("Переименовать"), icon: FlyPencil, cls: "bg-black/75 text-white hover:bg-black/90", fn: () => { setDraftTitle(title); setRenaming(true); }, show: !!onFlyRename },
+                  { k: "bg", t: t("Свой фон"), icon: FlyImage, cls: "bg-black/75 text-white hover:bg-black/90", fn: () => bgInputRef.current?.click(), show: !!onFlyBg },
+                  { k: "copy", t: t("Скопировать ноду"), icon: FlyCopy, cls: "bg-black/75 text-white hover:bg-black/90", fn: () => onFlyCopy?.(), show: !!onFlyCopy },
+                  { k: "restart", t: t("Перезапустить ноду — старые данные сотрутся"), icon: FlyRestart, cls: "bg-black/75 text-white hover:bg-black/90", fn: () => onFlyRestart?.(), show: !!onFlyRestart },
                 ]
                   .filter((b) => b.show)
                   .map((b, i) => ({ ...b, x: 2, y: 28 + i * 31 }))
@@ -1146,6 +1172,7 @@ function PosterTile({
                         key={b.k}
                         type="button"
                         title={b.t}
+                        disabled={b.k === "restart" && !!command}
                         data-fly={b.k}
                         className={cn(
                           "nodrag nopan absolute left-0.5 top-0.5 flex h-6 w-6 items-center justify-center rounded-full shadow-md ring-1 ring-white/20 transition-[transform,opacity] duration-150 ease-out",
@@ -1182,7 +1209,7 @@ function PosterTile({
               </span>
             <span
               data-status-icon={isPublish ? "in_dev" : disabled ? "disabled" : status}
-              title={isPublish ? "В разработке" : disabled ? "Отключена" : cfg.label}
+              title={isPublish ? t("В разработке") : disabled ? t("Отключена") : t(cfg.label)}
               className="group/st nodrag nopan relative flex h-7 w-7 items-center justify-center"
               onMouseDown={(e) => e.stopPropagation()}
               onClick={(e) => e.stopPropagation()}
@@ -1197,12 +1224,22 @@ function PosterTile({
                 if (running) return <Loader2 className={cn("h-7 w-7 animate-spin text-yellow-400", hide)} />;
                 return <Clock strokeWidth={2.6} className={cn("h-[21px] w-[21px] text-white/90", hide)} />;
               })()}
-              {running ? (
+              {commandLabel ? (
+                <span role="status" aria-label={commandLabel} aria-live="polite" className="absolute right-0 flex items-center gap-1.5 rounded bg-black/90 p-1 text-yellow-300">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  {command?.kind === "start" && onStop ? (
+                    <button type="button" data-action="stop" title={t("Остановить весь проект")} aria-label={t("Остановить весь проект")} onClick={(e) => { e.stopPropagation(); onStop(); }} className="nodrag nopan ml-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/70 text-yellow-300">
+                      <Square className="h-3 w-3 fill-current" />
+                    </button>
+                  ) : null}
+                </span>
+              ) : running ? (
                 onStop ? (
                   <button
                     type="button"
                     data-action="stop"
-                    title="Остановить весь проект"
+                    disabled={!!command}
+                    title={t("Остановить весь проект")}
                     className="absolute inset-0 flex items-center justify-center rounded-full bg-black/70 text-yellow-300 opacity-0 transition-opacity duration-150 group-hover/st:opacity-100"
                     onClick={(e) => {
                       e.stopPropagation();
@@ -1216,7 +1253,8 @@ function PosterTile({
                 <button
                   type="button"
                   data-action="run"
-                  title="Запустить"
+                  disabled={!!command}
+                  title={t("Запустить")}
                   className="absolute inset-0 flex items-center justify-center rounded-full bg-black/70 text-emerald-300 opacity-0 transition-opacity duration-150 group-hover/st:opacity-100"
                   onClick={(e) => {
                     e.stopPropagation();
@@ -1240,6 +1278,7 @@ function PosterTile({
             {onRetry ? (
               <button
                 type="button"
+                disabled={!!command}
                 className="nodrag nopan rounded border border-white/25 bg-black/60 px-3 py-1 text-[12px] text-white hover:border-white/60"
                 onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
@@ -1247,32 +1286,32 @@ function PosterTile({
                   onRetry();
                 }}
               >
-                Повторить
+                {t("Повторить")}
               </button>
             ) : null}
           </div>
         ) : null}
         {running ? (
           <div className="absolute inset-x-0 bottom-0 h-[2px] bg-white/10">
-            <div className="h-full bg-white" style={{ width: `${Math.max(4, Math.min(100, progress || 0))}%` }} />
+            <div className="h-full bg-white" style={{ width: `${Math.max(0, Math.min(100, progress || 0))}%` }} />
           </div>
         ) : null}
         {running && progressText ? (
-          <div className="absolute bottom-1.5 right-2.5 font-mono text-[11px] text-white/70">{truncate(progressText, 36)}</div>
+          <div className="absolute bottom-1.5 right-2.5 font-mono text-[11px] text-white/70">{truncate(localizedProgressText(progressText) ?? "", 36)}</div>
         ) : null}
       <div className={`pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-center gap-2 px-3 pb-1.5 pt-2 [&>*]:pointer-events-auto`}>
         {groupId ? (
           <span
             className="inline-block h-2 w-2 shrink-0"
             style={{ background: `hsl(${groupHue(groupId)} 70% 65%)` }}
-            title={`Группа: ${groupTitle ?? groupId}`}
+            title={t("Группа: {groupTitle}", { groupTitle: t(groupTitle ?? groupId) })}
           />
         ) : null}
         <div className="nodrag min-w-0 flex-1 font-mono text-[14px] text-white/85 [&_*]:!rounded-none [&_*]:!font-mono [&_*]:!text-[14px] [&_button]:!mt-0 [&_button]:!border-0 [&_button]:!bg-transparent [&_button]:!px-0 [&_button]:!shadow-none [&_button:hover]:!text-white">
           {isPublish ? (
             <span className="inline-flex items-center gap-1.5 font-sans text-[11px] text-zinc-400">
               <span className="h-1.5 w-1.5 rounded-full bg-amber-400/70" />
-              В разработке
+              {t("В разработке")}
             </span>
           ) : (
             <span className="vp-hl inline-block max-w-full">{model}</span>
@@ -1282,7 +1321,7 @@ function PosterTile({
         {onView ? (
           <button
             type="button"
-            title="Открыть полный просмотр результата"
+            title={t("Открыть полный просмотр результата")}
             className="nodrag nopan flex h-7 shrink-0 items-center gap-1 rounded border border-white/15 px-2 text-[12px] text-white/80 hover:border-white/60"
             onPointerDown={(e) => e.stopPropagation()}
             onMouseDown={(e) => e.stopPropagation()}
@@ -1291,7 +1330,7 @@ function PosterTile({
               onView();
             }}
           >
-            <Eye className="h-3.5 w-3.5" /> Полный просмотр
+            <Eye className="h-3.5 w-3.5" /> {t("Полный просмотр")}
           </button>
         ) : null}
       </div>
@@ -1308,22 +1347,23 @@ function buildSettingsLines(
   slots: { title?: string; preferredFile?: string }[],
   isExcelGpt: boolean,
   isSdAgent: boolean,
-  agentName?: string,
+  agentName: string | undefined,
+  t: ReturnType<typeof useT>,
 ): string[] {
   const out: string[] = [];
   if (isSdAgent) {
-    out.push(agentName && agentName !== "assemble" ? `Агент: ${SD_AGENT_LABELS[agentName] ?? agentName}` : "Сборщик сцен");
+    out.push(agentName && agentName !== "assemble" ? t("Агент: {name}", { name: SD_AGENT_LABELS[agentName] ?? agentName }) : t("Сборщик сцен"));
   }
   if (isExcelGpt) {
-    out.push(`Режим: ${d.role ? roleChip(d.role) : workModeChip(d.workMode)}`);
-    out.push(`Вход: ${excelGptAttachmentChipTitle(d.inputSource ?? "project_xlsx")}`);
-    if (d.uploadedFileName) out.push(`Файл: ${d.uploadedFileName}`);
+    out.push(t("Режим: {mode}", { mode: d.role ? roleChip(d.role) : workModeChip(d.workMode) }));
+    out.push(t("Вход: {input}", { input: excelGptAttachmentChipTitle(d.inputSource ?? "project_xlsx") }));
+    if (d.uploadedFileName) out.push(t("Файл: {file}", { file: d.uploadedFileName }));
   }
   if (d.imageResolution || d.aspectRatio || d.imageQuality) {
     out.push([d.aspectRatio, d.imageResolution, d.imageQuality].filter(Boolean).join(" · "));
   }
   const main = slots.find((x) => x.title)?.title;
-  if (main) out.push(main.startsWith("Промт") ? main : `Промт: ${main}`);
-  if (d.slotIndex != null) out.push(`Слот: ${d.slotIndex}`);
+  if (main) out.push(main.startsWith("Промт") ? main : t("Промт: {title}", { title: main }));
+  if (d.slotIndex != null) out.push(t("Слот: {n}", { n: d.slotIndex }));
   return out;
 }

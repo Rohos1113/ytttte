@@ -353,7 +353,9 @@ def render_hero_text(template: str, *, brief: str, hero_style: str) -> str:
         out = f"{out}\n\n---\n\nVisual style (применять обязательно):\n{style}"
     if HERO_PLACEHOLDER_BRIEF not in template and (brief or "").strip():
         out = f"{out}\n\n---\n\nОписание персонажа:\n{brief.strip()}"
-    return out
+    from app.services.character_sheet_prompt import sheet_request
+
+    return sheet_request(out)
 
 
 def build_anim_pr_initial_default(

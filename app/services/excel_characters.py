@@ -8,6 +8,7 @@
     R6   характер
     R7   правила            — если содержит ID других персонажей, это
                               делает персонажа реф-вариацией тех
+    R8   размер            — физическая высота/масштаб (например «2,5 м»)
 
 Каждый персонаж — это один столбец (B..N). Колонка A — подписи строк
 (служебные).
@@ -32,6 +33,7 @@ ROW_LOOK = 4
 ROW_CLOTHES = 5
 ROW_CHAR = 6
 ROW_RULES = 7
+ROW_SIZE = 8
 
 SHEET_PERSONS = "Персонажи"
 
@@ -121,6 +123,7 @@ class ExcelCharacter:
     clothes: str = ""
     char: str = ""
     rules: str = ""
+    size: str = ""
     # ID других персонажей, упомянутых в `rules` (в порядке появления).
     ref_ids: list[str] = field(default_factory=list)
     # Выбранный пользователем в TG промт (имя файла в prompts/04_hero_style/
@@ -142,6 +145,8 @@ class ExcelCharacter:
             parts.append(f"Имя: {name}")
         if self.look:
             parts.append(f"Внешность: {self.look}")
+        if self.size:
+            parts.append(f"Размер: {self.size}")
         if self.clothes:
             parts.append(f"Одежда: {self.clothes}")
         if self.char:
@@ -156,6 +161,8 @@ class ExcelCharacter:
             parts.append(f"Name: {name}")
         if self.look:
             parts.append(f"Appearance: {self.look}")
+        if self.size:
+            parts.append(f"Size: {self.size}")
         if self.clothes:
             parts.append(f"Clothes: {self.clothes}")
         if self.char:
@@ -170,6 +177,8 @@ class ExcelCharacter:
             parts.append(f"Имя: {self.name}")
         if self.look:
             parts.append(f"Внешность: {self.look}")
+        if self.size:
+            parts.append(f"Размер: {self.size}")
         if self.clothes:
             parts.append(f"Одежда: {self.clothes}")
         if self.char:
@@ -186,6 +195,7 @@ class ExcelCharacter:
             "clothes": self.clothes,
             "char": self.char,
             "rules": self.rules,
+            "size": self.size,
             "ref_ids": list(self.ref_ids),
             "prompt_name": self.prompt_name,
         }
@@ -199,6 +209,7 @@ class ExcelCharacter:
             clothes=str(d.get("clothes") or "").strip(),
             char=str(d.get("char") or "").strip(),
             rules=str(d.get("rules") or "").strip(),
+            size=str(d.get("size") or d.get("размер") or "").strip(),
             ref_ids=[str(x).strip() for x in (d.get("ref_ids") or []) if str(x).strip()],
             prompt_name=(d.get("prompt_name") or None),
         )
@@ -214,12 +225,21 @@ def _cell_text(ws, row: int, col: int) -> str:
 
 
 def characters_from_entities(entities: list[Any]) -> list[ExcelCharacter]:
-    """Entity(type=character) → ExcelCharacter (тот же shape, что лист «Персонажи»)."""
+    """Entity(type=character) → ExcelCharacter (тот же shape, что лист «Персонажи»).
+
+    Архивные/инактивные карточки (``attrs.archived`` / ``attrs.inactive``) не
+    попадают: это старые персонажи прошлого сценария, их нельзя возвращать
+    в промты, меню и счётчики шага.
+    """
+    from app.services.db_v2 import entity_is_archived
+
     rows: list[Any] = []
     for e in entities or []:
         code = str(getattr(e, "code", None) or "").strip()
         etype = str(getattr(e, "type", None) or "").strip()
         if etype != "character" or not code or not _ID_RE.match(code):
+            continue
+        if entity_is_archived(e):
             continue
         rows.append(e)
     rows.sort(
@@ -238,7 +258,8 @@ def characters_from_entities(entities: list[Any]) -> list[ExcelCharacter]:
         clothes = str(attrs.get("clothes") or attrs.get("одежда") or "").strip()
         char = str(attrs.get("char") or attrs.get("характер") or "").strip()
         rules = str(attrs.get("rules") or attrs.get("правила") or "").strip()
-        if not any([name, look, clothes, char, rules]):
+        size = str(attrs.get("size") or attrs.get("размер") or "").strip()
+        if not any([name, look, clothes, char, rules, size]):
             continue
         out.append(
             ExcelCharacter(
@@ -248,6 +269,7 @@ def characters_from_entities(entities: list[Any]) -> list[ExcelCharacter]:
                 clothes=clothes,
                 char=char,
                 rules=rules,
+                size=size,
                 ref_ids=_extract_refs(rules, known_ids, exclude=cid),
             )
         )
@@ -266,6 +288,7 @@ def entity_cards_for_gpt(entities: list[Any]) -> list[dict[str, str]]:
                 "одежда": ch.clothes,
                 "характер": ch.char,
                 "правила": ch.rules,
+                "размер": ch.size,
             }
         )
     return cards
@@ -305,10 +328,11 @@ def parse_persons_sheet(xlsx_path: Path) -> list[ExcelCharacter]:
         clothes = _cell_text(ws, ROW_CLOTHES, col)
         char = _cell_text(ws, ROW_CHAR, col)
         rules = _cell_text(ws, ROW_RULES, col)
+        size = _cell_text(ws, ROW_SIZE, col)
 
         # Требуем хотя бы одно непустое описательное поле — иначе колонка
         # реально пустая, ID = «c01» это просто заглушка шаблона.
-        if not any([name, look, clothes, char, rules]):
+        if not any([name, look, clothes, char, rules, size]):
             continue
 
         ref_ids = _extract_refs(rules, known_ids, exclude=cid)
@@ -320,6 +344,7 @@ def parse_persons_sheet(xlsx_path: Path) -> list[ExcelCharacter]:
                 clothes=clothes,
                 char=char,
                 rules=rules,
+                size=size,
                 ref_ids=ref_ids,
             )
         )

@@ -7,6 +7,7 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { useT } from "@/i18n/provider";
 import type { Nii67Card, Nii67Door } from "@/lib/nii67";
 import type { Nii67Frame } from "./nii67-frame-menu";
 
@@ -58,6 +59,7 @@ export function Nii67GenerationPanel({
   onBuild: () => void;
   onSaveCard: () => void;
 }) {
+  const t = useT("canvas");
   const catalogQuery = useQuery({
     queryKey: ["text-llm-catalog"],
     queryFn: async () => {
@@ -128,51 +130,55 @@ export function Nii67GenerationPanel({
     >
       <div className="mb-2 flex items-center gap-2">
         <Sparkles className="h-4 w-4 text-teal-300" />
-        <h3 className="text-[12px] font-semibold uppercase tracking-[0.12em] text-teal-100">Генерация</h3>
+        <h3 className="text-[12px] font-semibold uppercase tracking-[0.12em] text-teal-100">{t("Генерация")}</h3>
         <span className="rounded-full border border-teal-400/30 px-2 py-0.5 text-[10px] text-teal-200/80">
-          этап 1 из 3
+          {t("этап 1 из 3")}
         </span>
       </div>
 
       <div className="mb-3 grid gap-2 sm:grid-cols-3">
         <ModelSelect
           icon={<Sparkles className="h-3 w-3" />}
-          label="LLM-система"
+          label={t("LLM-система")}
           value={llmId}
           models={textModels}
           onChange={(id) => selectModel("text", id)}
         />
         <ModelSelect
           icon={<ImageIcon className="h-3 w-3" />}
-          label="Модель картинки"
+          label={t("Модель картинки")}
           value={imageId}
           models={imageModels}
           onChange={(id) => selectModel("image", id)}
         />
         <ModelSelect
           icon={<Video className="h-3 w-3" />}
-          label="Видеомодель"
+          label={t("Видеомодель")}
           value={videoId}
           models={videoModels}
           onChange={(id) => selectModel("video", id)}
         />
       </div>
       <div className="mb-3 flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
-        <span>Выбор сохраняется в карточке.</span>
+        <span>{t("Выбор сохраняется в карточке.")}</span>
         <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={onSaveCard}>
-          Сохранить выбор
+          {t("Сохранить выбор")}
         </Button>
       </div>
 
       <div className="grid gap-2 lg:grid-cols-3">
         <StageCard
           n="1"
-          title="Описания и промты"
+          title={t("Описания и промты")}
           status={matrixPending ? "running" : stage1Ready ? "ready" : "idle"}
           line={
             stage1Ready
-              ? `${frames.length} кадров · ${textFrames} текстовых · ${imageFrames} с картинкой`
-              : "Соберёт кадры, промты и связи по карточке"
+              ? t("{frames} кадров · {text} текстовых · {images} с картинкой", {
+                  frames: frames.length,
+                  text: textFrames,
+                  images: imageFrames,
+                })
+              : t("Соберёт кадры, промты и связи по карточке")
           }
           action={
             <Button
@@ -183,29 +189,29 @@ export function Nii67GenerationPanel({
               onClick={onBuild}
             >
               {matrixPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-              Собрать
+              {t("Собрать")}
             </Button>
           }
         />
         <StageCard
           n="2"
-          title="Картинки"
+          title={t("Картинки")}
           status="idle"
-          line="Будет генерировать по выбранной модели картинки"
+          line={t("Будет генерировать по выбранной модели картинки")}
           action={
-            <Button type="button" size="sm" variant="outline" className="w-full" disabled title="Подключается следующим пакетом">
-              Не подключено
+            <Button type="button" size="sm" variant="outline" className="w-full" disabled title={t("Подключается следующим пакетом")}>
+              {t("Не подключено")}
             </Button>
           }
         />
         <StageCard
           n="3"
-          title="Видео"
+          title={t("Видео")}
           status="idle"
-          line="Будет собирать клипы из пар кадров"
+          line={t("Будет собирать клипы из пар кадров")}
           action={
-            <Button type="button" size="sm" variant="outline" className="w-full" disabled title="Подключается следующим пакетом">
-              Не подключено
+            <Button type="button" size="sm" variant="outline" className="w-full" disabled title={t("Подключается следующим пакетом")}>
+              {t("Не подключено")}
             </Button>
           }
         />
@@ -214,7 +220,7 @@ export function Nii67GenerationPanel({
       <div className="mt-3 rounded-xl border border-white/10 bg-black/20 p-2">
         <div className="mb-1.5 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
           <ScrollText className="h-3.5 w-3.5" />
-          Промты по блокам
+          {t("Промты по блокам")}
         </div>
         <div className="grid gap-1.5">
           {card.doors.map((door) =>
@@ -229,10 +235,10 @@ export function Nii67GenerationPanel({
                   onClick={() => setPromptsBlock({ doorId: door.id, index })}
                 >
                   <span className="truncate">
-                    {door.title || door.id} · блок {index + 1}
-                    {block.text ? ` — ${block.text.slice(0, 42)}` : " — пусто"}
+                    {door.title || door.id} · {t("блок {n}", { n: index + 1 })}
+                    {block.text ? ` — ${block.text.slice(0, 42)}` : " — " + t("пусто")}
                   </span>
-                  <span className="shrink-0 text-[10px] text-zinc-500">{list.length} промтов</span>
+                  <span className="shrink-0 text-[10px] text-zinc-500">{t("{n} промтов", { n: list.length })}</span>
                 </button>
               );
             }),
@@ -304,19 +310,20 @@ function StageCard({
   line: string;
   action: React.ReactNode;
 }) {
+  const t = useT("canvas");
   const badge =
     status === "ready"
-      ? "готов"
+      ? t("готов")
       : status === "running"
-        ? "идёт"
+        ? t("идёт")
         : status === "error"
-          ? "ошибка"
-          : "не запущен";
+          ? t("ошибка")
+          : t("не запущен");
   return (
     <div className="rounded-xl border border-white/10 bg-black/25 p-2.5">
       <div className="mb-1 flex items-center justify-between gap-2">
         <span className="text-[11px] font-semibold text-zinc-200">
-          Этап {n}. {title}
+          {t("Этап {n}. {title}", { n, title })}
         </span>
         <span
           className={
@@ -353,6 +360,7 @@ function PromptsDialog({
   onSaveFrames: (next: Nii67Frame[]) => void;
   blockFrames: (door: Nii67Door, index: number) => Nii67Frame[];
 }) {
+  const t = useT("canvas");
   const door = block ? card.doors.find((d) => d.id === block.doorId) : null;
   const list = block && door ? blockFrames(door, block.index) : [];
   const [draft, setDraft] = useState<Record<string, string>>({});
@@ -377,7 +385,7 @@ function PromptsDialog({
     onFramesChange(next);
     onSaveFrames(next);
     setDraft({});
-    toast.success("Промты блока сохранены");
+    toast.success(t("Промты блока сохранены"));
   }
 
   return (
@@ -389,10 +397,10 @@ function PromptsDialog({
         <header className="flex shrink-0 items-center justify-between border-b border-white/10 px-4 py-3">
           <div>
             <DialogTitle className="text-sm font-semibold">
-              Промты блока · {door.title || door.id} · {block.index + 1}
+              {t("Промты блока · {door} · {block}", { door: door.title || door.id, block: block.index + 1 })}
             </DialogTitle>
             <p className="text-[11px] text-zinc-500">
-              Показаны все кадры блока. Правка меняет промт и требует перегенерации картинок/видео.
+              {t("Показаны все кадры блока. Правка меняет промт и требует перегенерации картинок/видео.")}
             </p>
           </div>
           <button type="button" className="rounded-md p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white" onClick={onClose}>
@@ -401,7 +409,7 @@ function PromptsDialog({
         </header>
         <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
           {!list.length ? (
-            <p className="text-[12px] text-zinc-500">Для этого блока ещё нет кадров. Сначала нажми «Собрать» на этапе 1.</p>
+            <p className="text-[12px] text-zinc-500">{t("Для этого блока ещё нет кадров. Сначала нажми «Собрать» на этапе 1.")}</p>
           ) : null}
           {list.map((frame, i) => {
             const raw = frame as Nii67Frame & { prompt?: string; role?: string; block_index?: number };
@@ -411,14 +419,14 @@ function PromptsDialog({
               <div key={frame.slot_id} className="rounded-xl border border-white/10 bg-black/25 p-2.5">
                 <div className="mb-1 flex flex-wrap items-center gap-2 text-[11px]">
                   <span className="font-mono text-teal-200">{frame.slot_id}</span>
-                  <span className="rounded border border-white/10 px-1.5 py-0.5 text-zinc-400">{raw.role || frame.beat || "кадр"}</span>
-                  {prev ? <span className="text-emerald-300/80">начало = конец предыдущего</span> : <span className="text-zinc-500">старт ветки</span>}
-                  <span className="text-zinc-500">refs: {frame.refs?.length ? frame.refs.map((r) => r.name || r.type).filter(Boolean).join(", ") : "нет"}</span>
+                  <span className="rounded border border-white/10 px-1.5 py-0.5 text-zinc-400">{raw.role || frame.beat || t("кадр")}</span>
+                  {prev ? <span className="text-emerald-300/80">{t("начало = конец предыдущего")}</span> : <span className="text-zinc-500">{t("старт ветки")}</span>}
+                  <span className="text-zinc-500">refs: {frame.refs?.length ? frame.refs.map((r) => r.name || r.type).filter(Boolean).join(", ") : t("нет")}</span>
                 </div>
                 <textarea
                   className="min-h-[72px] w-full resize-y rounded-lg border border-white/10 bg-[#0b1217] px-2 py-1.5 font-mono text-[11px] leading-snug text-zinc-200 outline-none focus:border-teal-400/60"
                   value={text}
-                  placeholder="Промт не собран"
+                  placeholder={t("Промт не собран")}
                   onChange={(e) => setDraft((prevDraft) => ({ ...prevDraft, [frame.slot_id]: e.target.value }))}
                 />
               </div>
@@ -427,10 +435,10 @@ function PromptsDialog({
         </div>
         <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-white/10 px-4 py-2.5">
           <Button type="button" size="sm" variant="outline" onClick={onClose}>
-            Закрыть
+            {t("Закрыть")}
           </Button>
           <Button type="button" size="sm" disabled={!list.length || !Object.keys(draft).length} onClick={save}>
-            Сохранить промты
+            {t("Сохранить промты")}
           </Button>
         </footer>
       </DialogContent>

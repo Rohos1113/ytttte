@@ -3,7 +3,11 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.plan_cinema.location_prompt_view import canonical_orientations, location_view_text
+from app.services.plan_cinema.location_prompt_view import (
+    canonical_orientations,
+    location_view_side,
+    location_view_text,
+)
 
 SHA = "b5f9a378074719042daae0c8326437d2c914f9dd3af5455a8c2d850247555112"
 
@@ -138,3 +142,45 @@ def test_topdown_reference_cannot_become_two_perspective_panels():
     assert location_view_text(source(layout="topdown"), {"направление": "north"}) == ""
     with pytest.raises(ValueError, match="not top-down"):
         location_view_text(source(layout="topdown"), {"направление": "north"}, strict=True)
+
+
+@pytest.mark.parametrize("direction", [
+    "На юг с отклонением к западу и небольшим наклоном вниз, через проход к двери.",
+    "На персонажа у двери",
+])
+def test_compact_preserves_audited_views_when_camera_is_not_one_sector(direction):
+    location = source(sha256="0" * 64, view_orientations={"upper": "north", "lower": "south"})
+    text = location_view_text(location, {"направление": direction}, compact=True)
+    assert "На верхнем изображении взгляд направлен на север" in text
+    assert "На нижнем изображении взгляд направлен на юг" in text
+    assert "Направление камеры этого кадра из Шота: " + direction in text
+    assert "Камера этого кадра смотрит на" not in text
+    assert "Ориентир —" not in text
+    assert "точные экранные стороны не выводятся" in text
+
+
+def test_compact_ungrounded_reference_still_does_not_invent_mapping():
+    location = source(sha256="0" * 64, prompt="Unknown reference", view_orientations={})
+    assert location_view_text(location, {"направление": "На юг с отклонением к западу"}, compact=True) == ""
+
+
+@pytest.mark.parametrize("direction,side", [
+    ("На север с небольшим отклонением к востоку", "north"),
+    ("На север с отклонением к западу не более 20°", "north"),
+    ("На юг с отклонением к западу до 20°", "south"),
+    ("На юго-восток, к южной стене", "south"),
+    ("На восток с небольшим отклонением к югу", "east"),
+    ("На запад с небольшим отклонением к северу", "west"),
+    ("По-прежнему на восток: помост остаётся слева", "east"),
+    ("Вниз и на восток с небольшим отклонением к югу", "east"),
+    ("К галактическому северу с наклоном вниз", "north"),
+])
+def test_side_inherits_leading_cardinal_with_small_offset(direction, side):
+    location = source(view_orientations={"upper": "north", "lower": "south"})
+    assert location_view_side(location, {"направление": direction}) == side
+
+
+@pytest.mark.parametrize("direction", ["На персонажа у двери", "Вниз на рабочую поверхность", "В сторону"])
+def test_side_does_not_guess_subject_or_non_directional_phrase(direction):
+    location = source(view_orientations={"upper": "north", "lower": "south"})
+    assert location_view_side(location, {"направление": direction}) is None

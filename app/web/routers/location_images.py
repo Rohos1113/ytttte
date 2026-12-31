@@ -1,6 +1,7 @@
 """Gallery and explicit node-local card actions for Locations."""
 from __future__ import annotations
 
+import uuid
 from collections.abc import Awaitable
 from typing import Any
 
@@ -26,6 +27,13 @@ class LocationEdit(BaseModel):
     name: str | None = None
     description: str | None = None
     prompt: str | None = None
+
+
+class ChildrenRun(BaseModel):
+    """Выборочный запуск только дочерних фонов поверх готовых родителей."""
+
+    codes: list[str] | None = None
+    sync: bool = False
 
 
 class LocationRegenerate(BaseModel):
@@ -62,6 +70,80 @@ async def _action(result: Awaitable[Any]) -> Any:
 @router.get("/{project_id}/locations")
 async def list_location_images(project_id: int, session: AsyncSession = Depends(get_session)) -> dict:
     return await gallery(session, await _project(session, project_id))
+
+
+@router.post("/{project_id}/locations/children/run")
+async def generate_child_locations(
+    project_id: int,
+    body: ChildrenRun | None = Body(default=None),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Сгенерировать только выбранные дочерние фоны; родители не перерисовываются.
+
+    Обычный путь — через существующую очередь ноды «Локации»: коды кладутся в
+    ``meta.locations_children_run``, ``start_step('loc')`` переводит проект в
+    ``generating_locations``, а воркер вызывает ``render_missing``, который
+    забирает только эти дочерние коды. ``sync=true`` — прямой вызов для тестов
+    и ручного восстановления, без очереди.
+    """
+    from app.services.plan_cinema import locations_render as locations
+
+    project = await _project(session, project_id)
+    body = body or ChildrenRun()
+    cards = await locations.load_locations(session, project)
+    children = {code for code, attrs in cards.items() if attrs.get("_location_child")}
+    if not children:
+        raise HTTPException(status_code=400, detail="В «Логике» нет дочерних фонов для генерации")
+    codes = list(dict.fromkeys(body.codes or sorted(children)))
+    unknown = [code for code in codes if code not in children]
+    if unknown:
+        raise HTTPException(status_code=400, detail="Неизвестные дочерние фоны: " + ", ".join(unknown))
+    if body.sync:
+        try:
+            rendered, skipped = await locations.render_missing(
+                session, project, only=codes, children_only=True,
+            )
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"started": False, "codes": codes, "rendered": rendered, "skipped": skipped}
+
+    from sqlalchemy.orm.attributes import flag_modified
+
+    meta = dict(project.meta or {})
+    meta["locations_children_run"] = {"codes": codes, "requested_at": locations._now()}
+    project.meta = meta
+    flag_modified(project, "meta")
+    await session.commit()
+    await session.refresh(project)
+
+    from app.services.project_steps import start_step
+    from app.services.run_sync import sync_run_for_project
+
+    try:
+        await start_step(
+            session,
+            project,
+            "loc",
+            require_node_fsm=False,
+            explicit_ui_start=True,
+            queue_if_busy=True,
+        )
+    except ValueError as exc:
+        meta = dict(project.meta or {})
+        meta.pop("locations_children_run", None)
+        project.meta = meta
+        await session.commit()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await session.commit()
+    await session.refresh(project)
+    await sync_run_for_project(project_id)
+    try:
+        from app.services.pipeline_worker import wake_worker
+
+        wake_worker()
+    except Exception:  # noqa: BLE001
+        pass
+    return {"started": True, "codes": codes, "status": project.status.value}
 
 
 @router.post("/{project_id}/locations")
@@ -109,7 +191,19 @@ async def upload_location_image(
     project_id: int, code: str, file: UploadFile = File(...), session: AsyncSession = Depends(get_session),
 ) -> dict:
     project = await _project(session, project_id)
-    return {"item": await _action(actions.upload_card_image(session, project, code, await file.read()))}
+    return {
+        "item": await _action(
+            actions.upload_card_image(
+                session,
+                project,
+                code,
+                await file.read(),
+                filename=file.filename or f"{code}.png",
+                content_type=file.content_type,
+                request_id=uuid.uuid4().hex,
+            )
+        )
+    }
 
 
 @router.delete("/{project_id}/locations/{code}")

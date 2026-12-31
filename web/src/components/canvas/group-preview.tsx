@@ -20,6 +20,7 @@ import {
 import type { NodeGroupDetail } from "@/lib/types";
 import { getNodeSpec } from "@/lib/node-catalog";
 import { getNodeIcon } from "@/lib/node-icons";
+import { useT } from "@/i18n/provider";
 
 interface PreviewNodeData extends Record<string, unknown> {
   label: string;
@@ -30,6 +31,7 @@ interface PreviewNodeData extends Record<string, unknown> {
 }
 
 function PreviewNode({ data }: NodeProps) {
+  const t = useT("canvas");
   const d = data as PreviewNodeData;
   const spec = getNodeSpec(d.nodeType);
   const Icon = getNodeIcon(spec.iconKey);
@@ -58,7 +60,7 @@ function PreviewNode({ data }: NodeProps) {
           <Icon className="h-3 w-3" />
         </span>
         <span className="truncate text-[10px] font-semibold leading-tight">
-          {d.label}
+          {t(d.label)}
         </span>
       </div>
       <div className="mt-0.5 flex items-center gap-1">
@@ -79,7 +81,7 @@ function PreviewNode({ data }: NodeProps) {
             color: "white",
           }}
         >
-          {d.isEntry ? "вход" : "выход"}
+          {d.isEntry ? t("вход") : t("выход")}
         </span>
       )}
     </div>
@@ -95,6 +97,7 @@ const EDGE_KIND_STYLE: Record<string, { stroke: string; label: string }> = {
 };
 
 export function GroupPreview({ detail }: { detail: NodeGroupDetail }) {
+  const t = useT("canvas");
   const { nodes, edges } = useMemo(() => {
     const entry = new Set(detail.entry_keys);
     const nodes: Node<PreviewNodeData>[] = detail.nodes.map((n) => ({
@@ -119,14 +122,14 @@ export function GroupPreview({ detail }: { detail: NodeGroupDetail }) {
         source: e.source,
         target: e.target,
         animated: e.kind !== "after",
-        label: st.label || undefined,
+        label: st.label ? t(st.label) : undefined,
         labelStyle: { fontSize: 9, fill: st.stroke },
         labelBgStyle: { fill: "hsl(0 0% 5% / 0.8)" },
         style: { stroke: st.stroke, strokeWidth: 1.4 },
       };
     });
     return { nodes, edges };
-  }, [detail]);
+  }, [detail, t]);
 
   return (
     <div className="h-[260px] w-full overflow-hidden rounded-xl border border-white/10 bg-black/30">

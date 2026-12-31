@@ -16,6 +16,7 @@ import {
 import { toast } from "sonner";
 import { errorMessageFromUnknown } from "@/lib/error-message";
 import { api } from "@/lib/api";
+import { useFormat, useT } from "@/i18n/provider";
 import type { HITLDTO, HITLKind } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import {
@@ -51,6 +52,7 @@ const HITL_DESCRIPTIONS: Record<HITLKind, string> = {
 };
 
 export function HitlBanner({ projectId }: { projectId: number }) {
+  const t = useT("orch-extra");
   const actions = useCanvasActionsOptional();
 
   const pending = useQuery({
@@ -81,12 +83,12 @@ export function HitlBanner({ projectId }: { projectId: number }) {
         type="button"
         className="pointer-events-auto flex max-w-full items-center gap-1.5 rounded-md border border-warning/40 bg-warning/10 px-2 py-1 text-[10px] font-medium leading-tight text-warning shadow-sm backdrop-blur-sm transition-colors hover:bg-warning/20"
         onClick={() => openModal(first.id)}
-        title="Открыть проверку"
+        title={t("Открыть проверку")}
       >
         <span className="inline-flex h-1.5 w-1.5 shrink-0 rounded-full bg-warning" />
         <AlertTriangle className="h-3 w-3 shrink-0" />
         <span className="truncate">
-          Одобрение: {HITL_TITLES[first.kind] ?? first.kind}
+          {t("Одобрение: {title}", {title: t(HITL_TITLES[first.kind] ?? first.kind)})}
           {items.length > 1 ? ` (${items.length})` : ""}
         </span>
       </button>
@@ -105,6 +107,7 @@ export function HitlModal({
   open: boolean;
   onOpenChange: (o: boolean) => void;
 }) {
+  const t = useT("orch-extra");
   const qc = useQueryClient();
   const [editedPrompt, setEditedPrompt] = useState("");
   const [editMode, setEditMode] = useState(false);
@@ -132,12 +135,12 @@ export function HitlModal({
         reject: "Отклонено",
         edit_prompt: "Отправлено на правку",
       };
-      toast.success(map[vars.decision] ?? "Решение записано");
+      toast.success(t(map[vars.decision] ?? "Решение записано"));
       onOpenChange(false);
       setEditMode(false);
       setEditedPrompt("");
     },
-    onError: (e) => toast.error(`Ошибка: ${errorMessageFromUnknown(e)}`),
+    onError: (e) => toast.error(t("Ошибка: {text}", {text: errorMessageFromUnknown(e)})),
   });
 
   const decide = (decision: string, edited?: string) => {
@@ -185,10 +188,10 @@ export function HitlModal({
             <span className="flex h-6 w-6 items-center justify-center rounded-md bg-warning/15 text-warning">
               <KindIcon kind={current.kind} />
             </span>
-            {HITL_TITLES[current.kind] ?? current.kind}
+            {t(HITL_TITLES[current.kind] ?? current.kind)}
           </DialogTitle>
           <DialogDescription>
-            {HITL_DESCRIPTIONS[current.kind] ?? "Требуется решение пользователя."}
+            {t(HITL_DESCRIPTIONS[current.kind] ?? "Требуется решение пользователя.")}
           </DialogDescription>
         </DialogHeader>
 
@@ -201,14 +204,14 @@ export function HitlModal({
         {(current.kind === "approve_images" || current.kind === "approve_videos") ? null : editMode ? (
           <div className="flex flex-col gap-2">
             <label className="text-xs font-medium text-muted-foreground">
-              Что поменять?
+              {t("Что поменять?")}
             </label>
             <Textarea
               autoFocus
               value={editedPrompt}
               onChange={(e) => setEditedPrompt(e.target.value)}
               rows={4}
-              placeholder="Например: «Сделай героя моложе, тон более динамичный, добавь упоминание про космос»"
+              placeholder={t("Например: «Сделай героя моложе, тон более динамичный, добавь упоминание про космос»")}
               className="font-mono text-xs"
             />
           </div>
@@ -227,7 +230,7 @@ export function HitlModal({
                   className="gap-1.5 h-9 px-3.5 text-xs font-semibold text-cyan-200 bg-cyan-950/40 hover:bg-cyan-900/60 border border-cyan-500/40 shadow-sm rounded-xl transition-all"
                 >
                   <PenLine className="h-3.5 w-3.5 text-cyan-400" />
-                  Изменить промт
+                  {t("Изменить промт")}
                 </Button>
               </div>
               <div className="flex items-center gap-2">
@@ -239,7 +242,7 @@ export function HitlModal({
                   className="gap-1.5 h-9 px-3.5 text-xs font-semibold text-red-300 hover:text-red-200 bg-red-950/30 hover:bg-red-900/50 border border-red-500/30 shadow-sm rounded-xl transition-all"
                 >
                   <XCircle className="h-3.5 w-3.5 text-red-400" />
-                  Отклонить
+                  {t("Отклонить")}
                 </Button>
                 <Button
                   variant="outline"
@@ -249,7 +252,7 @@ export function HitlModal({
                   className="gap-1.5 h-9 px-3.5 text-xs font-semibold text-amber-200 bg-amber-950/40 hover:bg-amber-900/60 border border-amber-500/40 shadow-sm rounded-xl transition-all"
                 >
                   <RefreshCw className="h-3.5 w-3.5 text-amber-400" />
-                  Перегенерировать
+                  {t("Перегенерировать")}
                 </Button>
                 <Button
                   size="sm"
@@ -262,7 +265,7 @@ export function HitlModal({
                   ) : (
                     <CheckCircle2 className="h-3.5 w-3.5" />
                   )}
-                  Одобрить
+                  {t("Одобрить")}
                 </Button>
               </div>
             </>
@@ -275,7 +278,7 @@ export function HitlModal({
                 disabled={submit.isPending}
                 className="rounded-xl"
               >
-                Отмена
+                {t("Отмена")}
               </Button>
               <Button
                 size="sm"
@@ -284,7 +287,7 @@ export function HitlModal({
                 className="gap-1.5 h-9 px-4 text-xs font-semibold text-white bg-cyan-600 hover:bg-cyan-500 border border-cyan-400/50 shadow-md shadow-cyan-500/20 rounded-xl transition-all"
               >
                 {submit.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                Применить правки
+                {t("Применить правки")}
               </Button>
             </>
           )}
@@ -302,6 +305,8 @@ function HitlPreview({
   hitl: HITLDTO;
   projectId?: number | null;
 }) {
+  const t = useT("orch-extra");
+  const fmt = useFormat();
   const pId = projectId ?? hitl.project_id;
   const projQuery = useQuery({
     queryKey: ["project", pId],
@@ -331,7 +336,7 @@ function HitlPreview({
       <div className="flex flex-col gap-2 rounded-xl border border-white/10 bg-black/30 p-3.5">
         <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-muted-foreground">
           <ImageIcon className="h-3 w-3" />
-          Превью картинки
+          {t("Превью картинки")}
         </div>
         <div className="overflow-hidden rounded-lg">
           <img
@@ -353,7 +358,7 @@ function HitlPreview({
       <div className="flex flex-col gap-2 rounded-xl border border-white/10 bg-black/30 p-3.5">
         <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-muted-foreground">
           <Video className="h-3 w-3" />
-          Превью видео
+          {t("Превью видео")}
         </div>
         <div className="flex max-h-[380px] w-full items-center justify-center overflow-hidden rounded-lg bg-black/60">
           <video
@@ -375,7 +380,7 @@ function HitlPreview({
         <div className="flex items-center justify-between gap-1.5 text-[10px] uppercase tracking-wider text-muted-foreground">
           <span className="flex items-center gap-1.5 text-cyan-300 font-medium">
             <FileText className="h-3.5 w-3.5 text-cyan-400" />
-            Содержимое ({text.length.toLocaleString("ru-RU")} симв.)
+            {t("Содержимое ({n} симв.)", {n: fmt.number(text.length)})}
           </span>
         </div>
         <pre className="max-h-[420px] overflow-auto whitespace-pre-wrap font-mono text-[12px] leading-relaxed text-zinc-100 bg-black/30 p-3 rounded-lg border border-white/5">
@@ -387,7 +392,7 @@ function HitlPreview({
 
   return (
     <div className="rounded-xl border border-dashed border-white/15 bg-white/[0.02] p-5 text-center text-xs text-muted-foreground">
-      Превью недоступно — открой папку проекта или дождись артефакта.
+      {t("Превью недоступно — открой папку проекта или дождись артефакта.")}
     </div>
   );
 }

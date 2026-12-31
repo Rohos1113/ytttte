@@ -154,6 +154,7 @@ async def test_run_apply_ops_starts_with_one_batch(tmp_path, monkeypatch) -> Non
         )
 
     monkeypatch.setattr("app.services.apply_ops_batches.run_operator_api", fake_run)
+    monkeypatch.setattr("app.services.apply_ops_batches.frames_per_batch", lambda **kw: 160)
     frames = [_frame(i) for i in range(160)]
     ctx = tmp_path / "db_frames.json"
     ctx.write_text("{}", encoding="utf-8")
@@ -196,6 +197,7 @@ async def test_run_apply_ops_splits_1_to_2_on_error(tmp_path, monkeypatch) -> No
         )
 
     monkeypatch.setattr("app.services.apply_ops_batches.run_operator_api", fake_run)
+    monkeypatch.setattr("app.services.apply_ops_batches.frames_per_batch", lambda **kw: 160)
     frames = [_frame(i) for i in range(160)]
     ctx = tmp_path / "db_frames.json"
     ctx.write_text("{}", encoding="utf-8")
@@ -238,6 +240,7 @@ async def test_run_apply_ops_splits_2_to_4_on_second_error(tmp_path, monkeypatch
         )
 
     monkeypatch.setattr("app.services.apply_ops_batches.run_operator_api", fake_run)
+    monkeypatch.setattr("app.services.apply_ops_batches.frames_per_batch", lambda **kw: 160)
     frames = [_frame(i) for i in range(160)]
     ctx = tmp_path / "db_frames.json"
     ctx.write_text("{}", encoding="utf-8")

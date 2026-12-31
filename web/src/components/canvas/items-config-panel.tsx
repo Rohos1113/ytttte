@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Loader2,
@@ -15,6 +15,7 @@ import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { useT } from "@/i18n/provider";
 
 /**
  * Inline-редактор данных предметов (Items) прямо в ноде «Предметы».
@@ -24,18 +25,21 @@ export function ItemsConfigPanel({
 }: {
   projectId: number;
 }) {
+  const t = useT("canvas");
   const qc = useQueryClient();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(true);
   const [showManual, setShowManual] = useState(false);
 
   const projectQ = useQuery({
     queryKey: ["project", projectId],
     queryFn: () => api.getProject(projectId),
-    enabled: open,
+    enabled: true,
   });
 
   const [count, setCount] = useState<number>(1);
   const [descriptions, setDescriptions] = useState<string[]>([""]);
+  const lastSyncedHash = useRef("");
+  const draftDirty = useRef(false);
 
   const projectHash = useMemo(() => {
     if (!projectQ.data) return "";
@@ -46,19 +50,22 @@ export function ItemsConfigPanel({
 
   useEffect(() => {
     if (!projectQ.data) return;
+    if (projectHash === lastSyncedHash.current) return;
+    lastSyncedHash.current = projectHash;
+    // Фоновый refetch не должен затирать уже набранный текст и закрывать
+    // редактор: сохраняем черновик до успешной записи.
+    if (draftDirty.current) return;
     const apiDescs = projectQ.data.item_descriptions ?? [];
-    const n = Math.max(1, Math.min(5, apiDescs.length || 1));
+    const n = Math.max(1, Math.min(50, apiDescs.length || 1));
     setCount(n);
     setDescriptions(
       Array.from({ length: n }, (_, i) => apiDescs[i] ?? "")
     );
-    if (apiDescs.length > 0) {
-      setShowManual(true);
-    }
-  }, [projectHash]);
+  }, [projectHash, projectQ.data]);
 
   const setN = (n: number) => {
-    const clamped = Math.max(1, Math.min(5, Math.floor(n) || 1));
+    draftDirty.current = true;
+    const clamped = Math.max(1, Math.min(50, Math.floor(n) || 1));
     setCount(clamped);
     setDescriptions((prev) =>
       Array.from({ length: clamped }, (_, i) => prev[i] ?? "")
@@ -71,8 +78,10 @@ export function ItemsConfigPanel({
         item_descriptions: descriptions.map((s) => s.trim()),
       }),
     onSuccess: () => {
+      draftDirty.current = false;
       qc.invalidateQueries({ queryKey: ["project", projectId] });
-      toast.success("Описания предметов сохранены");
+      setShowManual(false);
+      toast.success(t("Описания предметов сохранены"));
     },
     onError: (e) => toast.error(errorMessageFromUnknown(e)),
   });
@@ -80,7 +89,10 @@ export function ItemsConfigPanel({
   const canSaveManual =
     count >= 1 && descriptions.some((d) => d.trim().length >= 3);
 
-  const savedCount = (projectQ.data?.item_descriptions ?? []).filter((d: string) => d.trim().length > 0).length;
+  const apiDescs = (projectQ.data?.item_descriptions ?? []).filter(
+    (d: string) => d.trim().length > 0
+  );
+  const savedCount = apiDescs.length;
 
   return (
     <div
@@ -95,7 +107,7 @@ export function ItemsConfigPanel({
       >
         <span className="flex items-center gap-1.5">
           <Package className="h-3 w-3 text-muted-foreground" />
-          Предметы
+          {t("Предметы")}
           {savedCount > 0 ? (
             <span className="ml-1 text-muted-foreground font-mono">
               ({savedCount})
@@ -111,6 +123,24 @@ export function ItemsConfigPanel({
 
       {open && (
         <div className="flex flex-col gap-2 px-3 pb-2.5">
+          {savedCount > 0 && !showManual ? (
+            <div className="flex flex-col gap-1.5">
+              {apiDescs.map((desc: string, idx: number) => (
+                <div
+                  key={idx}
+                  className="flex flex-col gap-1 rounded-md border border-white/10 bg-black/20 p-2"
+                >
+                  <span className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                    {t("Предмет {n}", { n: idx + 1 })}
+                  </span>
+                  <p className="text-[10.5px] leading-snug text-foreground/90">
+                    {desc}
+                  </p>
+                </div>
+              ))}
+            </div>
+          ) : null}
+
           <button
             type="button"
             className="flex items-center gap-1 text-[10px] text-muted-foreground hover:text-foreground"
@@ -121,7 +151,11 @@ export function ItemsConfigPanel({
             ) : (
               <ChevronRight className="h-3 w-3" />
             )}
-            Ввести описание
+            {showManual
+              ? t("Скрыть описание")
+              : savedCount > 0
+                ? t("Редактировать описание")
+                : t("Ввести описание")}
             {savedCount > 0 ? (
               <span className="text-muted-foreground">· {savedCount}</span>
             ) : null}
@@ -130,11 +164,11 @@ export function ItemsConfigPanel({
           {showManual && (
             <div className="flex flex-col gap-2 rounded-md border border-white/10 bg-black/20 p-2">
               <label className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
-                <span>Сколько предметов</span>
+                <span>{t("Сколько предметов")}</span>
                 <Input
                   type="number"
                   min={1}
-                  max={5}
+                  max={50}
                   value={count}
                   onChange={(e) => setN(Number(e.target.value))}
                   className="h-6 w-14 text-[11px]"
@@ -148,19 +182,20 @@ export function ItemsConfigPanel({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                      Предмет {i + 1}
+                      {t("Предмет {n}", { n: i + 1 })}
                     </span>
                   </div>
                   <Textarea
                     value={desc}
-                    placeholder="Опиши предмет: материал, форма, детали, свечение, эпоха…"
-                    onChange={(e) =>
+                    placeholder={t("Опиши предмет: материал, форма, детали, свечение, эпоха…")}
+                    onChange={(e) => {
+                      draftDirty.current = true;
                       setDescriptions((prev) => {
                         const next = [...prev];
                         next[i] = e.target.value;
                         return next;
-                      })
-                    }
+                      });
+                    }}
                     className="min-h-[42px] resize-y text-[10.5px] leading-snug"
                     rows={2}
                   />
@@ -179,12 +214,12 @@ export function ItemsConfigPanel({
                 ) : (
                   <Save className="mr-1.5 h-3.5 w-3.5 text-slate-950" />
                 )}
-                Сохранить
+                {t("Сохранить")}
               </Button>
 
               {!canSaveManual && (
                 <p className="text-center text-[9px] text-muted-foreground">
-                  заполните описание хотя бы одного предмета
+                  {t("заполните описание хотя бы одного предмета")}
                 </p>
               )}
             </div>

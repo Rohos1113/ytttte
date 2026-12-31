@@ -188,13 +188,24 @@ def is_sleeping(project: Project) -> bool:
 
 
 def clear_failure_backoff_for_manual_start(project: Project, *, running_key: str) -> bool:
-    """Ручной запуск шага — снять блокировки политики падений (см. ``manual_start``).
-
-    Тонкая обёртка: само правило живёт в ``app.services.manual_start``.
-    """
-    from app.services.manual_start import release_failure_policy_hold
-
-    return bool(release_failure_policy_hold(project, running_key=running_key, manual=True))
+    """Ручной запуск шага — снять sleep и счётчик fails для этого running-статуса."""
+    fs = _failure_state(project)
+    if not fs:
+        return False
+    changed = False
+    if fs.pop("sleep_until", None) is not None:
+        changed = True
+    # Явный ручной запуск шага — решение человека: снять стоп «нет исходных данных».
+    if running_key == ProjectStatus.generating_image_prompts.value and fs.pop("img_pr_no_source", None) is not None:
+        changed = True
+    totals: dict[str, int] = dict(fs.get("total_fails") or {})
+    if totals.pop(running_key, None) is not None:
+        changed = True
+        fs["total_fails"] = totals
+    if not changed:
+        return False
+    _save_failure_state(project, fs)
+    return True
 
 
 def clear_failure_sleep(project: Project) -> bool:
@@ -372,25 +383,6 @@ async def record_step_failure(
     from app.services.project_state import is_running_status
     from app.services.step_cancel import is_stop_requested
 
-    if getattr(error, "requires_explicit_retry", False):
-        from app.services.project_control import pause_project as pause_project_svc
-        from app.services.run_sync import mark_running_node_failed
-
-        running = project.status
-        fs = _failure_state(project)
-        fs["last_error"] = str(error)
-        fs["last_error_code"] = "manual_media_retry_required"
-        fs["last_running"] = running.value
-        fs.pop("sleep_until", None)
-        _save_failure_state(project, fs)
-        await mark_running_node_failed(
-            session, project, error, initiator="worker", error_code="manual_media_retry_required",
-        )
-        await pause_project_svc(session, project)
-        await session.flush()
-        logger.error("[#{}] manual media attempt finished with errors; no automatic retry: {}", project.id, error)
-        return "pause_infra"
-
     if isinstance(error, BudgetExhausted):
         from app.services.project_control import pause_project as pause_project_svc
         from app.services.run_sync import mark_running_node_failed
@@ -469,6 +461,39 @@ async def record_step_failure(
             project.id,
             err_msg_early[:200],
         )
+        return "pause_infra"
+
+    # A terminal provider stop is not malformed JSON: repeating the paid
+    # request cannot repair it. Keep saved scene checkpoints and await ▶.
+    if any(
+        getattr(exc, "context", {}).get("error_kind") in {
+            "provider_content_filter", "provider_response_too_long"
+        }
+        for exc in (error, error.__cause__)
+        if exc is not None
+    ):
+        from app.services.project_control import pause_project as pause_project_svc
+        from app.services.run_sync import mark_running_node_failed
+
+        running = project.status
+        provider_error = next(
+            exc for exc in (error, error.__cause__)
+            if exc is not None and getattr(exc, "context", {}).get("error_kind") in {
+                "provider_content_filter", "provider_response_too_long"
+            }
+        )
+        provider_code = getattr(provider_error, "context", {})["error_kind"]
+        fs = _failure_state(project)
+        fs["last_error"] = str(provider_error)
+        fs["last_error_code"] = provider_code
+        fs["last_running"] = running.value
+        fs.pop("sleep_until", None)
+        _save_failure_state(project, fs)
+        await mark_running_node_failed(
+            session, project, provider_error, initiator="worker", error_code=provider_code
+        )
+        await pause_project_svc(session, project)
+        await session.flush()
         return "pause_infra"
 
     if err_code_early == "infra_db_locked":

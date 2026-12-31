@@ -1,55 +1,33 @@
-"""The actual Prompt Images node routes current filming to direct LLM service."""
+"""Prompt node routing and coverage of the older direct LLM helper."""
 from __future__ import annotations
 
-import sys
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from app.services.plan_cinema import nodes
+from app.services.plan_cinema import assembled_prompt_node, nodes
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("handler", [nodes._run_prompts, nodes._run_prompts_v2])
-@pytest.mark.parametrize("filming", [{"начало": {}, "конец": {}}, {}, None])
-async def test_actual_prompt_node_routes_current_filming_before_background_dependencies(monkeypatch, filming, handler):
-    result = nodes.NodeResult(reply_text="Direct LLM accepted", meta_patch={"direct": True})
-    service = ModuleType("app.services.plan_cinema.direct_prompt_node")
-    service.run_prompts = AsyncMock(return_value=result)
-    monkeypatch.setitem(sys.modules, service.__name__, service)
-    scene = SimpleNamespace(uuid="scene", number=1, attrs={"кадры": [{"id": "S1-K1", "съемка": filming}]})
-    forbidden = Mock(side_effect=AssertionError("legacy BG/style/panel path must not run"))
-    apply = SimpleNamespace(load_scenes=AsyncMock(return_value=[scene]), load_backgrounds=forbidden, load_characters=forbidden)
-    monkeypatch.setattr(nodes, "_apply", lambda: apply)
-    monkeypatch.setattr(nodes, "_shot_panels", forbidden)
-    monkeypatch.setattr(nodes, "_resolve_style", forbidden)
+@pytest.mark.parametrize("kind", ["prompts", "prompts_v2"])
+async def test_prompt_nodes_route_to_code_assembly(monkeypatch, kind):
+    result = nodes.NodeResult(reply_text="0 model calls")
+    run = AsyncMock(return_value=result)
+    monkeypatch.setattr(assembled_prompt_node, "run_prompts", run)
     session, project = object(), SimpleNamespace(id=4)
-    actual = await handler(session, project, node_key="pk_prompts")
-    assert actual is result
-    service.run_prompts.assert_awaited_once_with(session, project, node_key="pk_prompts")
-    forbidden.assert_not_called()
+    key = nodes._BY_KIND[kind].node_id
+    assert await nodes._HANDLERS[kind](session, project, node_key=key) is result
+    run.assert_awaited_once_with(session, project, node_key=key)
+    assert kind in nodes.CODE_ONLY_KINDS
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("handler", [nodes._run_prompts, nodes._run_prompts_v2])
-async def test_invalid_direct_service_does_not_fall_back_to_legacy_backgrounds(monkeypatch, handler):
-    service = ModuleType("app.services.plan_cinema.direct_prompt_node")
-    service.run_prompts = AsyncMock(side_effect=ValueError("Missing current filming endpoints"))
-    monkeypatch.setitem(sys.modules, service.__name__, service)
-    scene = SimpleNamespace(uuid="scene", attrs={"кадры": [{"id": "S1-K1", "съемка": {}}]})
-    forbidden = Mock(side_effect=AssertionError("legacy fallback forbidden"))
-    monkeypatch.setattr(nodes, "_apply", lambda: SimpleNamespace(load_scenes=AsyncMock(return_value=[scene]), load_backgrounds=forbidden, load_characters=forbidden))
-    with pytest.raises(ValueError, match="Missing current filming"):
-        await handler(object(), SimpleNamespace(id=4), node_key="pk_prompts")
-    forbidden.assert_not_called()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("handler,node_key", [(nodes._run_prompts, "pk_prompts"), (nodes._run_prompts_v2, "n_excel_gpt_pk_prompts_v2")])
 @pytest.mark.parametrize("stale", [False, True])
-async def test_real_service_master_selected_four_freshness_and_preserve_others(monkeypatch, tmp_path, stale, handler, node_key):
+async def test_real_service_master_selected_four_freshness_and_preserve_others(monkeypatch, tmp_path, stale):
     import copy
+
+    node_key = "pk_prompts"
 
     from app.services.plan_cinema import apply
     from app.services.plan_cinema import direct_prompt_node as direct
@@ -63,7 +41,7 @@ async def test_real_service_master_selected_four_freshness_and_preserve_others(m
     selected = []
     for card in raw[:4]:
         item = copy.deepcopy(card)
-        item["image_prompt_v2"] = {"version": 2, "source_mode": "shots_direct_v1", "source_fingerprint": "fresh", "start": {"prompt": "Точная камера у двери; START; у стола", "visible_characters": [{"code": "c03"}]}, "end": {"prompt": "END; у окна", "visible_characters": []}}
+        item["image_prompt"] = {"version": 2, "source_mode": "shots_direct_v1", "source_fingerprint": "fresh", "start": {"prompt": "Точная камера у двери; START; у стола", "visible_characters": [{"code": "c03"}]}, "end": {"prompt": "END; у окна", "visible_characters": []}}
         selected.append(item)
     monkeypatch.setattr(apply, "load_scenes", AsyncMock(return_value=[scene, other_scene]))
     monkeypatch.setattr(apply, "load_characters", AsyncMock(return_value={"c03": {"id": "c03"}}))
@@ -83,14 +61,14 @@ async def test_real_service_master_selected_four_freshness_and_preserve_others(m
     monkeypatch.setattr(apply, "write_scene_attrs", written)
     monkeypatch.setattr(apply, "save_artifact", Mock(return_value=tmp_path / "artifact.json"))
     session = SimpleNamespace(execute=AsyncMock(), commit=AsyncMock())
-    project = SimpleNamespace(id=4)
+    project = SimpleNamespace(id=4, data_dir=tmp_path, meta={})
     if stale:
         with pytest.raises(ValueError, match="изменились"):
-            await handler(session, project, node_key=node_key)
+            await direct.run_prompts(session, project, node_key=node_key)
         written.assert_not_awaited()
         session.commit.assert_not_awaited()
         return
-    result = await handler(session, project, node_key=node_key)
+    result = await direct.run_prompts(session, project, node_key=node_key)
     assert isinstance(result, nodes.NodeResult) and "4 шотов" in result.reply_text
     assert ask.await_count == 1
     request = ask.await_args.args[2]
@@ -104,7 +82,7 @@ async def test_real_service_master_selected_four_freshness_and_preserve_others(m
     merged = written.await_args.args[3]["кадры"]
     assert merged[4:] == raw[4:]
     for card in merged[:4]:
-        assert card["image_prompt_v2"]["source_mode"] == "shots_direct_node_v1"
+        assert card["image_prompt"]["source_mode"] == "shots_direct_node_v1"
         for field in ("промт_картинки", "промт_картинки_конец"):
             prompt = card[field]
             assert len(prompt) <= 4900

@@ -41,7 +41,8 @@ def test_download_media_local_video(tmp_path: Path, monkeypatch):
     from fastapi.testclient import TestClient
 
     monkeypatch.setattr(oc.settings, "data_dir", tmp_path)
-    video_file = tmp_path / "sample_video.mp4"
+    video_file = tmp_path / "generations" / "sample_video.mp4"
+    video_file.parent.mkdir(parents=True)
     video_content = b"\x00\x00\x00\x20ftypisom" + b"dummy video payload"
     video_file.write_bytes(video_content)
 
@@ -65,7 +66,8 @@ def test_download_media_via_url_files_param(tmp_path: Path, monkeypatch):
     from fastapi.testclient import TestClient
 
     monkeypatch.setattr(oc.settings, "data_dir", tmp_path)
-    video_file = tmp_path / "stream_video.mp4"
+    video_file = tmp_path / "generations" / "stream_video.mp4"
+    video_file.parent.mkdir(parents=True)
     video_content = b"\x00\x00\x00\x20ftypisom" + b"file param content"
     video_file.write_bytes(video_content)
 
@@ -80,4 +82,118 @@ def test_download_media_via_url_files_param(tmp_path: Path, monkeypatch):
     assert r.status_code == 200
     assert r.headers["content-type"] == "video/mp4"
     assert r.content == video_content
+
+
+def test_download_generation_url_and_bare_name(tmp_path: Path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(oc.settings, "data_dir", tmp_path)
+    video_file = tmp_path / "generations" / "tenants" / "t1" / "gen.mp4"
+    video_file.parent.mkdir(parents=True)
+    video_file.write_bytes(b"\x00\x00\x00\x20ftypisom" + b"generation")
+
+    app = FastAPI()
+    app.include_router(oc.router, prefix="/api")
+    client = TestClient(app)
+    r = client.get(
+        "/api/outsee-create/download",
+        params={"url": "/api/generations/tenants/t1/gen.mp4", "format": "mp4"},
+    )
+    assert r.status_code == 200
+    assert r.content.endswith(b"generation")
+
+
+def test_download_blocks_files_outside_data_roots(tmp_path: Path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(oc.settings, "data_dir", tmp_path / "data")
+    (tmp_path / "data").mkdir()
+    secret = tmp_path / ".env"
+    secret.write_text("SECRET=super-secret\n", encoding="utf-8")
+    readme = tmp_path / "README.md"
+    readme.write_text("# repo\n", encoding="utf-8")
+    (tmp_path / "data" / "library").mkdir()
+    library = tmp_path / "data" / "library" / "prompt.txt"
+    library.write_text("private prompt", encoding="utf-8")
+    (tmp_path / "data" / "generations").mkdir()
+    symlink = tmp_path / "data" / "generations" / "leak.mp4"
+    try:
+        symlink.symlink_to(secret)
+    except OSError:
+        symlink = None
+
+    app = FastAPI()
+    app.include_router(oc.router, prefix="/api")
+    client = TestClient(app)
+
+    for raw in [
+        str(secret),
+        str(readme),
+        str(library),
+        "../.env",
+        "..\\..\\README.md",
+    ]:
+        r = client.get("/api/outsee-create/download", params={"path": raw, "format": "mp4"})
+        assert r.status_code in {400, 404}, raw
+        assert b"super-secret" not in r.content
+        assert b"# repo" not in r.content
+    if symlink is not None:
+        r = client.get(
+            "/api/outsee-create/download",
+            params={"path": str(symlink), "format": "mp4"},
+        )
+        assert r.status_code in {400, 404}
+        assert b"super-secret" not in r.content
+
+
+def test_download_blocks_ssrf_urls(tmp_path: Path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(oc.settings, "data_dir", tmp_path)
+    app = FastAPI()
+    app.include_router(oc.router, prefix="/api")
+    client = TestClient(app)
+
+    for u in [
+        "http://127.0.0.1:8765/api/health",
+        "http://localhost:8765/api/health",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.1/internal",
+        "http://[::1]/",
+        "file:///C:/Windows/win.ini",
+        "http://example.com@127.0.0.1/",
+    ]:
+        r = client.get("/api/outsee-create/download", params={"url": u, "format": "png"})
+        assert r.status_code == 400, u
+
+
+def test_download_public_url_uses_safe_fetch(tmp_path: Path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(oc.settings, "data_dir", tmp_path)
+    calls: list[str] = []
+
+    payload = b"\x00\x00\x00\x20ftypisom" + b"remote video bytes"
+
+    async def fake_fetch(url: str, **kwargs):
+        calls.append(url)
+        return payload, url, "video/mp4"
+
+    monkeypatch.setattr(oc, "fetch_public_bytes", fake_fetch)
+    app = FastAPI()
+    app.include_router(oc.router, prefix="/api")
+    client = TestClient(app)
+
+    r = client.get(
+        "/api/outsee-create/download",
+        params={"url": "https://cdn.example.com/a.mp4", "format": "mp4", "filename": "pic"},
+    )
+    assert r.status_code == 200
+    assert calls == ["https://cdn.example.com/a.mp4"]
+    assert r.headers["content-type"] == "video/mp4"
+    assert r.content == payload
 

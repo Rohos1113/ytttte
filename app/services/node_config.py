@@ -152,16 +152,24 @@ def legacy_prompt_slots(meta: dict[str, Any] | None, node_id: str) -> dict[str, 
 
 
 def prompt_slots_of(node: dict[str, Any] | None, meta: dict[str, Any] | None) -> dict[str, str]:
-    """Привязки промта узла: ``config.promptSlots``, иначе старое место.
+    """Привязки промта узла: канон — ``meta.prompt_slot_variants``.
 
-    Ключ ``promptSlots`` считается авторитетным по факту наличия, даже если
-    он пустой: иначе снятую привязку было бы нечем выразить — пустой словарь
-    молча откатывался бы к старому значению из ``meta``.
+    ``data.config.promptSlots`` — только legacy-носитель: он добирает слоты,
+    которых нет в каноне (старые графы и слот ``style`` из групп). При
+    конфликте по одному слоту побеждает мета: свежий выбор человека не
+    должен перебиваться устаревшим контейнером. После первого сохранения
+    графа/миграции контейнер снимается (``sync_prompt_slots_into_graph``),
+    поэтому снятие слота через ``set_prompt_slot`` больше не воскресает.
     """
+    key = str((node or {}).get("id") or "").strip()
+    canonical = legacy_prompt_slots(meta, key)
     cfg = config_of(node)
-    if CONFIG_PROMPT_SLOTS in cfg:
-        return _clean_slots(cfg.get(CONFIG_PROMPT_SLOTS))
-    return legacy_prompt_slots(meta, str((node or {}).get("id") or ""))
+    legacy = _clean_slots(cfg.get(CONFIG_PROMPT_SLOTS)) if CONFIG_PROMPT_SLOTS in cfg else {}
+    if not legacy:
+        return canonical
+    if not canonical:
+        return legacy
+    return {**legacy, **canonical}
 
 
 def prompt_slots_for_node(meta: dict[str, Any] | None, node_id: str | None) -> dict[str, str]:
@@ -180,8 +188,8 @@ def prompt_slots_for_node(meta: dict[str, Any] | None, node_id: str | None) -> d
 def all_prompt_slots(meta: dict[str, Any] | None) -> dict[str, dict[str, str]]:
     """node_id → слоты, по всем узлам графа плюс осиротевшие записи meta.
 
-    Узлы графа берутся через :func:`prompt_slots_of` (новое место важнее),
-    записи ``meta`` без узла в графе — как есть.
+    Узлы графа берутся через :func:`prompt_slots_of` (канон — meta, legacy
+    config добирает недостающие слоты), записи ``meta`` без узла — как есть.
     """
     out: dict[str, dict[str, str]] = {}
     seen: set[str] = set()
@@ -243,10 +251,15 @@ def build_node_config(node: dict[str, Any], meta: dict[str, Any] | None) -> dict
     после миграции, молча не применялся бы. Оба поля живут в ``data`` и
     едут с узлом при копировании, поэтому расхождения между ними здесь и
     сводятся — при каждом сохранении графа.
+
+    ``promptSlots`` сюда **не** копируется из меты: канон привязок —
+    ``meta.prompt_slot_variants``, и дублирование в контейнере как раз
+    перебивало свежий выбор (P0: потеря ``style: warhamer``). Legacy-слоты,
+    уже лежащие в контейнере, остаются до ближайшего сохранения графа или
+    миграции — их переносит ``sync_prompt_slots_into_graph``.
     """
     out = dict(config_of(node))
     data = node_data(node)
-    node_id = str(node.get("id") or "").strip()
 
     legacy_model = str(data.get("modelId") or data.get("model_id") or "").strip()
     if legacy_model:
@@ -254,10 +267,6 @@ def build_node_config(node: dict[str, Any], meta: dict[str, Any] | None) -> dict
     elif not str(out.get(CONFIG_MODEL_ID) or "").strip():
         out.pop(CONFIG_MODEL_ID, None)
 
-    if CONFIG_PROMPT_SLOTS not in out:
-        slots = legacy_prompt_slots(meta, node_id)
-        if slots:
-            out[CONFIG_PROMPT_SLOTS] = slots
     return out
 
 
@@ -267,9 +276,14 @@ def migrate_graph_configs(
 ) -> list[dict[str, Any]]:
     """Проставить ``data.config`` каждому узлу графа. Чистая функция.
 
+    Переносится только ``modelId`` (зеркало ``data.modelId``); привязки
+    промтов живут в каноне ``meta.prompt_slot_variants`` и здесь не
+    дублируются. Legacy ``config.promptSlots`` не трогаем — его снимает
+    ``sync_prompt_slots_into_graph`` при сохранении графа/патче меты.
+
     Возвращает новый список узлов; входной не меняется. Пустой конфиг не
-    записывается — узел без модели и без промта остаётся как был, чтобы
-    миграция не раздувала граф и не шумела в ``graph_diff``.
+    записывается — узел без модели остаётся как был, чтобы миграция не
+    раздувала граф и не шумела в ``graph_diff``.
     """
     out: list[dict[str, Any]] = []
     for node in nodes:
@@ -318,10 +332,12 @@ def set_prompt_slot(
     slot_id: str,
     variant: str | None,
 ) -> bool:
-    """Назначить узлу вариант промта: в ``data.config`` и в старое место.
+    """Назначить/снять узел привязку промта в каноне ``meta.prompt_slot_variants``.
 
-    ``variant=None`` или пустая строка снимают привязку. Возвращает True,
-    если что-то записалось (узел найден в графе либо запись легла в meta).
+    ``variant=None`` или пустая строка снимают привязку. Legacy-контейнер
+    ``data.config.promptSlots`` с узла снимается: иначе снятый слот
+    воскресал бы из старого места. Возвращает True, если запись легла в
+    meta (узел найден в графе либо это метаданные времён Node Studio).
     """
     key = str(node_id or "").strip()
     slot = str(slot_id or "").strip() or "main"
@@ -330,71 +346,78 @@ def set_prompt_slot(
     name = str(variant or "").strip()
 
     node = find_node(meta, key)
-    wrote = False
-    if node is not None:
-        slots = dict(prompt_slots_of(node, meta))
-        if name:
-            slots[slot] = name
-        else:
-            slots.pop(slot, None)
-        data = dict(node_data(node))
-        cfg = dict(config_of(node))
-        cfg[CONFIG_PROMPT_SLOTS] = slots
-        data[NODE_CONFIG_KEY] = cfg
-        wrote = _write_node_data(meta, key, data)
+    # Полный набор слотов узла: канон + legacy-добавки, чтобы смена одного
+    # слота не потеряла остальные (например, style у героя).
+    slots = dict(prompt_slots_of(node, meta)) if node is not None else dict(legacy_prompt_slots(meta, key))
+    if name:
+        slots[slot] = name
+    else:
+        slots.pop(slot, None)
 
-    # Зеркало: ``meta.prompt_slot_variants`` читают ещё и группы узлов,
-    # фабрика массовых роликов и наследование ребёнком.
     bucket = meta.get("prompt_slot_variants")
     bucket = dict(bucket) if isinstance(bucket, dict) else {}
-    slots_legacy = dict(_clean_slots(bucket.get(key)))
-    if name:
-        slots_legacy[slot] = name
-    else:
-        slots_legacy.pop(slot, None)
-    if slots_legacy:
-        bucket[key] = slots_legacy
+    if slots:
+        bucket[key] = slots
     else:
         bucket.pop(key, None)
     meta["prompt_slot_variants"] = bucket
-    return wrote or True
+
+    if node is not None:
+        cfg = dict(config_of(node))
+        if CONFIG_PROMPT_SLOTS in cfg:
+            cfg.pop(CONFIG_PROMPT_SLOTS, None)
+            data = dict(node_data(node))
+            if cfg:
+                data[NODE_CONFIG_KEY] = cfg
+            else:
+                data.pop(NODE_CONFIG_KEY, None)
+            _write_node_data(meta, key, data)
+    return True
 
 
 def sync_prompt_slots_into_graph(meta: dict[str, Any], node_ids: list[str] | None = None) -> list[str]:
-    """Перенести записи ``meta.prompt_slot_variants`` в ``data.config`` узлов.
+    """Перевести legacy ``config.promptSlots`` в канон и снять его с узлов.
 
-    Нужна там, где привязка приходит патчем в ``meta`` (инспектор узла шлёт
-    ``PATCH /projects/{id}``), а не через :func:`set_prompt_slot`. Без этого
-    новое место осталось бы со старым значением и перебивало бы свежий
-    выбор человека — сегодняшний дефект наизнанку.
+    Канон привязок — ``meta.prompt_slot_variants``; ``config.promptSlots``
+    остался от старой версии и при автосохранении больше не зеркалится из
+    меты. Здесь старые слоты переезжают в мету (при конфликте по слоту
+    побеждает мета — свежий выбор человека), а контейнер снимается с узла,
+    чтобы не дублировать канон и не перебивать его.
 
-    Вставка группы узлов (`node_groups.insert_node_group`) пишет `meta`
-    напрямую, минуя этот функнель: её узлы получают контейнер на ближайшем
-    сохранении графа. До того чтение честно падает в старое место — правды
-    это не меняет, меняет только момент переезда.
-
-    Возвращает id узлов, у которых контейнер изменился.
+    Зовётся из ``project_meta.merge_project_meta``, когда в патче есть
+    ``canvas_graph`` или ``prompt_slot_variants``. Вставка группы пишет
+    мету напрямую и контейнер не создаёт. Возвращает id изменённых узлов.
     """
-    bucket = meta.get("prompt_slot_variants")
-    if not isinstance(bucket, dict):
-        return []
+    raw_bucket = meta.get("prompt_slot_variants")
+    bucket = dict(raw_bucket) if isinstance(raw_bucket, dict) else {}
     wanted = {str(i) for i in node_ids} if node_ids is not None else None
     changed: list[str] = []
     for node in graph_nodes(meta):
         nid = str(node.get("id") or "").strip()
-        if not nid or nid not in bucket:
+        if not nid:
             continue
         if wanted is not None and nid not in wanted:
             continue
-        slots = _clean_slots(bucket.get(nid))
-        if prompt_slots_of(node, meta) == slots and CONFIG_PROMPT_SLOTS in config_of(node):
+        cfg = config_of(node)
+        if CONFIG_PROMPT_SLOTS not in cfg:
             continue
+        legacy = _clean_slots(cfg.get(CONFIG_PROMPT_SLOTS))
+        canonical = _clean_slots(bucket.get(nid))
+        merged = {**legacy, **canonical} if canonical else legacy
+        if merged:
+            bucket[nid] = merged
+        else:
+            bucket.pop(nid, None)
         data = dict(node_data(node))
-        cfg = dict(config_of(node))
-        cfg[CONFIG_PROMPT_SLOTS] = slots
-        data[NODE_CONFIG_KEY] = cfg
+        new_cfg = {k: v for k, v in cfg.items() if k != CONFIG_PROMPT_SLOTS}
+        if new_cfg:
+            data[NODE_CONFIG_KEY] = new_cfg
+        else:
+            data.pop(NODE_CONFIG_KEY, None)
         if _write_node_data(meta, nid, data):
             changed.append(nid)
+    if bucket or isinstance(raw_bucket, dict):
+        meta["prompt_slot_variants"] = bucket
     return changed
 
 

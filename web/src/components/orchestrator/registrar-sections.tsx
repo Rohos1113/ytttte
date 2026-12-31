@@ -10,6 +10,7 @@
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { useHideMoney } from "@/hooks/use-hide-money";
 import { usePersistedState } from "@/hooks/use-persisted-state";
+import { useT } from "@/i18n/provider";
 import { AutonomySection } from "./autonomy-section";
 import { ObservationSection } from "./observation-section";
 import { KillSwitchSection } from "./kill-switch-section";
@@ -47,6 +48,7 @@ const ADMIN_ONLY_SECTIONS = new Set(["spend", "reserves", "kill"]);
 const NOT_ON_THIS_LINE = new Set<string>();
 
 export function RegistrarSections({ projectId }: { projectId: number | null }) {
+  const t = useT("orch-extra");
   const [openIds, setOpenIds] = usePersistedState<string[]>("vp-registrar-open", []);
   const hideAdmin = useHideMoney();
   const sections = REGISTRAR_SECTIONS.filter(
@@ -67,7 +69,7 @@ export function RegistrarSections({ projectId }: { projectId: number | null }) {
                 setOpenIds((cur) => (cur.includes(section.id) ? cur.filter((x) => x !== section.id) : [...cur, section.id]))
               }
             >
-              <span>{section.title}</span>
+              <span>{t(section.title)}</span>
               {isOpen ? <ChevronUp className="h-3.5 w-3.5 text-white/40" /> : <ChevronDown className="h-3.5 w-3.5 text-white/40" />}
             </button>
             {isOpen ? <div className="border-t border-white/[0.06] px-3 pb-2">{registrarSection(section.id, projectId)}</div> : null}

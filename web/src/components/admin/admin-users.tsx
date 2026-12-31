@@ -27,7 +27,6 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import {
-  LEDGER_KIND_RU,
   adminApi,
   type AdminLedgerEntry,
   type AdminPlan,
@@ -36,6 +35,14 @@ import {
   type AdminUserProject,
   type AdminUserRow,
 } from "@/lib/admin-api";
+import { useT } from "@/i18n/provider";
+import type { TFunction } from "@/i18n";
+import {
+  adminLedgerAmount,
+  adminLedgerBalanceAfter,
+  adminLedgerSource,
+  ledgerKindLabel,
+} from "@/lib/ledger";
 import {
   A,
   Badge,
@@ -52,15 +59,12 @@ import {
   Stat,
   TextInput,
   Toggle,
-  fmtDate,
-  fmtDateTime,
-  fmtNum,
-  fmtUsd,
   tableCls,
   tableWrap,
   tdCls,
   thCls,
-  timeAgo,
+  useAdminFormat,
+  type AdminFormat,
 } from "./admin-kit";
 
 const LIMIT = 25;
@@ -134,7 +138,31 @@ const tsIso = (n: number | null | undefined): string | null => {
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 };
 
-const planLabel = (p: AdminPlan) => `${p.name} · ${fmtNum(p.credits)} cr`;
+const planLabel = (p: AdminPlan, af: AdminFormat, t: TFunction) =>
+  t("{name} · {credits} cr", { name: p.name, credits: af.num(p.credits) });
+
+/** Число из строки леджера (целое или с запятой/точкой) — в локаль текущего языка. */
+const ledgerNumber = (text: string, af: AdminFormat): string => {
+  const m = /^([+−-]?)(\d+(?:[.,]\d+)?)$/.exec(text);
+  if (!m) return text;
+  const sign = m[1] === "+" ? "+" : m[1] ? "−" : "";
+  const n = Number(m[2].replace(",", "."));
+  return Number.isFinite(n) ? `${sign}${af.number(n, { maximumFractionDigits: 2 })}` : text;
+};
+
+/** Детали проводки: «Проект N» и «шаг X» переводятся, название проекта и memo — данные. */
+const ledgerDetails = (e: AdminLedgerEntry, t: TFunction): string => {
+  const parts: string[] = [];
+  const title = String(e.project_title ?? "").trim();
+  const id = e.project_id;
+  if (title) parts.push(title);
+  else if (id != null && String(id).trim() !== "") parts.push(t("Проект {id}", { id }));
+  const step = String(e.step_code ?? "").trim();
+  if (step) parts.push(t("шаг {n}", { n: step }));
+  const memo = String(e.memo ?? e.reason ?? "").trim();
+  if (memo) parts.push(memo);
+  return parts.join(" · ");
+};
 
 const adminPredicate = (q: { queryKey: readonly unknown[] }) =>
   Array.isArray(q.queryKey) && q.queryKey[0] === "admin";
@@ -151,6 +179,8 @@ function openProject(id: number) {
 /* ─────────────────────────── вкладка ─────────────────────────── */
 
 export function AdminUsersTab() {
+  const t = useT("admin");
+  const af = useAdminFormat();
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<StatusFilter>("all");
@@ -192,14 +222,14 @@ export function AdminUsersTab() {
               setSearch(e.target.value);
               setOffset(0);
             }}
-            placeholder="Поиск: имя, @username, email"
+            placeholder={t("Поиск: имя, @username, email")}
             className="pl-9"
           />
         </div>
         <div className="w-[300px]">
           <Seg
             value={status}
-            options={STATUS_OPTS}
+            options={STATUS_OPTS.map((o) => ({ ...o, t: t(o.t) }))}
             onChange={(v) => {
               setStatus(v);
               setOffset(0);
@@ -209,7 +239,7 @@ export function AdminUsersTab() {
         <div className="w-[440px]">
           <Seg
             value={sort}
-            options={SORT_OPTS}
+            options={SORT_OPTS.map((o) => ({ ...o, t: t(o.t) }))}
             onChange={(v) => {
               setSort(v);
               setOffset(0);
@@ -219,17 +249,17 @@ export function AdminUsersTab() {
         <div className="ml-auto">
           <Btn accent onClick={() => setCreateOpen(true)}>
             <UserPlus className="h-4 w-4" />
-            Создать пользователя
+            {t("Создать пользователя")}
           </Btn>
         </div>
       </div>
 
       <Card
-        title="Пользователи"
+        title={t("Пользователи")}
         icon={<Search className="h-4 w-4" />}
         right={
           <span className="text-[12px] text-zinc-500">
-            {list.isLoading ? "загрузка…" : `${fmtNum(total)} всего`}
+            {list.isLoading ? t("загрузка…") : t("{n} всего", { n: af.num(total) })}
           </span>
         }
       >
@@ -243,7 +273,7 @@ export function AdminUsersTab() {
           </div>
         ) : rows.length === 0 ? (
           <Empty
-            text={filtered ? "Ничего не найдено — измени поиск или фильтр" : "Пользователей пока нет"}
+            text={filtered ? t("Ничего не найдено — измени поиск или фильтр") : t("Пользователей пока нет")}
             action={
               filtered ? (
                 <Btn
@@ -253,7 +283,7 @@ export function AdminUsersTab() {
                     setOffset(0);
                   }}
                 >
-                  Сбросить фильтры
+                  {t("Сбросить фильтры")}
                 </Btn>
               ) : undefined
             }
@@ -264,14 +294,14 @@ export function AdminUsersTab() {
               <table className={tableCls}>
                 <thead>
                   <tr>
-                    <th className={thCls}>Пользователь</th>
-                    <th className={thCls}>План / подписка</th>
-                    <th className={thCls}>Баланс</th>
-                    <th className={thCls}>Генерации</th>
-                    <th className={thCls}>Проекты</th>
-                    <th className={thCls}>Запросы</th>
-                    <th className={thCls}>Расход</th>
-                    <th className={thCls}>Активность</th>
+                    <th className={thCls}>{t("Пользователь")}</th>
+                    <th className={thCls}>{t("План / подписка")}</th>
+                    <th className={thCls}>{t("Баланс")}</th>
+                    <th className={thCls}>{t("Генерации")}</th>
+                    <th className={thCls}>{t("Проекты")}</th>
+                    <th className={thCls}>{t("Запросы")}</th>
+                    <th className={thCls}>{t("Расход")}</th>
+                    <th className={thCls}>{t("Активность")}</th>
                     <th className={thCls} />
                   </tr>
                 </thead>
@@ -297,57 +327,59 @@ export function AdminUsersTab() {
 /* ─────────────────────────── строка таблицы ─────────────────────────── */
 
 function UserRow({ u, onOpen }: { u: AdminUserRow; onOpen: () => void }) {
+  const t = useT("admin");
+  const af = useAdminFormat();
   const planName = u.subscription?.plan_name ?? u.plan ?? "—";
   const expired = !u.plan_active && Boolean(u.plan_expires_at);
 
   return (
     <tr
       onClick={onOpen}
-      title="Открыть карточку пользователя"
+      title={t("Открыть карточку пользователя")}
       className="cursor-pointer transition-colors hover:bg-white/[0.035]"
     >
       <td className={tdCls}>
-        <div className="text-white">{u.name || u.username || `#${u.id}`}</div>
+        <div className="text-white">{t(u.name || u.username || `#${u.id}`)}</div>
         <div className="text-[12px] text-zinc-500">
           @{u.username || "—"} · {u.email || "—"}
         </div>
         <div className="mt-1 flex flex-wrap gap-1">
           <Badge tone={u.email_verified ? "ok" : "warn"}>{u.email_verified ? "email ✓" : "email ?"}</Badge>
-          <Badge tone={u.role === "admin" ? "info" : "neutral"}>{u.role}</Badge>
-          {u.status === "blocked" ? <Badge tone="bad">blocked</Badge> : null}
+          <Badge tone={u.role === "admin" ? "info" : "neutral"}>{t(u.role)}</Badge>
+          {u.status === "blocked" ? <Badge tone="bad">{t(u.status)}</Badge> : null}
         </div>
       </td>
       <td className={tdCls}>
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-zinc-200">{planName}</span>
           {u.plan_active ? (
-            <Badge tone="ok">active</Badge>
+            <Badge tone="ok">{t("active")}</Badge>
           ) : expired ? (
-            <Badge tone="bad">expired</Badge>
+            <Badge tone="bad">{t("expired")}</Badge>
           ) : (
-            <Badge tone="neutral">нет</Badge>
+            <Badge tone="neutral">{t("нет")}</Badge>
           )}
         </div>
         <div className="text-[12px] text-zinc-500">
-          {u.plan_expires_at ? `до ${fmtDate(u.plan_expires_at)}` : "без подписки"}
+          {u.plan_expires_at ? t("до {date}", { date: af.date(u.plan_expires_at) }) : t("без подписки")}
         </div>
       </td>
       <td className={tdCls + " whitespace-nowrap " + (u.balance_credits < 0 ? "text-red-400" : "text-white")}>
-        {fmtNum(u.balance_credits)}
+        {af.num(u.balance_credits)}
       </td>
-      <td className={tdCls}>{fmtNum(u.generations)}</td>
-      <td className={tdCls}>{fmtNum(u.projects)}</td>
-      <td className={tdCls}>{fmtNum(u.requests)}</td>
-      <td className={tdCls}>{fmtUsd(u.cost_usd)}</td>
+      <td className={tdCls}>{af.num(u.generations)}</td>
+      <td className={tdCls}>{af.num(u.projects)}</td>
+      <td className={tdCls}>{af.num(u.requests)}</td>
+      <td className={tdCls}>{af.usd(u.cost_usd)}</td>
       <td className={tdCls}>
-        <div className="whitespace-nowrap text-zinc-300" title={fmtDateTime(u.last_activity)}>
-          {timeAgo(u.last_activity)}
+        <div className="whitespace-nowrap text-zinc-300" title={af.dateTime(u.last_activity)}>
+          {af.relative(u.last_activity)}
         </div>
-        <div className="text-[12px] text-zinc-600">создан {fmtDate(tsIso(u.created_at))}</div>
+        <div className="text-[12px] text-zinc-600">{t("создан {date}", { date: af.date(tsIso(u.created_at)) })}</div>
       </td>
       <td className={tdCls}>
         <span className="whitespace-nowrap text-[13px]" style={{ color: A }}>
-          Открыть →
+          {t("Открыть →")}
         </span>
       </td>
     </tr>
@@ -365,6 +397,7 @@ function UserDrawer({
   onClose: () => void;
   onChanged: () => void;
 }) {
+  const t = useT("admin");
   const [isFullWidth, setIsFullWidth] = useState(true);
   const detail = useQuery({
     queryKey: ["admin", "user", userId],
@@ -402,17 +435,17 @@ function UserDrawer({
       type="button"
       onClick={() => setIsFullWidth((prev) => !prev)}
       className="flex items-center gap-1.5 rounded-[8px] border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[12px] text-zinc-300 transition-colors hover:bg-white/[0.08] hover:text-white"
-      title={isFullWidth ? "Свернуть в боковую панель" : "Развернуть во всю ширину экрана"}
+      title={isFullWidth ? t("Свернуть в боковую панель") : t("Развернуть во всю ширину экрана")}
     >
       {isFullWidth ? (
         <>
           <Minimize2 className="h-3.5 w-3.5 text-zinc-400" />
-          <span>Свернуть</span>
+          <span>{t("Свернуть")}</span>
         </>
       ) : (
         <>
           <Maximize2 className="h-3.5 w-3.5 text-[#2dd4bf]" />
-          <span>Во весь экран</span>
+          <span>{t("Во весь экран")}</span>
         </>
       )}
     </button>
@@ -422,8 +455,8 @@ function UserDrawer({
     <Drawer
       open
       width={isFullWidth ? "100vw" : DRAWER_WIDTH}
-      title={u ? u.name || u.username || `#${u.id}` : `Пользователь #${userId}`}
-      subtitle={u ? `@${u.username || "—"} · ${u.email || "—"}` : "загрузка…"}
+      title={u ? t(u.name || u.username || `#${u.id}`) : t("Пользователь #{id}", { id: userId })}
+      subtitle={u ? `@${u.username || "—"} · ${u.email || "—"}` : t("загрузка…")}
       onClose={onClose}
       extraHeader={extraHeader}
     >
@@ -437,13 +470,20 @@ function UserDrawer({
       ) : detail.isError ? (
         <ErrorBox err={detail.error} retry={() => void detail.refetch()} />
       ) : !u ? (
-        <Empty text="Не удалось загрузить пользователя" action={<Btn onClick={() => void detail.refetch()}>Повторить</Btn>} />
+        <Empty
+          text={t("Не удалось загрузить пользователя")}
+          action={
+            <Btn onClick={() => void detail.refetch()}>
+              {t("Повторить")}
+            </Btn>
+          }
+        />
       ) : (
         <div className="mx-auto flex w-full max-w-7xl flex-col gap-3">
           <div className="flex items-center justify-end">
-            <Btn onClick={onChanged} title="Обновить карточку">
+            <Btn onClick={onChanged} title={t("Обновить карточку")}>
               <RefreshCw className="h-4 w-4" />
-              Обновить
+              {t("Обновить")}
             </Btn>
           </div>
 
@@ -470,10 +510,10 @@ function UserDrawer({
           />
           <LedgerBlock userId={u.id} />
           <SessionsBlock userId={u.id} isSelf={meId !== null && meId === u.id} />
-          <Card title="Проекты" icon={<ExternalLink className="h-4 w-4" />}>
+          <Card title={t("Проекты")} icon={<ExternalLink className="h-4 w-4" />}>
             <ProjectsList items={u.projects_list} />
           </Card>
-          <Card title="Аудит пользователя" icon={<ScrollText className="h-4 w-4" />}>
+          <Card title={t("Аудит пользователя")} icon={<ScrollText className="h-4 w-4" />}>
             <AuditList items={u.audit} />
           </Card>
           <DangerZone
@@ -490,23 +530,28 @@ function UserDrawer({
 }
 
 function IdentityBlock({ u }: { u: AdminUserDetail }) {
+  const t = useT("admin");
+  const af = useAdminFormat();
   return (
     <div className="rounded-[12px] bg-black/25 px-4 py-3">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-[17px] text-white">{u.name || u.username || `#${u.id}`}</span>
+        <span className="text-[17px] text-white">{t(u.name || u.username || `#${u.id}`)}</span>
         <span className="text-[13px] text-zinc-500">@{u.username || "—"}</span>
-        <Badge tone={u.role === "admin" ? "info" : "neutral"}>{u.role}</Badge>
+        <Badge tone={u.role === "admin" ? "info" : "neutral"}>{t(u.role)}</Badge>
         <Badge tone={u.status === "active" ? "ok" : "bad"}>
-          {u.status === "active" ? "активен" : u.status === "blocked" ? "заблокирован" : u.status}
+          {u.status === "active" ? t("активен") : u.status === "blocked" ? t("заблокирован") : u.status}
         </Badge>
-        {u.plan ? <Badge tone="ok">{u.plan}</Badge> : <Badge tone="neutral">без тарифа</Badge>}
+        {u.plan ? <Badge tone="ok">{u.plan}</Badge> : <Badge tone="neutral">{t("без тарифа")}</Badge>}
         <Badge tone={u.email_verified ? "ok" : "warn"}>
-          {u.email_verified ? "email подтверждён" : "email не подтверждён"}
+          {u.email_verified ? t("email подтверждён") : t("email не подтверждён")}
         </Badge>
       </div>
       <div className="mt-1 text-[13px] text-zinc-400">{u.email || "—"}</div>
       <div className="mt-1 text-[12px] text-zinc-600">
-        создан {fmtDate(tsIso(u.created_at))} · последняя активность {timeAgo(u.last_activity)}
+        {t("создан {date} · последняя активность {relative}", {
+          date: af.date(tsIso(u.created_at)),
+          relative: af.relative(u.last_activity),
+        })}
       </div>
       {u.note ? (
         <div className="mt-2 whitespace-pre-wrap rounded-[10px] bg-black/30 px-3 py-2 text-[13px] text-zinc-400">
@@ -518,18 +563,20 @@ function IdentityBlock({ u }: { u: AdminUserDetail }) {
 }
 
 function StatsBlock({ u }: { u: AdminUserDetail }) {
+  const t = useT("admin");
+  const af = useAdminFormat();
   return (
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
       <Stat
-        label="Баланс кредитов"
-        value={fmtNum(u.balance_credits)}
+        label={t("Баланс кредитов")}
+        value={af.num(u.balance_credits)}
         tone={u.balance_credits < 0 ? "bad" : undefined}
       />
-      <Stat label="Потрачено кредитов" value={fmtNum(u.spent_credits)} />
-      <Stat label="Генерации" value={fmtNum(u.generations)} />
-      <Stat label="Проекты" value={fmtNum(u.projects)} />
-      <Stat label="Запросы" value={fmtNum(u.requests)} />
-      <Stat label="Расход" value={fmtUsd(u.cost_usd)} />
+      <Stat label={t("Потрачено кредитов")} value={af.num(u.spent_credits)} />
+      <Stat label={t("Генерации")} value={af.num(u.generations)} />
+      <Stat label={t("Проекты")} value={af.num(u.projects)} />
+      <Stat label={t("Запросы")} value={af.num(u.requests)} />
+      <Stat label={t("Расход")} value={af.usd(u.cost_usd)} />
     </div>
   );
 }
@@ -539,7 +586,7 @@ function StatsBlock({ u }: { u: AdminUserDetail }) {
 function ConfirmAction({
   label,
   confirmText,
-  confirmLabel = "Подтвердить",
+  confirmLabel,
   busy,
   icon,
   onConfirm,
@@ -551,6 +598,7 @@ function ConfirmAction({
   icon?: ReactNode;
   onConfirm: () => void;
 }) {
+  const t = useT("admin");
   const [armed, setArmed] = useState(false);
   if (!armed) {
     return (
@@ -572,10 +620,10 @@ function ConfirmAction({
           onConfirm();
         }}
       >
-        {busy ? "…" : confirmLabel}
+        {busy ? "…" : (confirmLabel ?? t("Подтвердить"))}
       </Btn>
       <Btn disabled={busy} onClick={() => setArmed(false)}>
-        Нет
+        {t("Нет")}
       </Btn>
     </div>
   );
@@ -584,6 +632,8 @@ function ConfirmAction({
 /* ─────────────────────────── подписка ─────────────────────────── */
 
 function SubscriptionBlock({ u, onChanged }: { u: AdminUserDetail; onChanged: () => void }) {
+  const t = useT("admin");
+  const af = useAdminFormat();
   const [busy, setBusy] = useState(false);
   const sub = u.subscription;
   const expiresTs = sub?.expires_at ? new Date(sub.expires_at).getTime() : null;
@@ -596,31 +646,35 @@ function SubscriptionBlock({ u, onChanged }: { u: AdminUserDetail; onChanged: ()
     setBusy(true);
     try {
       await adminApi.cancelSubscription(u.id);
-      toast.success("Подписка отменена");
+      toast.success(t("Подписка отменена"));
       onChanged();
     } catch (err) {
-      toast.error((err as Error).message || "Не удалось отменить подписку");
+      toast.error((err as Error).message || t("Не удалось отменить подписку"));
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <Card title="Подписка" icon={<CreditCard className="h-4 w-4" />}>
+    <Card title={t("Подписка")} icon={<CreditCard className="h-4 w-4" />}>
       {!sub ? (
-        <Empty text="Подписка не выдана" />
+        <Empty text={t("Подписка не выдана")} />
       ) : (
         <div className="flex flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[15px] text-white">{sub.plan_name}</span>
             <Badge tone={isActive ? "ok" : sub.status === "cancelled" ? "neutral" : "bad"}>
-              {isActive ? "активна" : sub.status === "cancelled" ? "отменена" : "истекла"}
+              {isActive ? t("активна") : sub.status === "cancelled" ? t("отменена") : t("истекла")}
             </Badge>
-            {sub.auto_renew ? <Badge tone="info">автопродление</Badge> : <Badge tone="neutral">без автопродления</Badge>}
+            {sub.auto_renew ? (
+              <Badge tone="info">{t("автопродление")}</Badge>
+            ) : (
+              <Badge tone="neutral">{t("без автопродления")}</Badge>
+            )}
           </div>
           <div className="grid grid-cols-2 gap-2 text-[13px]">
             <div className="rounded-[10px] bg-black/25 px-3 py-2">
-              <div className="text-zinc-500">Действует до</div>
+              <div className="text-zinc-500">{t("Действует до")}</div>
               <div
                 className={
                   expired
@@ -630,25 +684,28 @@ function SubscriptionBlock({ u, onChanged }: { u: AdminUserDetail; onChanged: ()
                       : "text-zinc-200"
                 }
               >
-                {sub.expires_at ? fmtDateTime(sub.expires_at) : "бессрочно"}
-                {expiring ? <span className="ml-1 text-[12px] text-amber-400">истекает скоро</span> : null}
+                {sub.expires_at ? af.dateTime(sub.expires_at) : t("бессрочно")}
+                {expiring ? <span className="ml-1 text-[12px] text-amber-400">{t("истекает скоро")}</span> : null}
               </div>
             </div>
             <div className="rounded-[10px] bg-black/25 px-3 py-2">
-              <div className="text-zinc-500">Начислено кредитов</div>
-              <div className="text-zinc-200">{fmtNum(sub.credits_granted)}</div>
+              <div className="text-zinc-500">{t("Начислено кредитов")}</div>
+              <div className="text-zinc-200">{af.num(sub.credits_granted)}</div>
             </div>
           </div>
           <div className="text-[12px] text-zinc-600">
-            выдана {fmtDate(sub.started_at)} · автор {sub.created_by || "—"}
+            {t("выдана {date} · автор {who}", {
+              date: af.date(sub.started_at),
+              who: sub.created_by || "—",
+            })}
             {sub.note ? ` · ${sub.note}` : ""}
           </div>
           {isActive ? (
             <div>
               <ConfirmAction
-                label="Отменить подписку"
-                confirmText="Точно отменить текущую подписку? Доступ к тарифу закроется."
-                confirmLabel="Да, отменить"
+                label={t("Отменить подписку")}
+                confirmText={t("Точно отменить текущую подписку? Доступ к тарифу закроется.")}
+                confirmLabel={t("Да, отменить")}
                 busy={busy}
                 icon={<Ban className="h-4 w-4" />}
                 onConfirm={() => void cancel()}
@@ -664,26 +721,28 @@ function SubscriptionBlock({ u, onChanged }: { u: AdminUserDetail; onChanged: ()
 /* ─────────────────────────── история подписок ─────────────────────────── */
 
 function SubscriptionHistoryBlock({ items }: { items: AdminSubscription[] }) {
+  const t = useT("admin");
+  const af = useAdminFormat();
   return (
     <Card
-      title="История подписок"
+      title={t("История подписок")}
       icon={<History className="h-4 w-4" />}
-      right={<span className="text-[12px] text-zinc-500">{fmtNum(items.length)} записей</span>}
+      right={<span className="text-[12px] text-zinc-500">{t("{n} записей", { n: af.num(items.length) })}</span>}
     >
       {items.length === 0 ? (
-        <Empty text="Подписок ещё не выдавали" />
+        <Empty text={t("Подписок ещё не выдавали")} />
       ) : (
         <div className={tableWrap}>
           <table className={tableCls}>
             <thead>
               <tr>
-                <th className={thCls}>Тариф</th>
-                <th className={thCls}>Статус</th>
-                <th className={thCls}>Начало</th>
-                <th className={thCls}>Действует до</th>
-                <th className={thCls}>Кредиты</th>
-                <th className={thCls}>Автопродление</th>
-                <th className={thCls}>Комментарий</th>
+                <th className={thCls}>{t("Тариф")}</th>
+                <th className={thCls}>{t("Статус")}</th>
+                <th className={thCls}>{t("Начало")}</th>
+                <th className={thCls}>{t("Действует до")}</th>
+                <th className={thCls}>{t("Кредиты")}</th>
+                <th className={thCls}>{t("Автопродление")}</th>
+                <th className={thCls}>{t("Комментарий")}</th>
               </tr>
             </thead>
             <tbody>
@@ -696,14 +755,14 @@ function SubscriptionHistoryBlock({ items }: { items: AdminSubscription[] }) {
                       <div className="text-[12px] text-zinc-500">#{s.id}</div>
                     </td>
                     <td className={tdCls}>
-                      <Badge tone={st.tone}>{st.t}</Badge>
+                      <Badge tone={st.tone}>{t(st.t)}</Badge>
                     </td>
-                    <td className={tdCls + " whitespace-nowrap"}>{fmtDate(s.started_at)}</td>
+                    <td className={tdCls + " whitespace-nowrap"}>{af.date(s.started_at)}</td>
                     <td className={tdCls + " whitespace-nowrap"}>
-                      {s.expires_at ? fmtDate(s.expires_at) : "бессрочно"}
+                      {s.expires_at ? af.date(s.expires_at) : t("бессрочно")}
                     </td>
-                    <td className={tdCls}>+{fmtNum(s.credits_granted)}</td>
-                    <td className={tdCls}>{s.auto_renew ? "да" : "нет"}</td>
+                    <td className={tdCls}>+{af.num(s.credits_granted)}</td>
+                    <td className={tdCls}>{s.auto_renew ? t("да") : t("нет")}</td>
                     <td className={tdCls}>{s.note || "—"}</td>
                   </tr>
                 );
@@ -719,6 +778,8 @@ function SubscriptionHistoryBlock({ items }: { items: AdminSubscription[] }) {
 /* ─────────────────────────── начисление кредитов ─────────────────────────── */
 
 function AccrualBlock({ userId, onChanged }: { userId: number | string; onChanged: () => void }) {
+  const t = useT("admin");
+  const af = useAdminFormat();
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -728,47 +789,47 @@ function AccrualBlock({ userId, onChanged }: { userId: number | string; onChange
     if (busy) return; // Enter во время запроса не должен начислять второй раз
     const value = Number(amount);
     if (!amount.trim() || !Number.isFinite(value) || value === 0) {
-      toast.error("Укажи сумму начисления (минус — списание)");
+      toast.error(t("Укажи сумму начисления (минус — списание)"));
       return;
     }
     if (!reason.trim()) {
-      toast.error("Причина обязательна");
+      toast.error(t("Причина обязательна"));
       return;
     }
     setBusy(true);
     try {
       const r = await adminApi.accrue(userId, { amount: value, reason: reason.trim() });
-      toast.success(`Готово. Баланс: ${fmtNum(r.balance_credits)} кредитов`);
+      toast.success(t("Готово. Баланс: {n} кредитов", { n: af.num(r.balance_credits) }));
       setAmount("");
       setReason("");
       onChanged();
     } catch (err) {
-      toast.error((err as Error).message || "Не удалось начислить кредиты");
+      toast.error((err as Error).message || t("Не удалось начислить кредиты"));
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <Card title="Начислить кредиты" icon={<Coins className="h-4 w-4" />}>
+    <Card title={t("Начислить кредиты")} icon={<Coins className="h-4 w-4" />}>
       <form className="flex flex-col gap-2.5" onSubmit={(e) => void submit(e)}>
         <div className="grid gap-2.5 md:grid-cols-[160px_1fr]">
-          <Field label="Сумма">
+          <Field label={t("Сумма")}>
             <TextInput
               type="number"
               step="1"
               inputMode="numeric"
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
-              placeholder="500 или -100"
+              placeholder={t("500 или -100")}
               disabled={busy}
             />
           </Field>
-          <Field label="Причина" hint="Обязательно — попадает в историю начислений и аудит">
+          <Field label={t("Причина")} hint={t("Обязательно — попадает в историю начислений и аудит")}>
             <TextInput
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder="Например: компенсация за сбой генерации"
+              placeholder={t("Например: компенсация за сбой генерации")}
               maxLength={400}
               disabled={busy}
             />
@@ -777,9 +838,9 @@ function AccrualBlock({ userId, onChanged }: { userId: number | string; onChange
         <div className="flex items-center gap-2">
           <Btn type="submit" accent disabled={busy}>
             <Coins className="h-4 w-4" />
-            {busy ? "Начисляем…" : "Начислить"}
+            {busy ? t("Начисляем…") : t("Начислить")}
           </Btn>
-          <span className="text-[12px] text-zinc-600">Минусовое значение спишет кредиты</span>
+          <span className="text-[12px] text-zinc-600">{t("Минусовое значение спишет кредиты")}</span>
         </div>
       </form>
     </Card>
@@ -801,6 +862,8 @@ function IssueBlock({
   currentSub: AdminSubscription | null;
   onChanged: () => void;
 }) {
+  const t = useT("admin");
+  const af = useAdminFormat();
   const activePlans = (plans ?? []).filter((p) => p.is_active);
   const [planId, setPlanId] = useState("");
   const [months, setMonths] = useState(1);
@@ -832,13 +895,13 @@ function IssueBlock({
         auto_renew: autoRenew,
         note: note.trim() || undefined,
       });
-      toast.success("Подписка выдана");
+      toast.success(t("Подписка выдана"));
       setCredits("");
       setNote("");
       setConfirming(false);
       onChanged();
     } catch (err) {
-      toast.error((err as Error).message || "Не удалось выдать подписку");
+      toast.error((err as Error).message || t("Не удалось выдать подписку"));
     } finally {
       setBusy(false);
     }
@@ -848,12 +911,12 @@ function IssueBlock({
     e.preventDefault();
     if (busy) return; // Enter во время запроса не должен выдавать вторую подписку
     if (!planId) {
-      toast.error("Выбери тариф");
+      toast.error(t("Выбери тариф"));
       return;
     }
     const creditValue = credits.trim() ? Number(credits) : undefined;
     if (creditValue !== undefined && (!Number.isFinite(creditValue) || creditValue < 0)) {
-      toast.error("Кредиты: нужно неотрицательное число");
+      toast.error(t("Кредиты: нужно неотрицательное число"));
       return;
     }
     if (currentSub && !confirming) {
@@ -864,38 +927,41 @@ function IssueBlock({
   };
 
   return (
-    <Card title="Выдать подписку" icon={<CreditCard className="h-4 w-4" />}>
+    <Card title={t("Выдать подписку")} icon={<CreditCard className="h-4 w-4" />}>
       {plansLoading ? (
         <Skel h={80} />
       ) : activePlans.length === 0 ? (
-        <Empty text="Нет активных тарифов — включи их во вкладке «Тарифы»" />
+        <Empty text={t("Нет активных тарифов — включи их во вкладке «Тарифы»")} />
       ) : (
         <form className="flex flex-col gap-2.5" onSubmit={submit}>
           <div className="grid gap-2.5 md:grid-cols-2">
-            <Field label="Тариф">
+            <Field label={t("Тариф")}>
               <Select value={planId} onChange={(e) => setPlanId(e.target.value)} disabled={busy}>
                 {activePlans.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {planLabel(p)}
+                    {planLabel(p, af, t)}
                   </option>
                 ))}
               </Select>
             </Field>
-            <Field label="Срок">
+            <Field label={t("Срок")}>
               <Seg
                 value={months}
                 options={[
-                  { v: 1, t: "1 мес" },
-                  { v: 3, t: "3 мес" },
-                  { v: 6, t: "6 мес" },
-                  { v: 12, t: "12 мес" },
+                  { v: 1, t: t("1 мес") },
+                  { v: 3, t: t("3 мес") },
+                  { v: 6, t: t("6 мес") },
+                  { v: 12, t: t("12 мес") },
                 ]}
                 onChange={setMonths}
               />
             </Field>
           </div>
           <div className="grid gap-2.5 md:grid-cols-2">
-            <Field label="Кредиты" hint={picked ? `Пусто = из тарифа: ${fmtNum(picked.credits)}` : "Пусто = из тарифа"}>
+            <Field
+              label={t("Кредиты")}
+              hint={picked ? t("Пусто = из тарифа: {n}", { n: af.num(picked.credits) }) : t("Пусто = из тарифа")}
+            >
               <TextInput
                 type="number"
                 step="1"
@@ -903,15 +969,15 @@ function IssueBlock({
                 inputMode="numeric"
                 value={credits}
                 onChange={(e) => setCredits(e.target.value)}
-                placeholder={picked ? String(picked.credits) : "из тарифа"}
+                placeholder={picked ? String(picked.credits) : t("из тарифа")}
                 disabled={busy}
               />
             </Field>
-            <Field label="Комментарий">
+            <Field label={t("Комментарий")}>
               <TextInput
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                placeholder="Например: оплата по счёту №123"
+                placeholder={t("Например: оплата по счёту №123")}
                 maxLength={400}
                 disabled={busy}
               />
@@ -919,23 +985,25 @@ function IssueBlock({
           </div>
           <div className="flex items-center gap-3 rounded-[10px] bg-black/25 px-3 py-2.5">
             <div className="min-w-0 flex-1">
-              <div className="text-[14px] text-zinc-300">Автопродление</div>
-              <div className="text-[12px] text-zinc-600">Продлевать подписку по окончании срока</div>
+              <div className="text-[14px] text-zinc-300">{t("Автопродление")}</div>
+              <div className="text-[12px] text-zinc-600">{t("Продлевать подписку по окончании срока")}</div>
             </div>
             <Toggle on={autoRenew} onChange={setAutoRenew} />
           </div>
           {confirming && currentSub ? (
             <div className="rounded-[10px] border border-amber-500/25 bg-amber-500/[0.06] px-3 py-2.5">
               <div className="text-[13px] text-amber-300">
-                Заменяем активную подписку «{currentSub.plan_name || currentSub.plan_id}»: она станет
-                replaced, остаток кредитов и срок не переносятся.
+                {t(
+                  "Заменяем активную подписку «{name}»: она станет replaced, остаток кредитов и срок не переносятся.",
+                  { name: currentSub.plan_name || currentSub.plan_id },
+                )}
               </div>
               <div className="mt-2 flex flex-wrap gap-2">
                 <Btn danger disabled={busy} onClick={() => void doIssue()}>
-                  {busy ? "Выдаём…" : "Да, заменить"}
+                  {busy ? t("Выдаём…") : t("Да, заменить")}
                 </Btn>
                 <Btn disabled={busy} onClick={() => setConfirming(false)}>
-                  Отмена
+                  {t("Отмена")}
                 </Btn>
               </div>
             </div>
@@ -944,7 +1012,7 @@ function IssueBlock({
           <div>
             <Btn type="submit" accent disabled={busy}>
               <CreditCard className="h-4 w-4" />
-              {busy ? "Выдаём…" : "Выдать подписку"}
+              {busy ? t("Выдаём…") : t("Выдать подписку")}
             </Btn>
           </div>
         </form>
@@ -970,6 +1038,7 @@ function SettingsBlock({
   adminsPending: boolean;
   onChanged: () => void;
 }) {
+  const t = useT("admin");
   const [plan, setPlan] = useState(u.plan ?? "");
   const [role, setRole] = useState(u.role);
   const [status, setStatus] = useState(u.status);
@@ -991,13 +1060,13 @@ function SettingsBlock({
   const lastAdmin = adminsCount !== null && adminsCount <= 1 && u.role === "admin";
   const guardError =
     isMe && blocking
-      ? "Себя заблокировать нельзя"
+      ? t("Себя заблокировать нельзя")
       : isMe && demoting
-        ? "Нельзя снять роль admin с самого себя"
+        ? t("Нельзя снять роль admin с самого себя")
         : (demoting || blocking) && lastAdmin
-          ? "Это единственный администратор — блокировать или разжаловать его нельзя"
+          ? t("Это единственный администратор — блокировать или разжаловать его нельзя")
           : (demoting || (blocking && u.role === "admin")) && adminsPending
-            ? "Проверяем число администраторов — подожди пару секунд и обнови карточку"
+            ? t("Проверяем число администраторов — подожди пару секунд и обнови карточку")
             : null;
 
   /** PUT только с реально изменёнными полями — пустой plan больше не улетает. */
@@ -1025,7 +1094,7 @@ function SettingsBlock({
         const record = parsed as Record<string, number | string>;
         if (JSON.stringify(record) !== JSON.stringify(serverLimits)) patch.limits = record;
       } catch {
-        toast.error('Лимиты: нужен JSON-объект, например {"images_per_day": 50}');
+        toast.error(t('Лимиты: нужен JSON-объект, например {"images_per_day": 50}'));
         return null;
       }
     }
@@ -1037,18 +1106,18 @@ function SettingsBlock({
     const patch = known ?? computePatch();
     if (patch === null) return;
     if (Object.keys(patch).length === 0) {
-      toast.error("Изменений нет");
+      toast.error(t("Изменений нет"));
       setConfirming(false);
       return;
     }
     setBusy(true);
     try {
       await adminApi.updateUser(u.id, patch);
-      toast.success("Настройки пользователя сохранены");
+      toast.success(t("Настройки пользователя сохранены"));
       setConfirming(false);
       onChanged();
     } catch (err) {
-      toast.error((err as Error).message || "Не удалось сохранить настройки");
+      toast.error((err as Error).message || t("Не удалось сохранить настройки"));
     } finally {
       setBusy(false);
     }
@@ -1064,7 +1133,7 @@ function SettingsBlock({
     const patch = computePatch();
     if (patch === null) return;
     if (Object.keys(patch).length === 0) {
-      toast.error("Изменений нет");
+      toast.error(t("Изменений нет"));
       return;
     }
     const needsConfirm = patch.role !== undefined || patch.status === "blocked";
@@ -1077,51 +1146,71 @@ function SettingsBlock({
 
   const confirmText =
     role !== u.role && blocking
-      ? `Заблокировать пользователя и сменить роль на «${role}»?`
+      ? t("Заблокировать пользователя и сменить роль на «{role}»?", { role: t(role) })
       : role !== u.role
-        ? `Сменить роль: ${u.role} → ${role}?`
-        : "Заблокировать пользователя? Он потеряет доступ к студии.";
+        ? t("Сменить роль: {from} → {to}?", { from: t(u.role), to: t(role) })
+        : t("Заблокировать пользователя? Он потеряет доступ к студии.");
 
   return (
-    <Card title="Настройки пользователя" icon={<Settings2 className="h-4 w-4" />}>
+    <Card title={t("Настройки пользователя")} icon={<Settings2 className="h-4 w-4" />}>
       <form className="flex flex-col gap-2.5" onSubmit={submit}>
         <div className="grid gap-2.5 md:grid-cols-3">
-          <Field label="Тариф">
+          <Field label={t("Тариф")}>
             <Select value={plan} onChange={(e) => setPlan(e.target.value)}>
-              <option value="">без тарифа</option>
+              <option value="">{t("без тарифа")}</option>
               {(plans ?? []).map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
                 </option>
               ))}
-              {!knownPlan ? <option value={plan}>{plan} (нет в списке)</option> : null}
+              {!knownPlan ? (
+                <option value={plan}>{t("{plan} (нет в списке)", { plan })}</option>
+              ) : null}
             </Select>
           </Field>
-          <Field label="Роль">
+          <Field label={t("Роль")}>
             <Select value={role === "member" ? "user" : role} onChange={(e) => setRole(e.target.value)}>
-              <option value="user">user</option>
-              <option value="admin">admin</option>
+              <option value="user">{t("user")}</option>
+              <option value="admin">{t("admin")}</option>
             </Select>
           </Field>
-          <Field label="Статус">
+          <Field label={t("Статус")}>
             <Select value={status} onChange={(e) => setStatus(e.target.value)}>
-              <option value="active">active</option>
-              <option value="blocked">blocked</option>
+              <option value="active">{t("active")}</option>
+              <option value="blocked">{t("blocked")}</option>
             </Select>
           </Field>
         </div>
         <div className="grid gap-2.5 md:grid-cols-2">
-          <Field label="Имя в API Tracker" hint="Так расходы привязываются к аккаунту">
-            <TextInput value={tracker} onChange={(e) => setTracker(e.target.value)} placeholder="например: ivan/studio-pc" maxLength={200} />
+          <Field label={t("Имя в API Tracker")} hint={t("Так расходы привязываются к аккаунту")}>
+            <TextInput
+              value={tracker}
+              onChange={(e) => setTracker(e.target.value)}
+              placeholder={t("например: ivan/studio-pc")}
+              maxLength={200}
+            />
           </Field>
-          <Field label="Устройство">
-            <TextInput value={device} onChange={(e) => setDevice(e.target.value)} placeholder="например: домашний ПК" maxLength={200} />
+          <Field label={t("Устройство")}>
+            <TextInput
+              value={device}
+              onChange={(e) => setDevice(e.target.value)}
+              placeholder={t("например: домашний ПК")}
+              maxLength={200}
+            />
           </Field>
         </div>
-        <Field label="Заметка">
-          <TextInput value={note} onChange={(e) => setNote(e.target.value)} placeholder="Внутренний комментарий для админов" maxLength={400} />
+        <Field label={t("Заметка")}>
+          <TextInput
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder={t("Внутренний комментарий для админов")}
+            maxLength={400}
+          />
         </Field>
-        <Field label="Лимиты (JSON)" hint="Объект вида {«images_per_day»: 50}. Пустое поле — сбросить лимиты.">
+        <Field
+          label={t("Лимиты (JSON)")}
+          hint={t("Объект вида {«images_per_day»: 50}. Пустое поле — сбросить лимиты.")}
+        >
           <textarea
             value={limits}
             onChange={(e) => setLimits(e.target.value)}
@@ -1139,13 +1228,15 @@ function SettingsBlock({
 
         {confirming ? (
           <div className="rounded-[10px] border border-amber-500/25 bg-amber-500/[0.06] px-3 py-2.5">
-            <div className="text-[13px] text-amber-300">Подтверди изменение: {confirmText}</div>
+            <div className="text-[13px] text-amber-300">
+              {t("Подтверди изменение: {text}", { text: confirmText })}
+            </div>
             <div className="mt-2 flex flex-wrap gap-2">
               <Btn danger disabled={busy} onClick={() => void doSave()}>
-                {busy ? "Сохраняем…" : "Подтвердить"}
+                {busy ? t("Сохраняем…") : t("Подтвердить")}
               </Btn>
               <Btn disabled={busy} onClick={() => setConfirming(false)}>
-                Отмена
+                {t("Отмена")}
               </Btn>
             </div>
           </div>
@@ -1154,69 +1245,102 @@ function SettingsBlock({
         <div className="flex flex-wrap items-center gap-2">
           <Btn type="submit" accent disabled={busy || Boolean(guardError)}>
             <Settings2 className="h-4 w-4" />
-            {busy ? "Сохраняем…" : "Сохранить настройки"}
+            {busy ? t("Сохраняем…") : t("Сохранить настройки")}
           </Btn>
-          <span className="text-[12px] text-zinc-600">Отправляются только изменённые поля</span>
+          <span className="text-[12px] text-zinc-600">{t("Отправляются только изменённые поля")}</span>
         </div>
       </form>
     </Card>
   );
 }
 
-/* ─────────────────────────── история начислений ─────────────────────────── */
+/* ─────────────────────────── история операций ─────────────────────────── */
+
+const LEDGER_PAGE = 100;
 
 function LedgerBlock({ userId }: { userId: number | string }) {
+  const t = useT("admin");
+  const af = useAdminFormat();
+  const [limit, setLimit] = useState(LEDGER_PAGE);
   const q = useQuery({
-    queryKey: ["admin", "user", userId, "ledger"],
-    queryFn: () => adminApi.userLedger(userId, 100),
+    queryKey: ["admin", "user", userId, "ledger", limit],
+    queryFn: () => adminApi.userLedger(userId, limit),
+    placeholderData: keepPreviousData,
   });
   const items = q.data?.items ?? [];
+  const total = q.data?.total ?? 0;
+  const hasMore = items.length < total;
 
   return (
     <Card
-      title="История начислений"
+      title={t("История операций")}
       icon={<History className="h-4 w-4" />}
-      right={<span className="text-[12px] text-zinc-500">{q.isLoading ? "загрузка…" : `${fmtNum(q.data?.total ?? 0)} записей`}</span>}
+      right={
+        <span className="text-[12px] text-zinc-500">
+          {q.isLoading
+            ? t("загрузка…")
+            : t("{shown} из {total} записей", { shown: af.num(items.length), total: af.num(total) })}
+        </span>
+      }
     >
       {q.isLoading ? (
         <Skel h={120} />
       ) : q.isError ? (
         <ErrorBox err={q.error} retry={() => void q.refetch()} />
       ) : items.length === 0 ? (
-        <Empty text="Начислений ещё не было" />
+        <Empty text={t("Операций ещё не было")} />
       ) : (
-        <div className={tableWrap}>
-          <table className={tableCls}>
-            <thead>
-              <tr>
-                <th className={thCls}>Дата</th>
-                <th className={thCls}>Тип</th>
-                <th className={thCls}>Сумма</th>
-                <th className={thCls}>Причина</th>
-                <th className={thCls}>Админ</th>
-                <th className={thCls}>Баланс</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((e: AdminLedgerEntry) => (
-                <tr key={e.id}>
-                  <td className={tdCls + " whitespace-nowrap"}>{fmtDateTime(e.ts)}</td>
-                  <td className={tdCls}>{LEDGER_KIND_RU[e.kind] ?? e.kind}</td>
-                  <td
-                    className={tdCls + " whitespace-nowrap font-medium"}
-                    style={{ color: e.amount > 0 ? A : e.amount < 0 ? "#f87171" : "#a1a1aa" }}
-                  >
-                    {e.amount > 0 ? "+" : ""}
-                    {fmtNum(e.amount)}
-                  </td>
-                  <td className={tdCls}>{e.reason || "—"}</td>
-                  <td className={tdCls}>{e.admin || "—"}</td>
-                  <td className={tdCls}>{fmtNum(e.balance_after)}</td>
+        <>
+          <div className={tableWrap}>
+            <table className={tableCls}>
+              <thead>
+                <tr>
+                  <th className={thCls}>{t("Дата")}</th>
+                  <th className={thCls}>{t("Тип")}</th>
+                  <th className={thCls}>{t("Сумма")}</th>
+                  <th className={thCls}>{t("Детали")}</th>
+                  <th className={thCls}>{t("Источник")}</th>
+                  <th className={thCls}>{t("Баланс")}</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {items.map((e: AdminLedgerEntry, i: number) => {
+                  const amt = adminLedgerAmount(e);
+                  const bal = adminLedgerBalanceAfter(e);
+                  const source = adminLedgerSource(e);
+                  const details = ledgerDetails(e, t);
+                  return (
+                    <tr key={String(e.id ?? i)}>
+                      <td className={tdCls + " whitespace-nowrap"}>{af.dateTime(e.ts ?? e.created_at)}</td>
+                      <td className={tdCls}>{t(ledgerKindLabel(e.kind))}</td>
+                      <td
+                        className={tdCls + " whitespace-nowrap font-medium"}
+                        style={{ color: amt.sign > 0 ? A : amt.sign < 0 ? "#f87171" : "#a1a1aa" }}
+                      >
+                        {ledgerNumber(amt.text, af)}
+                      </td>
+                      <td className={tdCls}>{details || "—"}</td>
+                      <td className={tdCls}>{source ? t(source) : "—"}</td>
+                      <td className={tdCls}>{ledgerNumber(bal.text, af)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {hasMore ? (
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <Btn onClick={() => setLimit((n) => n + LEDGER_PAGE)} disabled={q.isFetching}>
+                {q.isFetching
+                  ? t("Загружаем…")
+                  : t("Показать ещё (осталось {n})", { n: af.num(total - items.length) })}
+              </Btn>
+              <span className="text-[12px] text-zinc-600">
+                {t("загружено {shown} из {total}", { shown: af.num(items.length), total: af.num(total) })}
+              </span>
+            </div>
+          ) : null}
+        </>
       )}
     </Card>
   );
@@ -1225,7 +1349,9 @@ function LedgerBlock({ userId }: { userId: number | string }) {
 /* ─────────────────────────── проекты и аудит ─────────────────────────── */
 
 function ProjectsList({ items }: { items: AdminUserProject[] }) {
-  if (!items.length) return <Empty text="Проектов у пользователя пока нет" />;
+  const t = useT("admin");
+  const af = useAdminFormat();
+  if (!items.length) return <Empty text={t("Проектов у пользователя пока нет")} />;
   return (
     <div className="flex flex-col gap-1.5">
       {items.map((p) => (
@@ -1238,7 +1364,11 @@ function ProjectsList({ items }: { items: AdminUserProject[] }) {
           <div className="min-w-0 flex-1">
             <div className="truncate text-[14px] text-white">{p.title || p.slug || `#${p.id}`}</div>
             <div className="text-[12px] text-zinc-500">
-              {projectStatus(p.status)} · {fmtNum(p.generations)} ген · {fmtDate(p.created_at)}
+              {t("{status} · {generations} ген · {date}", {
+                status: t(projectStatus(p.status)),
+                generations: af.num(p.generations),
+                date: af.date(p.created_at),
+              })}
             </div>
           </div>
           <ExternalLink className="h-4 w-4 shrink-0 text-zinc-600" />
@@ -1249,7 +1379,9 @@ function ProjectsList({ items }: { items: AdminUserProject[] }) {
 }
 
 function AuditList({ items }: { items: AdminUserDetail["audit"] }) {
-  if (!items.length) return <Empty text="Записей аудита нет" />;
+  const t = useT("admin");
+  const af = useAdminFormat();
+  if (!items.length) return <Empty text={t("Записей аудита нет")} />;
   return (
     <div className="flex flex-col gap-1.5">
       {items.slice(0, 6).map((a) => (
@@ -1261,7 +1393,7 @@ function AuditList({ items }: { items: AdminUserDetail["audit"] }) {
               {a.target ? <span className="ml-1.5 text-zinc-500">{a.target}</span> : null}
             </div>
             <div className="text-[12px] text-zinc-600">
-              {fmtDateTime(a.ts)} · {a.admin || "—"}
+              {af.dateTime(a.ts)} · {a.admin || "—"}
             </div>
           </div>
         </div>
@@ -1273,6 +1405,8 @@ function AuditList({ items }: { items: AdminUserDetail["audit"] }) {
 /* ─────────────────────────── сессии аккаунта ─────────────────────────── */
 
 function SessionsBlock({ userId, isSelf }: { userId: number | string; isSelf: boolean }) {
+  const t = useT("admin");
+  const af = useAdminFormat();
   const qc = useQueryClient();
   const q = useQuery({
     queryKey: ["admin", "user", userId, "sessions"],
@@ -1286,10 +1420,10 @@ function SessionsBlock({ userId, isSelf }: { userId: number | string; isSelf: bo
     setBusy(true);
     try {
       const r = await adminApi.revokeSessions(userId);
-      toast.success(`Сессии отозваны: ${fmtNum(r.revoked)}`);
+      toast.success(t("Сессии отозваны: {n}", { n: af.num(r.revoked) }));
       await qc.invalidateQueries({ queryKey: ["admin"] });
     } catch (err) {
-      toast.error((err as Error).message || "Не удалось отозвать сессии");
+      toast.error((err as Error).message || t("Не удалось отозвать сессии"));
     } finally {
       setBusy(false);
     }
@@ -1297,11 +1431,11 @@ function SessionsBlock({ userId, isSelf }: { userId: number | string; isSelf: bo
 
   return (
     <Card
-      title="Сессии"
+      title={t("Сессии")}
       icon={<Monitor className="h-4 w-4" />}
       right={
         <span className="text-[12px] text-zinc-500">
-          {q.isLoading ? "загрузка…" : `${fmtNum(items.length)} всего`}
+          {q.isLoading ? t("загрузка…") : t("{n} всего", { n: af.num(items.length) })}
         </span>
       }
     >
@@ -1310,31 +1444,31 @@ function SessionsBlock({ userId, isSelf }: { userId: number | string; isSelf: bo
       ) : q.isError ? (
         <ErrorBox err={q.error} retry={() => void q.refetch()} />
       ) : items.length === 0 ? (
-        <Empty text="Сессий нет — аккаунт нигде не залогинен" />
+        <Empty text={t("Сессий нет — аккаунт нигде не залогинен")} />
       ) : (
         <>
           <div className={tableWrap}>
             <table className={tableCls}>
               <thead>
                 <tr>
-                  <th className={thCls}>Выдана</th>
-                  <th className={thCls}>Истекает</th>
-                  <th className={thCls}>Браузер</th>
-                  <th className={thCls}>Статус</th>
+                  <th className={thCls}>{t("Выдана")}</th>
+                  <th className={thCls}>{t("Истекает")}</th>
+                  <th className={thCls}>{t("Браузер")}</th>
+                  <th className={thCls}>{t("Статус")}</th>
                 </tr>
               </thead>
               <tbody>
                 {items.map((s, i) => (
                   <tr key={`${s.created_at}-${i}`}>
-                    <td className={tdCls + " whitespace-nowrap"}>{fmtDateTime(s.created_at)}</td>
-                    <td className={tdCls + " whitespace-nowrap"}>{fmtDateTime(s.expires_at)}</td>
+                    <td className={tdCls + " whitespace-nowrap"}>{af.dateTime(s.created_at)}</td>
+                    <td className={tdCls + " whitespace-nowrap"}>{af.dateTime(s.expires_at)}</td>
                     <td className={tdCls}>
                       <div className="max-w-[240px] truncate text-[12px] text-zinc-400" title={s.user_agent || undefined}>
                         {s.user_agent || "—"}
                       </div>
                     </td>
                     <td className={tdCls}>
-                      <Badge tone={s.active ? "ok" : "neutral"}>{s.active ? "активна" : "истекла"}</Badge>
+                      <Badge tone={s.active ? "ok" : "neutral"}>{s.active ? t("активна") : t("истекла")}</Badge>
                     </td>
                   </tr>
                 ))}
@@ -1344,19 +1478,19 @@ function SessionsBlock({ userId, isSelf }: { userId: number | string; isSelf: bo
           <div className="mt-2 flex flex-wrap items-center gap-2">
             {isSelf ? (
               <span className="rounded-[10px] border border-white/[0.08] bg-black/20 px-3 py-2 text-[13px] text-zinc-400">
-                Это твой аккаунт — свои сессии здесь не отзываем
+                {t("Это твой аккаунт — свои сессии здесь не отзываем")}
               </span>
             ) : (
               <ConfirmAction
-                label="Отозвать все"
-                confirmText="Отозвать все сессии? Пользователю придётся войти заново."
-                confirmLabel="Да, отозвать"
+                label={t("Отозвать все")}
+                confirmText={t("Отозвать все сессии? Пользователю придётся войти заново.")}
+                confirmLabel={t("Да, отозвать")}
                 busy={busy}
                 icon={<Ban className="h-4 w-4" />}
                 onConfirm={() => void revoke()}
               />
             )}
-            <span className="text-[12px] text-zinc-600">Блокировка аккаунта тоже отзывает сессии</span>
+            <span className="text-[12px] text-zinc-600">{t("Блокировка аккаунта тоже отзывает сессии")}</span>
           </div>
         </>
       )}
@@ -1379,13 +1513,15 @@ function DangerZone({
   onClose: () => void;
   onChanged: () => void;
 }) {
+  const t = useT("admin");
+  const af = useAdminFormat();
   const [busy, setBusy] = useState(false);
   const isMe = meId !== null && meId === u.id;
   const lastAdmin = adminsCount !== null && adminsCount <= 1 && u.role === "admin";
   const blocked = isMe
-    ? "Нельзя удалить свой аккаунт."
+    ? t("Нельзя удалить свой аккаунт.")
     : lastAdmin
-      ? "Нельзя удалить последнего администратора."
+      ? t("Нельзя удалить последнего администратора.")
       : null;
 
   const remove = async () => {
@@ -1393,21 +1529,26 @@ function DangerZone({
     try {
       const r = await adminApi.deleteUser(u.id);
       toast.success(
-        `Аккаунт @${u.username || u.id} удалён${r.sessions_revoked ? `, сессий отозвано: ${fmtNum(r.sessions_revoked)}` : ""}`,
+        t("Аккаунт @{user} удалён{sessions}", {
+          user: u.username || u.id,
+          sessions: r.sessions_revoked
+            ? `, ${t("сессий отозвано: {n}", { n: af.num(r.sessions_revoked) })}`
+            : "",
+        }),
       );
       onClose();
       onChanged();
     } catch (err) {
-      toast.error((err as Error).message || "Не удалось удалить аккаунт");
+      toast.error((err as Error).message || t("Не удалось удалить аккаунт"));
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <Card title="Удаление аккаунта" icon={<Trash2 className="h-4 w-4" />}>
+    <Card title={t("Удаление аккаунта")} icon={<Trash2 className="h-4 w-4" />}>
       <div className="text-[13px] text-zinc-500">
-        Удалятся аккаунт, его сессии и подписки. История начислений остаётся.
+        {t("Удалятся аккаунт, его сессии и подписки. История начислений остаётся.")}
       </div>
       {blocked ? (
         <div className="mt-2 rounded-[10px] border border-amber-500/25 bg-amber-500/[0.06] px-3 py-2 text-[13px] text-amber-300">
@@ -1416,9 +1557,9 @@ function DangerZone({
       ) : (
         <div className="mt-2">
           <ConfirmAction
-            label="Удалить пользователя"
-            confirmText={`Удалить @${u.username || u.id}? Действие необратимо.`}
-            confirmLabel="Да, удалить"
+            label={t("Удалить пользователя")}
+            confirmText={t("Удалить @{user}? Действие необратимо.", { user: u.username || u.id })}
+            confirmLabel={t("Да, удалить")}
             busy={busy}
             icon={<Trash2 className="h-4 w-4" />}
             onConfirm={() => void remove()}
@@ -1440,6 +1581,8 @@ function CreateUserModal({
   onClose: () => void;
   onCreated: () => void;
 }) {
+  const t = useT("admin");
+  const af = useAdminFormat();
   const plansQ = useQuery({
     queryKey: ["admin", "plans"],
     queryFn: () => adminApi.plans(),
@@ -1486,15 +1629,15 @@ function CreateUserModal({
     e.preventDefault();
     if (busy) return; // Enter во время запроса не должен создавать дубль
     if (emailBad) {
-      toast.error("Укажи корректный email");
+      toast.error(t("Укажи корректный email"));
       return;
     }
     if (userBad) {
-      toast.error("username: 3–32 символа, только латиница, цифры, _ . -");
+      toast.error(t("username: 3–32 символа, только латиница, цифры, _ . -"));
       return;
     }
     if (pwBad) {
-      toast.error("Пароль: минимум 8 символов, хотя бы одна буква и цифра");
+      toast.error(t("Пароль: минимум 8 символов, хотя бы одна буква и цифра"));
       return;
     }
     setBusy(true);
@@ -1507,11 +1650,11 @@ function CreateUserModal({
         role,
         plan: plan || null,
       });
-      toast.success(`Аккаунт @${created.username} создан`);
+      toast.success(t("Аккаунт @{username} создан", { username: created.username }));
       onCreated();
       onClose();
     } catch (err) {
-      toast.error((err as Error).message || "Не удалось создать пользователя");
+      toast.error((err as Error).message || t("Не удалось создать пользователя"));
     } finally {
       setBusy(false);
     }
@@ -1539,14 +1682,16 @@ function CreateUserModal({
             <UserPlus className="h-4 w-4" />
           </span>
           <div className="min-w-0 flex-1">
-            <div id="create-user-title" className="text-[16px] font-medium text-white">Новый пользователь</div>
-            <div className="text-[12px] text-zinc-500">Email и пароль — для входа в студию; роль и тариф — сразу</div>
+            <div id="create-user-title" className="text-[16px] font-medium text-white">{t("Новый пользователь")}</div>
+            <div className="text-[12px] text-zinc-500">
+              {t("Email и пароль — для входа в студию; роль и тариф — сразу")}
+            </div>
           </div>
           <button
             type="button"
             onClick={onClose}
             disabled={busy}
-            aria-label="Закрыть"
+            aria-label={t("Закрыть")}
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-zinc-500 transition-colors hover:bg-white/[0.06] hover:text-white disabled:opacity-40"
           >
             <X className="h-4 w-4" />
@@ -1575,36 +1720,36 @@ function CreateUserModal({
               />
             </Field>
           </div>
-          <Field label="Имя">
+          <Field label={t("Имя")}>
             <TextInput
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Иван Петров"
+              placeholder={t("Иван Петров")}
               autoComplete="off"
             />
           </Field>
-          <Field label="Пароль" hint="Минимум 8 символов, буква и цифра">
+          <Field label={t("Пароль")} hint={t("Минимум 8 символов, буква и цифра")}>
             <TextInput
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Например: via-2026-pass"
+              placeholder={t("Например: via-2026-pass")}
               autoComplete="new-password"
             />
           </Field>
           <div className="grid gap-2.5 md:grid-cols-2">
-            <Field label="Роль">
+            <Field label={t("Роль")}>
               <Select value={role} onChange={(e) => setRole(e.target.value)}>
-                <option value="user">user</option>
-                <option value="admin">admin</option>
+                <option value="user">{t("user")}</option>
+                <option value="admin">{t("admin")}</option>
               </Select>
             </Field>
-            <Field label="Тариф">
+            <Field label={t("Тариф")}>
               <Select value={plan} onChange={(e) => setPlan(e.target.value)}>
-                <option value="">без тарифа</option>
+                <option value="">{t("без тарифа")}</option>
                 {activePlans.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {planLabel(p)}
+                    {planLabel(p, af, t)}
                   </option>
                 ))}
               </Select>
@@ -1614,12 +1759,14 @@ function CreateUserModal({
           <div className="mt-1 flex flex-wrap items-center gap-2">
             <Btn type="submit" accent disabled={busy}>
               <UserPlus className="h-4 w-4" />
-              {busy ? "Создаём…" : "Создать"}
+              {busy ? t("Создаём…") : t("Создать")}
             </Btn>
             <Btn onClick={onClose} disabled={busy}>
-              Отмена
+              {t("Отмена")}
             </Btn>
-            {plansQ.isLoading ? <span className="text-[12px] text-zinc-600">загружаем тарифы…</span> : null}
+            {plansQ.isLoading ? (
+              <span className="text-[12px] text-zinc-600">{t("загружаем тарифы…")}</span>
+            ) : null}
           </div>
         </form>
       </div>

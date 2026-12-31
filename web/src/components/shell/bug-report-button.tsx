@@ -16,6 +16,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import { useT } from "@/i18n/provider";
 import { cn } from "@/lib/utils";
 import { Bug } from "lucide-react";
 
@@ -41,6 +42,7 @@ export function BugReportButton({
   projectId?: number | null;
   projectSlug?: string | null;
 }) {
+  const t = useT("shell");
   const [open, setOpen] = useState(false);
   const [description, setDescription] = useState("");
   const [minutes, setMinutes] = useState<(typeof WINDOWS)[number]>(5);
@@ -72,11 +74,11 @@ export function BugReportButton({
         await navigator.clipboard.writeText(res.clipboardPrompt);
         const logHint =
           (res.logChars ?? 0) > 0
-            ? ` · логи ${res.logChars} симв.`
-            : " · логи пусты — проверьте data/*.log";
-        toast.success(`Сохранено: ${res.rel}${logHint} · скачан + буфер`);
+            ? ` · ${t("логи {n} симв.", { n: res.logChars ?? 0 })}`
+            : ` · ${t("логи пусты — проверьте data/*.log")}`;
+        toast.success(t("Сохранено: {rel}{hint} · скачан + буфер", { rel: res.rel, hint: logHint }));
       } catch {
-        toast.success(`Сохранено: ${res.rel}`);
+        toast.success(t("Сохранено: {rel}", { rel: res.rel }));
       }
       setDescription("");
       setOpen(false);
@@ -102,37 +104,37 @@ export function BugReportButton({
         type="button"
         onClick={() => setOpen(true)}
         className="group flex w-[56px] flex-col items-center justify-center py-2 text-zinc-400 transition hover:text-white"
-        title="Багрепорт: описание + логи → папка баги/ + скачать .md"
+        title={t("Багрепорт: описание + логи → папка баги/ + скачать .md")}
       >
         <div className="flex h-8 w-8 items-center justify-center rounded-lg transition group-hover:bg-white/[0.06]">
           <Bug className="h-[18px] w-[18px]" />
         </div>
-        <span className="mt-1 text-[10px] font-medium leading-none tracking-tight">Баг</span>
+        <span className="mt-1 text-[10px] font-medium leading-none tracking-tight">{t("Баг")}</span>
       </button>
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto border-rose-400/20">
           <DialogHeader>
-            <DialogTitle>Багрепорт</DialogTitle>
+            <DialogTitle>{t("Багрепорт")}</DialogTitle>
             <DialogDescription>
-              Описание + хвост логов сохраняются в{" "}
-              <span className="font-mono text-foreground">баги/</span>, файл
-              скачивается в Downloads, промпт с логами — в буфер.
+              {t("Описание + хвост логов сохраняются в")}{" "}
+              <span className="font-mono text-foreground">баги/</span>
+              {t(", файл скачивается в Downloads, промпт с логами — в буфер.")}
             </DialogDescription>
           </DialogHeader>
 
           <label className="block text-xs font-medium text-muted-foreground">
-            Что сломалось
+            {t("Что сломалось")}
             <Textarea
               className="mt-1.5 min-h-[110px] text-sm"
-              placeholder="Шаги, ожидание, что увидели…"
+              placeholder={t("Шаги, ожидание, что увидели…")}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
             />
           </label>
 
           <div>
-            <p className="text-xs font-medium text-muted-foreground">Окно логов</p>
+            <p className="text-xs font-medium text-muted-foreground">{t("Окно логов")}</p>
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               {WINDOWS.map((m) => (
                 <button
@@ -147,7 +149,7 @@ export function BugReportButton({
                   )}
                 >
                   {minutes === m ? "✓ " : ""}
-                  {m} мин
+                  {m} {t("мин")}
                 </button>
               ))}
             </div>
@@ -155,38 +157,36 @@ export function BugReportButton({
 
           <div className="rounded-lg border border-white/10 bg-black/30 p-2">
             <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Превью логов
+              {t("Превью логов")}
               {!preview.isLoading && previewFiles.length
-                ? ` · ${previewChars} симв.`
+                ? ` · ${previewChars} ${t("симв.")}`
                 : ""}
             </p>
             {preview.isLoading ? (
               <div className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                Читаю логи…
+                {t("Читаю логи…")}
               </div>
             ) : (
               <div className="max-h-40 space-y-2 overflow-y-auto font-mono text-[10px] leading-relaxed text-muted-foreground">
                 {previewFiles.map((f) => (
                   <div key={f.name}>
                     <p className="text-foreground/80">
-                      {f.name} · {f.chars} симв.
+                      {f.name} · {f.chars} {t("симв.")}
                     </p>
                     <pre className="whitespace-pre-wrap break-all opacity-80">
-                      {f.preview || "(пусто)"}
+                      {f.preview || t("(пусто)")}
                     </pre>
                   </div>
                 ))}
                 {!preview.isLoading && !previewFiles.length ? (
                   <p className="text-amber-200/90">
-                    Логи не найдены в data/ (studio-live.log, backend.log,
-                    backend-*.log)
+                    {t("Логи не найдены в data/ (studio-live.log, backend.log, backend-*.log)")}
                   </p>
                 ) : null}
                 {!preview.isLoading && previewFiles.length > 0 && previewChars === 0 ? (
                   <p className="text-amber-200/90">
-                    Файлы есть, но за выбранное окно строк нет — увеличьте окно
-                    (30/60 мин).
+                    {t("Файлы есть, но за выбранное окно строк нет — увеличьте окно (30/60 мин).")}
                   </p>
                 ) : null}
               </div>
@@ -195,7 +195,7 @@ export function BugReportButton({
 
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => setOpen(false)}>
-              Отмена
+              {t("Отмена")}
             </Button>
             <Button
               type="button"
@@ -209,7 +209,7 @@ export function BugReportButton({
               ) : (
                 <Download className="h-3.5 w-3.5" />
               )}
-              Сохранить и скачать
+              {t("Сохранить и скачать")}
             </Button>
           </div>
         </DialogContent>

@@ -14,6 +14,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronDown,
   ChevronRight,
+  History,
   Loader2,
   Pencil,
   RefreshCw,
@@ -25,6 +26,8 @@ import {
 import { toast } from "sonner";
 
 import { MechanicsSettings } from "@/components/studio/check-mechanics-settings";
+import { NodeCheckHistoryDialog } from "@/components/studio/node-sheet-check-panel";
+import { BestVariantMode, MechanicScores, NodeCheckVariants, scoreLabel } from "@/components/studio/node-check-variants";
 import { api } from "@/lib/api";
 import type {
   NodeCheckMechanic,
@@ -36,15 +39,17 @@ import type {
 } from "@/lib/types";
 import { errorMessageFromUnknown } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
+import { useFormat, useT } from "@/i18n/provider";
 
 const PREFIX: Record<NodeCheckScope, string> = {
   locations: "loc",
   heroes: "hero",
   backgrounds: "bg",
   frames: "frame",
+  items: "item",
 };
 
-type Section = "problems" | "mechanics" | "prompt" | "rules";
+type Section = "problems" | "mechanics" | "prompt" | "rules" | "scores" | "variants";
 
 /** Код единицы из названия файла/картинки: f16-abc.png → f16, c03 → c03. */
 export function unitCodeFromTitle(title: string | null | undefined): string | null {
@@ -111,8 +116,11 @@ export function NodeCheckImageOverlay({
   code: string | null | undefined;
   className?: string;
 }) {
+  const t = useT("studio");
+  const fmt = useFormat();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [section, setSection] = useState<Section | null>(null);
   const [promptDraft, setPromptDraft] = useState<string | null>(null);
   const [rulesDraft, setRulesDraft] = useState<string | null>(null);
@@ -146,7 +154,7 @@ export function NodeCheckImageOverlay({
   const saveAuto = useMutation({
     mutationFn: (next: boolean) => api.saveNodeCheckSettings(projectId as number, scope, { auto_check: next }),
     onSuccess: (_data, next) => {
-      toast.message(next ? "Автопроверка включена: проверка пойдёт сразу после перегенерации" : "Автопроверка выключена");
+      toast.message(next ? t("Автопроверка включена: проверка пойдёт сразу после перегенерации") : t("Автопроверка выключена"));
       void queryClient.invalidateQueries({ queryKey: ["node-check-settings", projectId, scope] });
     },
     onError: (error) => toast.error(errorMessageFromUnknown(error)),
@@ -166,7 +174,7 @@ export function NodeCheckImageOverlay({
   const saveRules = useMutation({
     mutationFn: (text: string) => api.saveNodeCheckPrompt(projectId as number, scope, { text }),
     onSuccess: () => {
-      toast.success("Правила проверки сохранены");
+      toast.success(t("Правила проверки сохранены"));
       setRulesEditing(false);
       void queryClient.invalidateQueries({ queryKey: ["node-check-prompt", projectId, scope] });
     },
@@ -175,11 +183,11 @@ export function NodeCheckImageOverlay({
 
   const check = useMutation({
     mutationFn: async () => {
-      if (!unitKey) throw new Error("нет кода карточки");
+      if (!unitKey) throw new Error(t("нет кода карточки"));
       return api.runNodeCheck(projectId as number, scope, [unitKey], false);
     },
     onSuccess: () => {
-      toast.message("Проверка запущена");
+      toast.message(t("Проверка запущена"));
       void queryClient.invalidateQueries({ queryKey: ["node-check", projectId, scope] });
     },
     onError: (error) => toast.error(errorMessageFromUnknown(error)),
@@ -187,13 +195,13 @@ export function NodeCheckImageOverlay({
 
   const regen = useMutation({
     mutationFn: async () => {
-      if (!unitKey) throw new Error("нет кода карточки");
+      if (!unitKey) throw new Error(t("нет кода карточки"));
       const prompt = (promptDraft ?? unit?.regen_prompt ?? "").trim();
-      if (!prompt) throw new Error("нет промта для перегенерации — сначала прогони проверку");
+      if (!prompt) throw new Error(t("нет промта для перегенерации — сначала прогони проверку"));
       return api.applyNodeCheckRegen(projectId as number, scope, { unit_key: unitKey, regen_prompt: prompt });
     },
     onSuccess: () => {
-      toast.success("Перегенерация запущена — проверка подхватит новую картинку");
+      toast.success(t("Перегенерация запущена — проверка подхватит новую картинку"));
       setOpen(false);
       void queryClient.invalidateQueries({ queryKey: ["node-check", projectId, scope] });
       void queryClient.invalidateQueries({ queryKey: ["project", projectId] });
@@ -208,11 +216,11 @@ export function NodeCheckImageOverlay({
   const busy = check.isPending || regen.isPending || checkQ.data?.job?.status === "running";
   const badge =
     verdict === "pass"
-      ? { icon: ShieldCheck, text: "ок", cls: "border-emerald-400/50 bg-emerald-500/25 text-emerald-100" }
+      ? { icon: ShieldCheck, text: t("ок"), cls: "border-emerald-400/50 bg-emerald-500/25 text-emerald-100" }
       : verdict === "fail"
         ? {
             icon: ShieldAlert,
-            text: problems.length ? `${problems.length}` : "брак",
+            text: problems.length ? `${problems.length}` : t("брак"),
             cls: "border-rose-400/50 bg-rose-500/25 text-rose-100",
           }
         : { icon: ShieldQuestion, text: "—", cls: "border-white/30 bg-black/60 text-white/80" };
@@ -222,6 +230,7 @@ export function NodeCheckImageOverlay({
   const toggleSection = (next: Section) => setSection((cur) => (cur === next ? null : next));
 
   return (
+    <>
     <div className={cn("absolute left-1.5 top-1.5 z-20 flex flex-col", className)}>
       <div className="flex items-center">
         <button
@@ -229,10 +238,10 @@ export function NodeCheckImageOverlay({
           data-node-check-overlay={unitKey ?? undefined}
           title={
             verdict === "fail"
-              ? `Проверка: ${problems.length} проблем — открыть список и промт`
+              ? t("Проверка: {n} проблем — открыть список и промт", { n: problems.length })
               : verdict === "pass"
-                ? "Проверка пройдена"
-                : "Ещё не проверялось — открыть проверку"
+                ? t("Проверка пройдена")
+                : t("Ещё не проверялось — открыть проверку")
           }
           className={cn(
             "nodrag nopan flex h-6 items-center gap-1 rounded-md border px-1.5 text-[10px] font-medium leading-none shadow-md backdrop-blur-sm transition-colors hover:brightness-110",
@@ -245,15 +254,16 @@ export function NodeCheckImageOverlay({
           }}
         >
           <Icon className={cn("h-3.5 w-3.5", busy && "animate-spin")} />
-          {badge.text}
+          {unit?.score_percent != null ? scoreLabel(unit.score_percent) : badge.text}
+          {unit?.needs_variant_approval ? ` · ${t("подтвердить")}` : ""}
         </button>
         <button
           type="button"
           data-node-check-auto
           title={
             autoCheck
-              ? "Автопроверка включена: проверка стартует сама после перегенерации"
-              : "Включить автопроверку: после перегенерации проверка стартует сама"
+              ? t("Автопроверка включена: проверка стартует сама после перегенерации")
+              : t("Включить автопроверку: после перегенерации проверка стартует сама")
           }
           aria-pressed={autoCheck}
           disabled={saveAuto.isPending || settingsQ.isLoading}
@@ -270,11 +280,25 @@ export function NodeCheckImageOverlay({
         >
           {saveAuto.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : "AUTO"}
         </button>
+        <button
+          type="button"
+          data-node-check-history
+          title={t("История картинки: все версии и выбор любой на замену")}
+          aria-label={t("История картинки")}
+          className="nodrag nopan ml-1 flex h-6 items-center justify-center rounded-md border border-white/25 bg-black/60 px-1.5 text-white/65 shadow-md backdrop-blur-sm transition-colors hover:bg-black/80 hover:text-white"
+          onClick={(e) => {
+            e.stopPropagation();
+            setOpen(false);
+            setHistoryOpen(true);
+          }}
+        >
+          <History className="h-3.5 w-3.5" />
+        </button>
       </div>
 
       {open ? (
         <div
-          className="mt-1 w-80 space-y-1 rounded-lg border border-white/15 bg-[#111114]/95 p-2 text-left shadow-xl backdrop-blur-md"
+          className="mt-1 max-h-[70vh] w-80 space-y-1 overflow-y-auto rounded-lg border border-white/15 bg-[#111114]/95 p-2 text-left shadow-xl backdrop-blur-md"
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
         >
@@ -283,27 +307,27 @@ export function NodeCheckImageOverlay({
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                title="Проверить эту картинку сейчас"
+                title={t("Проверить эту картинку сейчас")}
                 className="flex h-6 items-center gap-1 rounded border border-white/15 px-1.5 text-[10px] text-white/75 hover:bg-white/10 disabled:opacity-50"
                 disabled={check.isPending}
                 onClick={() => check.mutate()}
               >
                 {check.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <ShieldCheck className="h-3 w-3" />}
-                Проверить
+                {t("Проверить")}
               </button>
               <button
                 type="button"
-                title="Перегенерировать эту картинку по промту"
+                title={t("Перегенерировать эту картинку по промту")}
                 className="flex h-6 items-center gap-1 rounded border border-emerald-400/40 bg-emerald-500/15 px-1.5 text-[10px] text-emerald-100 hover:bg-emerald-500/25 disabled:opacity-50"
                 disabled={regen.isPending}
                 onClick={() => regen.mutate()}
               >
                 {regen.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
-                Перегенерировать
+                {t("Перегенерировать")}
               </button>
               <button
                 type="button"
-                title="Закрыть"
+                title={t("Закрыть")}
                 className="flex h-6 w-6 items-center justify-center rounded border border-white/15 text-white/60 hover:text-white"
                 onClick={() => setOpen(false)}
               >
@@ -317,7 +341,7 @@ export function NodeCheckImageOverlay({
             onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
           >
-            <span>Автопроверка после генерации и перегенерации</span>
+            <span>{t("Автопроверка после генерации и перегенерации")}</span>
             <input
               type="checkbox"
               className="h-3.5 w-3.5 accent-emerald-400"
@@ -327,8 +351,18 @@ export function NodeCheckImageOverlay({
             />
           </label>
 
+          <BestVariantMode projectId={projectId as number} scope={scope} />
+          <SectionRow label={t("Общая оценка и механики")} badge={scoreLabel(unit?.score_percent)}
+            open={section === "scores"} onToggle={() => toggleSection("scores")}>
+            <MechanicScores scores={unit?.mechanic_scores} mechanics={mechanics} />
+          </SectionRow>
+          <SectionRow label={unit?.needs_variant_approval ? t("Варианты · нужно подтверждение") : t("Варианты всех перегенераций")}
+            badge={String(unit?.variants?.length ?? 0)} open={section === "variants"} onToggle={() => toggleSection("variants")}>
+            {unit ? <NodeCheckVariants projectId={projectId as number} scope={scope} unit={unit} mechanics={mechanics} disabled={busy} /> : null}
+          </SectionRow>
+
           <SectionRow
-            label="Проблемы"
+            label={t("Проблемы")}
             badge={`${problems.length}`}
             open={section === "problems"}
             onToggle={() => toggleSection("problems")}
@@ -344,13 +378,13 @@ export function NodeCheckImageOverlay({
               </ul>
             ) : (
               <p className="text-[10px] text-white/55">
-                {verdict === "pass" ? "Проверка пройдена, проблем нет" : "Проблем ещё нет — запусти проверку"}
+                {verdict === "pass" ? t("Проверка пройдена, проблем нет") : t("Проблем ещё нет — запусти проверку")}
               </p>
             )}
           </SectionRow>
 
           <SectionRow
-            label="Механики проверки"
+            label={t("Механики проверки")}
             badge={`${mechanicsOn}/${mechanics.length}`}
             open={section === "mechanics"}
             onToggle={() => toggleSection("mechanics")}
@@ -359,32 +393,32 @@ export function NodeCheckImageOverlay({
           </SectionRow>
 
           <SectionRow
-            label="Промт перегенерации"
-            badge={unit?.regen_prompt ? "есть" : "нет"}
+            label={t("Промт перегенерации")}
+            badge={unit?.regen_prompt ? t("есть") : t("нет")}
             open={section === "prompt"}
             onToggle={() => toggleSection("prompt")}
           >
             <textarea
               value={promptDraft ?? unit?.regen_prompt ?? ""}
               onChange={(event) => setPromptDraft(event.target.value)}
-              placeholder="Промт для перегенерации (заполнится после проверки)"
+              placeholder={t("Промт для перегенерации (заполнится после проверки)")}
               className="nodrag nopan h-24 w-full resize-none rounded border border-white/15 bg-black/50 p-1.5 font-mono text-[10px] leading-snug text-white/85 outline-none placeholder:text-white/30 focus:border-white/35"
               onMouseDown={(e) => e.stopPropagation()}
             />
             <p className="mt-1 text-[9px] text-white/40">
-              Правится только проблемное, лимит 4900 символов. Кнопка «Перегенерировать» — сверху.
+              {t("Правится только проблемное, лимит 4900 символов. Кнопка «Перегенерировать» — сверху.")}
             </p>
           </SectionRow>
 
           <SectionRow
-            label="Правила проверки"
-            badge={rulesEditing ? "правка" : undefined}
+            label={t("Правила проверки")}
+            badge={rulesEditing ? t("правка") : undefined}
             open={section === "rules"}
             onToggle={() => toggleSection("rules")}
           >
             {rulesQ.isLoading ? (
               <p className="flex items-center gap-1 text-[10px] text-white/50">
-                <Loader2 className="h-3 w-3 animate-spin" /> загружаю правила
+                <Loader2 className="h-3 w-3 animate-spin" /> {t("загружаю правила")}
               </p>
             ) : rulesQ.isError ? (
               <p className="text-[10px] text-rose-200/80">{errorMessageFromUnknown(rulesQ.error)}</p>
@@ -403,7 +437,7 @@ export function NodeCheckImageOverlay({
                   onMouseDown={(e) => e.stopPropagation()}
                 />
                 <div className="mt-1 flex items-center justify-between gap-2">
-                  <span className="text-[9px] text-white/40">{rulesText.length} симв.</span>
+                  <span className="text-[9px] text-white/40">{t("{n} симв.", { n: rulesText.length })}</span>
                   {rulesEditing ? (
                     <div className="flex gap-1">
                       <button
@@ -413,7 +447,7 @@ export function NodeCheckImageOverlay({
                         onClick={() => saveRules.mutate(rulesText)}
                       >
                         {saveRules.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
-                        Сохранить
+                        {t("Сохранить")}
                       </button>
                       <button
                         type="button"
@@ -423,7 +457,7 @@ export function NodeCheckImageOverlay({
                           setRulesDraft(null);
                         }}
                       >
-                        Отмена
+                        {t("Отмена")}
                       </button>
                     </div>
                   ) : (
@@ -436,7 +470,7 @@ export function NodeCheckImageOverlay({
                       }}
                     >
                       <Pencil className="h-3 w-3" />
-                      Править правила
+                      {t("Править правила")}
                     </button>
                   )}
                 </div>
@@ -446,11 +480,22 @@ export function NodeCheckImageOverlay({
 
           <div className="flex items-center justify-between gap-2 pt-0.5">
             <span className="text-[9px] text-white/40">
-              {unit?.checked_at ? new Date(unit.checked_at).toLocaleString("ru-RU") : "не проверялось"}
+              {unit?.checked_at ? fmt.dateTime(unit.checked_at) : t("не проверялось")}
             </span>
           </div>
         </div>
       ) : null}
     </div>
+    <NodeCheckHistoryDialog
+      open={historyOpen}
+      onOpenChange={setHistoryOpen}
+      projectId={projectId as number}
+      scope={scope}
+      label={unit?.title ?? code ?? scope}
+      units={checkQ.data?.units ?? []}
+      onJumpToUnit={() => setHistoryOpen(false)}
+      initialUnitKey={unitKey}
+    />
+    </>
   );
 }

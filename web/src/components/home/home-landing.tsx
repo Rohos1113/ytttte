@@ -2,8 +2,9 @@
 
 import type React from "react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { PLANS, PLAN_GROUPS, fmtRub, limitRows, type Plan } from "@/lib/pricing";
+import { PLANS, PLAN_GROUPS, limitRows, type Plan } from "@/lib/pricing";
 import { FactoryCard, FactoryStyles, IndustrialDivider } from "@/components/home/factory-cards";
+import { useFormat, useT } from "@/i18n/provider";
 
 
 const N = (t: string) => `/prompt-bg/node/${t}.webp`;
@@ -36,6 +37,7 @@ export const FORMAT_IMAGES: Record<number, { src: string; label: string }> = {
 };
 
 function FormatSlot({ i, className = "", style }: { i: number; className?: string; style?: React.CSSProperties }) {
+  const t = useT("home");
   const it = FORMAT_IMAGES[i];
   if (it?.src) {
     // eslint-disable-next-line @next/next/no-img-element
@@ -44,13 +46,14 @@ function FormatSlot({ i, className = "", style }: { i: number; className?: strin
   return (
     <div className={`flex flex-col items-center justify-center gap-2 border border-white/[0.09] bg-[#0d1314] text-white/30 ${className}`} style={style}>
       <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="9" cy="9" r="2" /><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21" /></svg>
-      <span className="text-sm">Изображение 16:9</span>
-      <span className="text-xs text-white/20">Формат #{i} · {it?.label}</span>
+      <span className="text-sm">{t("Изображение 16:9")}</span>
+      <span className="text-xs text-white/20">{t("Формат #{i} · {label}", { i, label: t(it?.label ?? "") })}</span>
     </div>
   );
 }
 
 function Slot({ i, className = "", style }: { i: number; className?: string; style?: React.CSSProperties }) {
+  const t = useT("home");
   const it = HOME_IMAGES[i];
   if (it?.src) {
     // eslint-disable-next-line @next/next/no-img-element
@@ -59,8 +62,8 @@ function Slot({ i, className = "", style }: { i: number; className?: string; sty
   return (
     <div className={`flex flex-col items-center justify-center gap-2 border border-white/[0.09] bg-[#0d1314] text-white/30 ${className}`} style={style}>
       <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="9" cy="9" r="2" /><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21" /></svg>
-      <span className="text-sm">Изображение 16:9</span>
-      <span className="text-xs text-white/20">#{i} · {it?.label}</span>
+      <span className="text-sm">{t("Изображение 16:9")}</span>
+      <span className="text-xs text-white/20">#{i} · {t(it?.label ?? "")}</span>
     </div>
   );
 }
@@ -132,6 +135,7 @@ const Btn = ({ href, children, solid }: { href: string; children: ReactNode; sol
  *  в ту же студию. Раньше это была простая ссылка на «/», и у анонима она
  *  выглядела мёртвой: студия отправляла его обратно на лендинг. */
 function StartProjectBtn() {
+  const t = useT("home");
   const [busy, setBusy] = useState(false);
   async function go(ev: React.MouseEvent<HTMLAnchorElement>) {
     ev.preventDefault();
@@ -157,43 +161,55 @@ function StartProjectBtn() {
   return (
     <a href="/?new=1" onClick={go} data-testid="start-project"
       className="inline-flex h-14 items-center rounded-2xl bg-[#2bb8a0]/25 px-8 text-lg font-medium text-[#bff3e8] ring-1 ring-[#2bb8a0]/40 transition duration-300 hover:bg-[#2bb8a0]/35">
-      Начать проект
+      {t("Начать проект")}
     </a>
   );
 }
 
-const PlanCard = ({ p, i }: { p: Plan; i: number }) => (
-  <Reveal delay={i * 70} className="h-full">
-    <div className={`group flex h-full flex-col rounded-[1.6rem] p-6 ring-1 transition duration-300 hover:-translate-y-1 hover:bg-[#2bb8a0]/[0.06] hover:ring-[#2bb8a0]/35 ${p.hot ? "bg-[#2bb8a0]/[0.06] ring-[#2bb8a0]/30" : "bg-white/[0.03] ring-white/[0.07]"}`}>
-      <div className="flex items-center justify-between">
-        <div className="text-xl font-medium text-white">{p.name}</div>
-        {p.hot && <span className="rounded-full bg-[#2bb8a0]/15 px-2.5 py-0.5 text-xs text-[#9fe9da]">популярный</span>}
+const PlanCard = ({ p, i }: { p: Plan; i: number }) => {
+  const t = useT("home");
+  const fmt = useFormat();
+  const limitValue = (k: string, v: string) => {
+    if (k === "Хранилище") return t(v);
+    if (k === "Видео") return t("до {n}", { n: fmt.number(Number(v.replace(/\D/g, ""))) });
+    return fmt.number(Number(v.replace(/\D/g, "")));
+  };
+  return (
+    <Reveal delay={i * 70} className="h-full">
+      <div className={`group flex h-full flex-col rounded-[1.6rem] p-6 ring-1 transition duration-300 hover:-translate-y-1 hover:bg-[#2bb8a0]/[0.06] hover:ring-[#2bb8a0]/35 ${p.hot ? "bg-[#2bb8a0]/[0.06] ring-[#2bb8a0]/30" : "bg-white/[0.03] ring-white/[0.07]"}`}>
+        <div className="flex items-center justify-between">
+          <div className="text-xl font-medium text-white">{t(p.name)}</div>
+          {p.hot && <span className="rounded-full bg-[#2bb8a0]/15 px-2.5 py-0.5 text-xs text-[#9fe9da]">{t("популярный")}</span>}
+        </div>
+        <div className="mt-1 text-sm text-white/45">{t(p.note)}</div>
+        <div className="mt-5 text-3xl font-bold text-white">{fmt.rub(p.price)}<span className="text-base font-normal text-white/40">{" "}{t(p.group === "factory" ? "/ месяц" : "разово")}</span></div>
+        <dl className="mt-5 space-y-1.5 text-sm">
+          {limitRows(p.limits).map(([k, v]) => (
+            <div key={k} className="flex justify-between gap-3 border-b border-white/[0.05] pb-1.5"><dt className="text-white/50">{t(k)}</dt><dd className="text-white/85">{limitValue(k, v)}</dd></div>
+          ))}
+        </dl>
+        {p.perks && (
+          <ul className="mt-5 space-y-1.5 text-sm text-white/70">
+            {p.base && <li className="text-[#5fd6bf]/80">{t("Всё из {base}, плюс:", { base: t(p.base) })}</li>}
+            {p.perks.map((x) => <li key={x} className="flex gap-2"><span className="text-[#5fd6bf]">✓</span>{t(x)}</li>)}
+          </ul>
+        )}
+        <div className="mt-auto pt-6"><a href={`/register?plan=${p.id}`} className={`flex h-11 w-full items-center justify-center rounded-xl text-[15px] font-medium ring-1 transition duration-300 ${p.hot ? "bg-[#2bb8a0]/20 text-[#bff3e8] ring-[#2bb8a0]/40 hover:bg-[#2bb8a0]/30" : "bg-white/[0.04] text-white/75 ring-white/10 hover:bg-[#2bb8a0]/15 hover:text-[#bff3e8] hover:ring-[#2bb8a0]/30"}`}>{t("Выбрать")}</a></div>
       </div>
-      <div className="mt-1 text-sm text-white/45">{p.note}</div>
-      <div className="mt-5 text-3xl font-bold text-white">{fmtRub(p.price)}<span className="text-base font-normal text-white/40">{p.group === "factory" ? " / месяц" : " разово"}</span></div>
-      <dl className="mt-5 space-y-1.5 text-sm">
-        {limitRows(p.limits).map(([k, v]) => (
-          <div key={k} className="flex justify-between gap-3 border-b border-white/[0.05] pb-1.5"><dt className="text-white/50">{k}</dt><dd className="text-white/85">{v}</dd></div>
-        ))}
-      </dl>
-      {p.perks && (
-        <ul className="mt-5 space-y-1.5 text-sm text-white/70">
-          {p.base && <li className="text-[#5fd6bf]/80">Всё из {p.base}, плюс:</li>}
-          {p.perks.map((x) => <li key={x} className="flex gap-2"><span className="text-[#5fd6bf]">✓</span>{x}</li>)}
-        </ul>
-      )}
-      <div className="mt-auto pt-6"><a href={`/register?plan=${p.id}`} className={`flex h-11 w-full items-center justify-center rounded-xl text-[15px] font-medium ring-1 transition duration-300 ${p.hot ? "bg-[#2bb8a0]/20 text-[#bff3e8] ring-[#2bb8a0]/40 hover:bg-[#2bb8a0]/30" : "bg-white/[0.04] text-white/75 ring-white/10 hover:bg-[#2bb8a0]/15 hover:text-[#bff3e8] hover:ring-[#2bb8a0]/30"}`}>Выбрать</a></div>
-    </div>
-  </Reveal>
-);
+    </Reveal>
+  );
+};
 
-const H2 = ({ k, t, s }: { k: string; t: string; s?: string }) => (
-  <Reveal className="mb-8 max-w-3xl">
-    <div className="mb-4 text-sm font-medium uppercase tracking-[0.25em] text-[#5fd6bf]/80">{k}</div>
-    <h2 className="text-4xl font-bold leading-tight text-white md:text-6xl">{t}</h2>
-    {s && <p className="mt-5 text-xl leading-relaxed text-white/55">{s}</p>}
-  </Reveal>
-);
+const H2 = ({ k, t: title, s }: { k: string; t: string; s?: string }) => {
+  const tr = useT("home");
+  return (
+    <Reveal className="mb-8 max-w-3xl">
+      <div className="mb-4 text-sm font-medium uppercase tracking-[0.25em] text-[#5fd6bf]/80">{tr(k)}</div>
+      <h2 className="text-4xl font-bold leading-tight text-white md:text-6xl">{tr(title)}</h2>
+      {s && <p className="mt-5 text-xl leading-relaxed text-white/55">{tr(s)}</p>}
+    </Reveal>
+  );
+};
 
 const NAV = [
   { id: "pipeline", label: "Пайплайн" },
@@ -212,11 +228,12 @@ const CONTACTS: { label: string; value: string; href: string }[] = [
 ];
 
 function HomeHeader({ active }: { active: string }) {
+  const t = useT("home");
   const [menu, setMenu] = useState(false);
   const link = (n: { id: string; label: string }, mobile = false) => (
     <a key={n.id} href={`#${n.id}`} onClick={() => setMenu(false)}
       className={`relative rounded-xl transition duration-300 ${mobile ? "px-4 py-3 text-xl" : "px-3 py-2 text-base"} ${active === n.id ? "bg-[#2bb8a0]/[0.12] text-[#bff3e8]" : "text-white/55 hover:bg-white/[0.04] hover:text-white"}`}>
-      {n.label}
+      {t(n.label)}
       {!mobile && <span className={`absolute inset-x-3 -bottom-[13px] h-0.5 rounded-full bg-[#5fd6bf] transition-opacity duration-300 ${active === n.id ? "opacity-100" : "opacity-0"}`} />}
     </a>
   );
@@ -229,10 +246,10 @@ function HomeHeader({ active }: { active: string }) {
         </a>
         <nav className="hidden items-center gap-1 lg:flex">{NAV.map((n) => link(n))}</nav>
         <div className="ml-auto hidden items-center gap-3 lg:flex">
-          <a href="/login" className="rounded-xl px-4 py-2.5 text-base text-white/70 transition hover:bg-white/[0.05] hover:text-white">Войти</a>
-          <a href="/register" className="rounded-xl bg-[#2bb8a0]/20 px-5 py-2.5 text-base text-[#bff3e8] ring-1 ring-[#2bb8a0]/35 transition hover:bg-[#2bb8a0]/30">Регистрация</a>
+          <a href="/login" className="rounded-xl px-4 py-2.5 text-base text-white/70 transition hover:bg-white/[0.05] hover:text-white">{t("Войти")}</a>
+          <a href="/register" className="rounded-xl bg-[#2bb8a0]/20 px-5 py-2.5 text-base text-[#bff3e8] ring-1 ring-[#2bb8a0]/35 transition hover:bg-[#2bb8a0]/30">{t("Регистрация")}</a>
         </div>
-        <button aria-label="Меню" onClick={() => setMenu(!menu)} className="ml-auto flex h-11 w-11 items-center justify-center rounded-xl text-white/75 ring-1 ring-white/10 lg:hidden">
+        <button aria-label={t("Меню")} onClick={() => setMenu(!menu)} className="ml-auto flex h-11 w-11 items-center justify-center rounded-xl text-white/75 ring-1 ring-white/10 lg:hidden">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
             {menu ? <path d="M6 6l12 12M18 6L6 18" /> : <path d="M4 7h16M4 12h16M4 17h16" />}
           </svg>
@@ -243,8 +260,8 @@ function HomeHeader({ active }: { active: string }) {
           <nav className="flex flex-col gap-1 border-t border-white/[0.06] px-6 py-4">
             {NAV.map((n) => link(n, true))}
             <div className="mt-3 grid grid-cols-2 gap-3">
-              <a href="/login" className="rounded-xl bg-white/[0.04] py-3 text-center text-lg text-white/75 ring-1 ring-white/10">Войти</a>
-              <a href="/register" className="rounded-xl bg-[#2bb8a0]/20 py-3 text-center text-lg text-[#bff3e8] ring-1 ring-[#2bb8a0]/35">Регистрация</a>
+              <a href="/login" className="rounded-xl bg-white/[0.04] py-3 text-center text-lg text-white/75 ring-1 ring-white/10">{t("Войти")}</a>
+              <a href="/register" className="rounded-xl bg-[#2bb8a0]/20 py-3 text-center text-lg text-[#bff3e8] ring-1 ring-[#2bb8a0]/35">{t("Регистрация")}</a>
             </div>
           </nav>
         </div>
@@ -254,6 +271,7 @@ function HomeHeader({ active }: { active: string }) {
 }
 
 export function HomeLanding({ fontClass = "" }: { fontClass?: string }) {
+  const t = useT("home");
   const [open, setOpen] = useState<number | null>(0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState("");
@@ -284,10 +302,10 @@ export function HomeLanding({ fontClass = "" }: { fontClass?: string }) {
       {/* HERO */}
       <section id="top" className="mx-auto grid max-w-7xl items-center gap-14 px-6 pb-12 pt-12 lg:grid-cols-[1.1fr_1fr]">
         <Reveal>
-          <div className="mb-6 inline-flex rounded-full bg-[#2bb8a0]/10 px-4 py-2 text-sm text-[#7fe3cf] ring-1 ring-[#2bb8a0]/25">Контент-завод для видео</div>
-          <h1 className="text-5xl font-bold leading-[1.05] md:text-7xl">Любые мультфильмы, сериалы и ролики — <span className="text-[#5fd6bf]">потоком</span></h1>
-          <p className="mt-7 max-w-xl text-xl leading-relaxed text-white/60">VIA превращает тему в готовое видео: план, сценарий, озвучка, персонажи, кадры, анимация, музыка, звуки, сборка и публикация — в одном пайплайне на нодовом холсте.</p>
-          <div className="mt-10 flex flex-wrap gap-4"><StartProjectBtn /><Btn href="#pipeline">Как это работает</Btn></div>
+          <div className="mb-6 inline-flex rounded-full bg-[#2bb8a0]/10 px-4 py-2 text-sm text-[#7fe3cf] ring-1 ring-[#2bb8a0]/25">{t("Контент-завод для видео")}</div>
+          <h1 className="text-5xl font-bold leading-[1.05] md:text-7xl">{t("Любые мультфильмы, сериалы и ролики —")} <span className="text-[#5fd6bf]">{t("потоком")}</span></h1>
+          <p className="mt-7 max-w-xl text-xl leading-relaxed text-white/60">{t("VIA превращает тему в готовое видео: план, сценарий, озвучка, персонажи, кадры, анимация, музыка, звуки, сборка и публикация — в одном пайплайне на нодовом холсте.")}</p>
+          <div className="mt-10 flex flex-wrap gap-4"><StartProjectBtn /><Btn href="#pipeline">{t("Как это работает")}</Btn></div>
         </Reveal>
         <Reveal delay={150} className="relative h-[420px]">
           {[[1, "left-0 top-6 w-[62%] rotate-[-3deg]", 0], [3, "right-0 top-0 w-[52%] rotate-[4deg]", 1.2], [5, "left-[18%] bottom-0 w-[60%] rotate-[1deg]", 2.4]].map(([i, cls, d]) => (
@@ -306,12 +324,12 @@ export function HomeLanding({ fontClass = "" }: { fontClass?: string }) {
             <div className="absolute inset-0 bg-gradient-to-br from-[#2bb8a0]/15 via-transparent to-transparent mix-blend-screen" />
             <div className="absolute bottom-0 left-0 right-0 flex flex-wrap items-end justify-between gap-4 p-7">
               <div>
-                <div className="text-sm uppercase tracking-[0.25em] text-[#7fe3cf]/80">Кадры из реальных проектов</div>
-                <div className="mt-2 text-3xl font-bold md:text-4xl">Всё это собрано на заводе VIA</div>
+                <div className="text-sm uppercase tracking-[0.25em] text-[#7fe3cf]/80">{t("Кадры из реальных проектов")}</div>
+                <div className="mt-2 text-3xl font-bold md:text-4xl">{t("Всё это собрано на заводе VIA")}</div>
               </div>
               <div className="flex gap-2">
-                {["Персонажи", "Кадры", "Анимация"].map((t) => (
-                  <span key={t} className="rounded-full bg-black/40 px-4 py-1.5 text-sm text-white/75 ring-1 ring-white/10 backdrop-blur">{t}</span>
+                {["Персонажи", "Кадры", "Анимация"].map((tag) => (
+                  <span key={tag} className="rounded-full bg-black/40 px-4 py-1.5 text-sm text-white/75 ring-1 ring-white/10 backdrop-blur">{t(tag)}</span>
                 ))}
               </div>
             </div>
@@ -341,8 +359,8 @@ export function HomeLanding({ fontClass = "" }: { fontClass?: string }) {
         <div className="grid items-end gap-6 lg:grid-cols-[1fr_auto]">
           <H2 k="Один пайплайн" t="От темы до публикации" s="Каждый шаг — нода со своей моделью, промтом и настройками. Результат одного шага сразу уходит в следующий, независимые шаги идут параллельно." />
           <Reveal className="mb-10 hidden gap-3 lg:flex">
-            {["11 шагов", "1 холст", "N потоков"].map((t) => (
-              <span key={t} className="rounded-2xl bg-white/[0.04] px-5 py-3 text-lg text-white/70 ring-1 ring-white/10">{t}</span>
+            {["11 шагов", "1 холст", "N потоков"].map((badge) => (
+              <span key={badge} className="rounded-2xl bg-white/[0.04] px-5 py-3 text-lg text-white/70 ring-1 ring-white/10">{t(badge)}</span>
             ))}
           </Reveal>
         </div>
@@ -351,24 +369,24 @@ export function HomeLanding({ fontClass = "" }: { fontClass?: string }) {
           <div className="pointer-events-none absolute left-0 right-0 top-1/2 hidden h-px bg-gradient-to-r from-transparent via-[#2bb8a0]/40 to-transparent lg:block" />
           <div className="pointer-events-none absolute top-1/2 hidden h-px w-40 bg-gradient-to-r from-transparent via-[#7fe3cf] to-transparent lg:block" style={{ animation: "viaRun 6s linear infinite" }} />
           <div className="relative grid gap-4 sm:grid-cols-2 lg:grid-cols-6">
-            {PIPE.map(([t, name, d], i) => (
-              <Reveal key={t} delay={i * 45}>
+            {PIPE.map(([id, name, d], i) => (
+              <Reveal key={id} delay={i * 45}>
                 <div className="group relative h-44 overflow-hidden rounded-2xl bg-[#0d1314] ring-1 ring-white/[0.08] transition duration-500 hover:-translate-y-1 hover:shadow-[0_18px_40px_-12px_rgba(43,184,160,.35)] hover:ring-[#2bb8a0]/45">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={N(t)} alt="" className="absolute inset-0 h-full w-full object-cover opacity-90 transition duration-700 group-hover:scale-110 group-hover:opacity-100" />
+                  <img src={N(id)} alt="" className="absolute inset-0 h-full w-full object-cover opacity-90 transition duration-700 group-hover:scale-110 group-hover:opacity-100" />
                   <div className="absolute inset-0 bg-gradient-to-t from-[#0b1011] via-[#0b1011]/45 to-transparent" />
                   <div className="absolute left-4 top-3 flex h-8 w-8 items-center justify-center rounded-full bg-black/45 text-sm text-[#7fe3cf] ring-1 ring-[#2bb8a0]/35 backdrop-blur">{i + 1}</div>
                   <div className="absolute bottom-4 left-4 right-4">
-                    <div className="text-xl font-medium">{name}</div>
-                    <div className="mt-0.5 line-clamp-2 text-sm text-white/60">{d}</div>
+                    <div className="text-xl font-medium">{t(name)}</div>
+                    <div className="mt-0.5 line-clamp-2 text-sm text-white/60">{t(d)}</div>
                   </div>
                 </div>
               </Reveal>
             ))}
             <Reveal delay={PIPE.length * 45}>
               <a href="/" className="flex h-44 flex-col justify-end rounded-2xl border border-dashed border-[#2bb8a0]/35 bg-[#2bb8a0]/[0.06] p-4 transition duration-500 hover:bg-[#2bb8a0]/[0.12]">
-                <div className="text-xl font-medium text-[#7fe3cf]">+ Свой шаг</div>
-                <div className="mt-0.5 text-sm text-white/55">Любая нода из библиотеки</div>
+                <div className="text-xl font-medium text-[#7fe3cf]">{t("+ Свой шаг")}</div>
+                <div className="mt-0.5 text-sm text-white/55">{t("Любая нода из библиотеки")}</div>
               </a>
             </Reveal>
           </div>
@@ -379,11 +397,11 @@ export function HomeLanding({ fontClass = "" }: { fontClass?: string }) {
       <section id="formats" className="mx-auto max-w-7xl px-6 py-12">
         <H2 k="Любой контент" t="Мультфильмы, сериалы, шортсы, объяснялки" s="VIA не привязан к одному жанру. Меняете промты и стиль — получаете другой формат на том же заводе." />
         <div className="grid gap-6 md:grid-cols-3">
-          {FORMATS.map(([t, d], i) => (
-            <Reveal key={t} delay={i * 70}>
+          {FORMATS.map(([name, d], i) => (
+            <Reveal key={name} delay={i * 70}>
               <div className="overflow-hidden rounded-3xl bg-white/[0.03] ring-1 ring-white/[0.07]">
                 <FormatSlot i={i + 1} className="aspect-video w-full" />
-                <div className="p-7"><div className="text-2xl font-medium">{t}</div><p className="mt-3 text-lg leading-relaxed text-white/55">{d}</p></div>
+                <div className="p-7"><div className="text-2xl font-medium">{t(name)}</div><p className="mt-3 text-lg leading-relaxed text-white/55">{t(d)}</p></div>
               </div>
             </Reveal>
           ))}
@@ -394,12 +412,12 @@ export function HomeLanding({ fontClass = "" }: { fontClass?: string }) {
       <section id="features" className="mx-auto max-w-7xl px-6 py-12">
         <H2 k="Возможности" t="Как устроен завод" />
         <div className="space-y-6">
-          {FEATURES.map(([img, t, d], i) => (
-            <Reveal key={t}>
+          {FEATURES.map(([img, name, d], i) => (
+            <Reveal key={name}>
               <div className={`grid items-center gap-10 rounded-[2rem] bg-white/[0.025] p-6 ring-1 ring-white/[0.06] md:grid-cols-2 md:p-10 ${i % 2 ? "md:[&>*:first-child]:order-2" : ""}`}>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={N(img)} alt="" className="aspect-[16/9] w-full rounded-3xl object-cover" />
-                <div><div className="text-3xl font-bold md:text-4xl">{t}</div><p className="mt-5 text-xl leading-relaxed text-white/60">{d}</p></div>
+                <div><div className="text-3xl font-bold md:text-4xl">{t(name)}</div><p className="mt-5 text-xl leading-relaxed text-white/60">{t(d)}</p></div>
               </div>
             </Reveal>
           ))}
@@ -410,8 +428,8 @@ export function HomeLanding({ fontClass = "" }: { fontClass?: string }) {
       <section className="mx-auto max-w-7xl px-6 py-12">
         <H2 k="Масштаб" t="Много роликов в день без команды монтажёров" s="Вместо сценариста, иллюстратора, диктора и монтажёра на каждый ролик — один настроенный пайплайн, который вы запускаете на список тем." />
         <div className="grid gap-6 md:grid-cols-3">
-          {[["Время", "Рутинные шаги — генерация кадров, озвучка, сборка — идут без вашего участия и параллельно."], ["Деньги", "Вы платите за генерации, а не за часы работы людей на каждом этапе."], ["Качество", "Удачные промты и стиль сохраняются, поэтому каждый следующий ролик не хуже предыдущего."]].map(([t, d], i) => (
-            <Reveal key={t} delay={i * 80}><div className="h-full rounded-3xl bg-gradient-to-b from-[#2bb8a0]/[0.08] to-transparent p-8 ring-1 ring-[#2bb8a0]/15"><div className="text-3xl font-bold text-[#7fe3cf]">{t}</div><p className="mt-4 text-lg leading-relaxed text-white/60">{d}</p></div></Reveal>
+          {[["Время", "Рутинные шаги — генерация кадров, озвучка, сборка — идут без вашего участия и параллельно."], ["Деньги", "Вы платите за генерации, а не за часы работы людей на каждом этапе."], ["Качество", "Удачные промты и стиль сохраняются, поэтому каждый следующий ролик не хуже предыдущего."]].map(([title, d], i) => (
+            <Reveal key={title} delay={i * 80}><div className="h-full rounded-3xl bg-gradient-to-b from-[#2bb8a0]/[0.08] to-transparent p-8 ring-1 ring-[#2bb8a0]/15"><div className="text-3xl font-bold text-[#7fe3cf]">{t(title)}</div><p className="mt-4 text-lg leading-relaxed text-white/60">{t(d)}</p></div></Reveal>
           ))}
         </div>
       </section>
@@ -420,8 +438,8 @@ export function HomeLanding({ fontClass = "" }: { fontClass?: string }) {
       <section id="who" className="mx-auto max-w-7xl px-6 py-12">
         <H2 k="Для кого" t="Кому подойдёт VIA" />
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {["Авторы YouTube-каналов", "Сети faceless-каналов", "Студии анимации и продакшены", "Маркетологи и SMM-команды"].map((t, i) => (
-            <Reveal key={t} delay={i * 60}><div className="rounded-3xl bg-white/[0.03] p-7 text-xl font-medium ring-1 ring-white/[0.07]">{t}</div></Reveal>
+          {["Авторы YouTube-каналов", "Сети faceless-каналов", "Студии анимации и продакшены", "Маркетологи и SMM-команды"].map((who, i) => (
+            <Reveal key={who} delay={i * 60}><div className="rounded-3xl bg-white/[0.03] p-7 text-xl font-medium ring-1 ring-white/[0.07]">{t(who)}</div></Reveal>
           ))}
         </div>
       </section>
@@ -436,8 +454,8 @@ export function HomeLanding({ fontClass = "" }: { fontClass?: string }) {
             <div key={g} className="mb-12">
               {g === "factory" && <IndustrialDivider />}
               <div className="mb-5 flex flex-wrap items-baseline gap-3">
-                <h3 className={g === "factory" ? "text-4xl font-bold tracking-tight text-white" : "text-xl font-medium text-white/80"}>{PLAN_GROUPS[g].title}</h3>
-                <span className="text-white/45">{PLAN_GROUPS[g].sub}</span>
+                <h3 className={g === "factory" ? "text-4xl font-bold tracking-tight text-white" : "text-xl font-medium text-white/80"}>{t(PLAN_GROUPS[g].title)}</h3>
+                <span className="text-white/45">{t(PLAN_GROUPS[g].sub)}</span>
               </div>
               <div className={`grid gap-4 ${g === "trial" ? "md:grid-cols-3" : "md:grid-cols-2 xl:grid-cols-4"}`}>
                 {list.map((p, i) => g === "factory" ? <Reveal key={p.id} delay={i * 80} className="h-full"><FactoryCard p={p} /></Reveal> : <PlanCard key={p.id} p={p} i={i} />)}
@@ -454,10 +472,10 @@ export function HomeLanding({ fontClass = "" }: { fontClass?: string }) {
           {FAQ.map(([q, a], i) => (
             <div key={q} className="rounded-3xl bg-white/[0.03] ring-1 ring-white/[0.07]">
               <button onClick={() => setOpen(open === i ? null : i)} className="flex w-full items-center justify-between px-7 py-6 text-left text-xl font-medium">
-                {q}<span className={`text-[#5fd6bf] transition duration-300 ${open === i ? "rotate-45" : ""}`}>+</span>
+                {t(q)}<span className={`text-[#5fd6bf] transition duration-300 ${open === i ? "rotate-45" : ""}`}>+</span>
               </button>
               <div className="grid transition-all duration-500" style={{ gridTemplateRows: open === i ? "1fr" : "0fr" }}>
-                <div className="overflow-hidden"><p className="px-7 pb-6 text-lg leading-relaxed text-white/55">{a}</p></div>
+                <div className="overflow-hidden"><p className="px-7 pb-6 text-lg leading-relaxed text-white/55">{t(a)}</p></div>
               </div>
             </div>
           ))}
@@ -472,12 +490,12 @@ export function HomeLanding({ fontClass = "" }: { fontClass?: string }) {
             ["Попробовать студию", "Зарегистрируйтесь и соберите первый ролик на готовом пайплайне.", "/register", "Регистрация"],
             ["Уже есть аккаунт", "Войдите, чтобы продолжить проекты и настроить ноды.", "/login", "Войти"],
             ["Нашли проблему", "В студии есть чат оркестратора — задайте вопрос или опишите проблему прямо в проекте.", "/", "Открыть студию"],
-          ].map(([t, d, href, cta], i) => (
-            <Reveal key={t} delay={i * 70}>
+          ].map(([title, d, href, cta], i) => (
+            <Reveal key={title} delay={i * 70}>
               <div className="flex h-full flex-col rounded-3xl bg-white/[0.03] p-7 ring-1 ring-white/[0.07]">
-                <div className="text-2xl font-medium">{t}</div>
-                <p className="mt-3 flex-1 text-lg leading-relaxed text-white/55">{d}</p>
-                <div className="mt-6"><Btn href={href}>{cta}</Btn></div>
+                <div className="text-2xl font-medium">{t(title)}</div>
+                <p className="mt-3 flex-1 text-lg leading-relaxed text-white/55">{t(d)}</p>
+                <div className="mt-6"><Btn href={href}>{t(cta)}</Btn></div>
               </div>
             </Reveal>
           ))}
@@ -499,9 +517,9 @@ export function HomeLanding({ fontClass = "" }: { fontClass?: string }) {
             <img src={N("publish")} alt="" className="absolute inset-0 h-full w-full object-cover opacity-40" />
             <div className="absolute inset-0 bg-[#101516]/60" />
             <div className="relative">
-              <h2 className="text-4xl font-bold md:text-6xl">Запустите свой контент-завод</h2>
-              <p className="mx-auto mt-6 max-w-2xl text-xl text-white/60">Одна тема на входе — готовый ролик на выходе. Дальше — сколько угодно.</p>
-              <div className="mt-10"><Btn href="/" solid>Открыть студию VIA</Btn></div>
+              <h2 className="text-4xl font-bold md:text-6xl">{t("Запустите свой контент-завод")}</h2>
+              <p className="mx-auto mt-6 max-w-2xl text-xl text-white/60">{t("Одна тема на входе — готовый ролик на выходе. Дальше — сколько угодно.")}</p>
+              <div className="mt-10"><Btn href="/" solid>{t("Открыть студию VIA")}</Btn></div>
             </div>
           </div>
         </Reveal>
@@ -511,9 +529,9 @@ export function HomeLanding({ fontClass = "" }: { fontClass?: string }) {
         <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-8 px-6 py-10 text-white/40">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src="/via-logo.png" alt="VIA" className="h-7 opacity-70" />
-          <span>Контент-завод для видео</span>
-          {NAV.map((n) => <a key={n.id} href={`#${n.id}`} className="hover:text-white">{n.label}</a>)}
-          <span className="ml-auto flex gap-6"><a href="/login" className="hover:text-white">Войти</a><a href="/register" className="hover:text-white">Регистрация</a></span>
+          <span>{t("Контент-завод для видео")}</span>
+          {NAV.map((n) => <a key={n.id} href={`#${n.id}`} className="hover:text-white">{t(n.label)}</a>)}
+          <span className="ml-auto flex gap-6"><a href="/login" className="hover:text-white">{t("Войти")}</a><a href="/register" className="hover:text-white">{t("Регистрация")}</a></span>
         </div>
       </footer>
     </div>

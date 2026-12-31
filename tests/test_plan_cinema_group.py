@@ -3,7 +3,7 @@
 Проверяем то, что отвечает за подключение группы без правок исходной механики:
 
 * ``node_groups/plan_cinema.json`` проходит штатный валидатор и загружается
-  как пользовательская группа (13 нод, цепочка рёбер, ``project_meta``);
+  как пользовательская группа (16 нод, цепочка рёбер, ``project_meta``);
 * id, подписи и промт-варианты не пересекаются со ``script_frames_qc``;
 * диспетчер ``app/services/plan_cinema/nodes.py`` узнаёт свои ноды, а чужие —
   нет; активация требует ``meta.source_mode == "plan"`` и запрещает смесь
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -26,10 +27,14 @@ GROUP_PATH = Path(__file__).resolve().parents[1] / "node_groups" / "plan_cinema.
 EXPECTED_KEYS = [
     "pk_scenes",
     "pk_cast",
+    "pk_items",
     "pk_skeleton",
     "pk_dialogues",
     "pk_locations",
+    "pk_logic",
+    "pk_space",
     "pk_shots",
+    "pk_audit",
     "pk_camera",
     "pk_backgrounds",
     "pk_check",
@@ -45,10 +50,14 @@ EXPECTED_IDS = [f"n_excel_gpt_{key}" for key in EXPECTED_KEYS]
 EXPECTED_LABELS = {
     "pk_scenes": "Сцены по плану",
     "pk_cast": "Персонажи",
+    "pk_items": "Предметы",
     "pk_skeleton": "Каркас",
     "pk_dialogues": "Диалоги",
     "pk_locations": "Локации",
+    "pk_logic": "Логика",
+    "pk_space": "Пространство",
     "pk_shots": "Шоты",
+    "pk_audit": "Проверка Шотов",
     "pk_camera": "Камера",
     "pk_check": "Проверка",
     "pk_backgrounds": "Фоны",
@@ -59,7 +68,7 @@ EXPECTED_LABELS = {
     "pk_prompts": "Промты картинок",
 }
 
-CODE_NODES = {"pk_scenes", "pk_backgrounds", "pk_style", "pk_report"}
+CODE_NODES = {"pk_scenes", "pk_backgrounds", "pk_style", "pk_report", "pk_audit"}
 
 
 def _raw() -> dict:
@@ -96,7 +105,7 @@ def test_thirteen_nodes_in_chain_order():
     group = _group()
     assert [node.local_key for node in group.nodes] == EXPECTED_KEYS
     assert [node.preferred_id for node in group.nodes] == EXPECTED_IDS
-    assert len(group.nodes) == 14
+    assert len(group.nodes) == 18
 
 
 def test_labels_match_contract():
@@ -109,10 +118,10 @@ def test_node_masking_by_output_mode():
     by_key = {node.local_key: node for node in group.nodes}
     for key, node in by_key.items():
         config = node.operator_config or {}
-        expected = "artifact" if key in CODE_NODES | {"pk_camera"} else "project_file"
+        expected = "artifact" if key in CODE_NODES | {"pk_camera", "pk_prompts"} else "project_file"
         assert config.get("outputMode") == expected, key
         assert node.slot_overflow is True, key
-        if key in {"pk_scenes", "pk_backgrounds", "pk_style", "pk_report"}:
+        if key in {"pk_scenes", "pk_backgrounds", "pk_style", "pk_report", "pk_prompts", "pk_camera", "pk_audit"}:
             assert config.get("transport") == "code", key
         else:
             assert config.get("transport") == "api", key
@@ -124,10 +133,14 @@ def test_prompt_variants():
     assert variants == {
         "pk_scenes": "plan_to_scenes",
         "pk_cast": "plan_cast",
+        "pk_items": "plan_items",
         "pk_skeleton": "scene_skeleton_plan",
         "pk_dialogues": "plan_dialogues",
         "pk_locations": "locations_passport_ru",
+        "pk_logic": "scene_logic_ru",
+        "pk_space": "space_frames_plan_ru",
         "pk_shots": "scenes_to_frames_plan_ru",
+        "pk_audit": None,
         "pk_camera": "camera_plan_ru",
         "pk_check": "shots_check_plan_ru",
         "pk_backgrounds": "plan_backgrounds",
@@ -135,7 +148,7 @@ def test_prompt_variants():
         "pk_fix": "shots_fix_plan_ru",
         "pk_style": "style_noir_watercolour_16_09",
         "pk_report": None,
-        "pk_prompts": "image_prompts_plan_ru",
+        "pk_prompts": None,
     }
 
 
@@ -231,12 +244,28 @@ def test_dispatcher_ignores_foreign_nodes(node_key: str):
 
 def test_dispatcher_kinds_in_order():
     assert [spec.kind for spec in nodes.plan_cinema_node_specs()] == [
+        "intake",
+        "dialogues_lf",
+        "cast_lf",
+        "items_lf",
+        "locations_lf",
+        "space_lf",
+        "shots_lf",
+        "audit_lf",
+        "logic_audit",
         "scenes",
         "cast",
+        "items",
         "skeleton",
         "dialogues",
         "locations",
+        "light",
+        "logic",
+        "space",
         "shots",
+        "audit",
+        "integrity",
+        "repair",
         "camera",
         "backgrounds",
         "qc",
@@ -253,7 +282,60 @@ def test_style_and_report_do_not_use_model():
     specs = {spec.kind: spec for spec in nodes.plan_cinema_node_specs()}
     assert specs["style"].uses_model is False
     assert specs["report"].uses_model is False
+    assert specs["audit"].uses_model is True
+    assert specs["audit"].prompt_variant == "shots_audit_units_ru"
+    assert specs["audit_lf"].uses_model is False
+    assert specs["cast_lf"].uses_model is True
+    assert specs["items_lf"].uses_model is True
     assert specs["scenes"].uses_model is True
+
+
+def test_audit_routes_to_llm_qc():
+    """«Проверка Шотов» проверяет кадры LLM-QC, а не кодовым shots_audit."""
+    assert nodes._HANDLERS["audit"] is nodes._run_audit_llm
+    assert nodes._HANDLERS["audit_lf"] is nodes._run_audit
+
+
+def test_integrity_node_is_registered():
+    """«Целостность сценария» — LLM-нода со своим prompt-вариантом."""
+    spec = nodes.plan_cinema_node_spec("n_excel_gpt_pk_integrity")
+    assert spec is not None
+    assert spec.kind == "integrity"
+    assert spec.label == "Целостность сценария"
+    assert spec.prompt_variant == "scenario_integrity_ru"
+    assert spec.uses_model is True
+    assert nodes._HANDLERS["integrity"] is nodes._run_integrity
+
+
+def test_repair_node_is_registered():
+    """«Ремонт целостности» — отдельная LLM-нода для дополнений."""
+    spec = nodes.plan_cinema_node_spec("n_excel_gpt_pk_repair")
+    assert spec is not None
+    assert spec.kind == "repair"
+    assert spec.label == "Задания целостности"
+    assert spec.prompt_variant == "scenario_integrity_repair_ru"
+    assert spec.uses_model is True
+    assert nodes._HANDLERS["repair"] is nodes._run_repair_integrity_apply
+
+
+@pytest.mark.asyncio
+async def test_repair_with_tech_section_goes_to_full_branch(monkeypatch):
+    from app.services.plan_cinema import apply
+
+    marker = {"техническая_сверка": {"счётчики": {}}}
+    monkeypatch.setattr(apply, "read_artifact", lambda *args, **kwargs: marker)
+
+    async def fake_full(project, *, node_key, integrity_report):
+        assert integrity_report is marker
+        return "new-branch"
+
+    monkeypatch.setattr(
+        nodes, "_run_repair_integrity_apply_full", fake_full
+    )
+    result = await nodes._run_repair_integrity_apply(
+        None, SimpleNamespace(id=7), node_key="n_excel_gpt_pk_repair"
+    )
+    assert result == "new-branch"
 
 
 def test_activation_requires_plan_mode():
@@ -297,7 +379,10 @@ def test_handlers_registered_for_every_kind():
 
 
 def test_artifact_names_are_unique():
-    names = [nodes.ARTIFACT_SCENES, nodes.ARTIFACT_SHOTS, nodes.ARTIFACT_QC, nodes.ARTIFACT_STYLE]
+    names = [
+        nodes.ARTIFACT_SCENES, nodes.ARTIFACT_SHOTS, nodes.ARTIFACT_AUDIT,
+        nodes.ARTIFACT_QC, nodes.ARTIFACT_STYLE,
+    ]
     assert len(set(names)) == len(names)
 
 

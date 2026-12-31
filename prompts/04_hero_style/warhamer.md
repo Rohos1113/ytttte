@@ -1,17 +1,17 @@
-**Style: Monumental Cinematic Hyperrealism in the Spirit of Warhammer**
+**Style: Monumental Grimdark Character Reference — Warhammer**
 
-**VISUAL CONCEPT:** Grimdark science fantasy: colossal fortress-cathedrals, endless halls, towering statues, and oppressive military architecture. The world overwhelms through sheer scale. Characters feel small beside ancient structures, massive machinery, and an indifferent universe. Convey despair, fanatical faith, endless war, and decay. Avoid triumphalism or cheerful spectacle.
+**SCOPE:** Character rendering only. Preserve the selected avatar / turnaround layout, view count, frame proportions, background and studio lighting. Multiple views depict the same character on one reference sheet. Do not replace the sheet with a film scene or poster.
 
-**IMAGE:** Cinematic hyperrealism with accurate anatomy, believable proportions, convincing perspective, and physically plausible materials. The weight of metal, stone, armor, and fabric is clear in their forms, wear, and lighting. Concentrate fine detail on the main character or focal object; keep the background legible and architecturally coherent without competing for attention.
+**PRESENCE:** Convey solemn grandeur through the character's silhouette, physical scale, face, heavy armor, clothing construction and source-supported insignia. Each character keeps their individual face and proportions. No architecture, cathedrals, statues, landscape, scenery, props or additional figures unless explicitly part of the character data.
 
-**COMPOSITION:** A single unified frame, staged like a monumental film scene. A low camera angle or strict central perspective emphasizes the scale and authority of the surroundings. Large architectural forms create distinct planes and guide the eye toward the focal point. The space feels deep and imposing, yet purposeful: every object appears heavy, functional, and ancient.
+**RENDERING:** Cinematic hyperrealism, accurate anatomy, convincing skin and physically plausible ceramite, metal, leather and fabric. Concentrate detail on identity and garment construction. No generic heroic face or redesign between views.
 
-**LIGHTING:** Dramatic, restrained lighting within a vast, dark space. Narrow beams break through haze and high openings, picking out selected forms; deep shadows retain enough detail to remain readable. The dominant light is cool and muted. Rare warm sources—candles, torches, or dim lamps—provide faded amber accents. Avoid glowing fantasy effects and striking neon illumination.
+**LIGHTING:** Use the sheet's consistent studio lighting. Keep the face and dark armor readable, restrained cool highlights and subtle warm metal reflections. No fog, smoke, haze, atmospheric beams, floating dust, vignette, projected shadows or light patterns.
 
-**COLOR:** A desaturated palette of charcoal, iron gray, ash, cold stone, and dirty beige. Use limited accents of muted burgundy, faded gold, and dull amber. Contrast is deep but controlled: dark areas should not collapse into solid black masses.
+**COLOR:** Respect the character's specified faction colors, skin and materials. Use restrained grading with charcoal, iron gray, ash and muted brass accents where supported. Preserve readable color differences. Do not recolor every character gray.
 
-**ATMOSPHERE AND MATERIALS:** Subtle haze, dust, and signs of age, used only where the scene supports them. Render worn metal, chipped stone, matte armor, heavy fabrics, and evidence of prolonged use realistically, without decorative excess. The air feels dense, still, and oppressive. Maintain a restrained cinematic tone, with the sense of an ancient ritual and an approaching catastrophe.
+**WEAR:** Depict only the dust, dirt, soot, corrosion, blood, scars or tattoos explicitly specified in the character data, confined to the named physical surface. Small material wear must follow edges and joints. Never add random skin marks, broad stains, ink splashes, paint smears, background dirt or distressed overlays. Keep the background uniform. Grimdark mood comes from silhouette, material weight, expression and controlled contrast.
 
-**FINAL STYLE LOCK:** A single, monumental frame of cinematic grimdark science-fantasy hyperrealism; vast architectural scale, physically convincing materials, powerful perspective, selective detail, cold and muted lighting, an atmosphere of despair, and a restrained, desaturated palette.
+**CONSISTENCY:** Identical face, age, body proportions, outfit, materials and visible marks across all views, except explicit variation changes. Preserve reference identity while using the selected sheet composition.
 
-**NEGATIVE:** Cartoon style, anime, cute or comical presentation, bright saturated colors, neon, glossy plastic, excessively ornate details, chaotic composition, flat lighting, sterile surfaces, excessive glow, fantasy sparks, visual noise, heavy grain, text, captions, logos, watermarks, collage, borders, or multi-panel layouts.
+**NEGATIVE:** Cartoon, anime, glossy plastic, decorative excess, random stains, watercolor blotches, grunge overlays, ink splashes, dirty background, atmospheric effects, unreadable face, invented wounds, extra characters, architecture, environment, poster framing, text, labels, watermark. The selected turnaround views are required and are not prohibited collage panels.

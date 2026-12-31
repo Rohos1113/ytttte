@@ -1,8 +1,30 @@
 import { useEffect, useState } from "react";
 import { ApiError, http } from "./api";
 import type { AttachmentRules } from "./attachment-view";
+import { readUserPrefs } from "./user-prefs.ts";
 
 const BASE = "/api/action-layer";
+
+/** EN-подписи слоя действий: планы/шаги/статусы показываются без обёртки t(). */
+function actionLang(): "ru" | "en" {
+  try {
+    return readUserPrefs().lang === "en" ? "en" : "ru";
+  } catch {
+    return "ru";
+  }
+}
+
+/** Карта с русскими значениями по умолчанию; при EN отдаёт английские по тем же ключам. */
+function pickMap<T extends Record<string, unknown>>(ru: T, en: T): T {
+  return new Proxy(ru, {
+    get(target, prop, receiver) {
+      if (actionLang() === "en" && typeof prop === "string" && Object.prototype.hasOwnProperty.call(en, prop)) {
+        return en[prop];
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  }) as T;
+}
 
 export type RiskTier = "read" | "local_safe" | "paid" | "destructive";
 export type PlanStatus = "proposed" | "running" | "succeeded" | "failed" | "stopped";
@@ -321,6 +343,39 @@ export const ERROR_TEXT_RU: Record<string, string> = {
   too_many_attachments: "Прикреплено слишком много файлов.",
 };
 
+const ERROR_TEXT_EN: Record<string, string> = {
+  plan_invalid: "The plan failed validation: fix the steps and build the plan again.",
+  bad_plan: "The plan is malformed.",
+  plan_changed: "The plan changed after the preview. Build the plan again.",
+  stale_context: "Project data changed after the preview. Build the plan again.",
+  over_budget: "The plan does not fit within the spend cap.",
+  plan_not_approvable: "This plan cannot be approved in its current state.",
+  approval_not_needed: "This plan does not need approval.",
+  operator_required: "Only a human operator can approve.",
+  approval_required: "Operator approval is required before running.",
+  already_running: "The plan is already running.",
+  plan_finished: "The plan is already finished.",
+  kill_switch_active: "The orchestrator emergency stop is on: plans cannot be built or run.",
+  project_busy: "Another plan is already running in this project.",
+  macro_unavailable: "Smart button unavailable: the server is missing some actions.",
+  macro_params_invalid: "Smart button parameters are invalid.",
+  planner_rejected: "The planner rejected the request.",
+  project_not_found: "Project not found.",
+  type_not_allowed: "This file type cannot be attached.",
+  mime_not_allowed: "The content type does not match the file extension.",
+  content_mismatch: "The file content does not look like its extension.",
+  too_large: "The file is too large.",
+  empty_file: "The file is empty.",
+  bad_name: "Invalid file name.",
+  length_required: "The server did not accept an upload without a size.",
+  attachment_not_found: "Attached file not found.",
+  attachment_wrong_project: "The file is attached to another project.",
+  attachment_consumed: "The file has already been used in another plan.",
+  attachment_missing: "The file was deleted from disk.",
+  attachments_need_project: "Files are attached to an open project.",
+  too_many_attachments: "Too many files attached.",
+};
+
 function stringifyItem(x: unknown): string {
   if (typeof x === "string") return x;
   if (x && typeof x === "object") {
@@ -356,11 +411,12 @@ export function isRetryable(e: unknown): boolean {
 }
 
 export function describeError(e: unknown): string {
-  if (!(e instanceof ApiError)) return e instanceof Error ? e.message : "Неизвестная ошибка.";
+  const en = actionLang() === "en";
+  if (!(e instanceof ApiError)) return e instanceof Error ? e.message : en ? "Unknown error." : "Неизвестная ошибка.";
   const root = e.detail as unknown;
   const inner: unknown = root && typeof root === "object" && "detail" in (root as object) ? (root as { detail: unknown }).detail : root;
   const code = errorCode(e);
-  const head = code ? (ERROR_TEXT_RU[code] ?? "Сервер отклонил запрос.") : null;
+  const head = code ? ((en ? ERROR_TEXT_EN : ERROR_TEXT_RU)[code] ?? (en ? "The server rejected the request." : "Сервер отклонил запрос.")) : null;
   let more = "";
   if (Array.isArray(inner)) {
     more = inner.map(stringifyItem).join("; ");
@@ -368,20 +424,28 @@ export function describeError(e: unknown): string {
     const o = inner as { message?: unknown; reason?: unknown; errors?: unknown; missing_action_ids?: unknown };
     const parts: string[] = [];
     if (typeof o.message === "string") parts.push(o.message);
-    if (typeof o.reason === "string") parts.push(`причина: ${o.reason}`);
+    if (typeof o.reason === "string") parts.push(`${en ? "reason" : "причина"}: ${o.reason}`);
     if (Array.isArray(o.errors)) parts.push(o.errors.map(stringifyItem).join("; "));
-    if (Array.isArray(o.missing_action_ids) && o.missing_action_ids.length) parts.push(`нет действий: ${o.missing_action_ids.join(", ")}`);
+    if (Array.isArray(o.missing_action_ids) && o.missing_action_ids.length) parts.push(`${en ? "missing actions" : "нет действий"}: ${o.missing_action_ids.join(", ")}`);
     more = parts.join(" · ");
   } else if (typeof inner === "string" && inner.trim()) {
     more = inner.trim();
   }
-  if (e.status === 404 && !code) return `Не найдено или недоступно на сервере (404)${more ? `: ${more}` : ""}.`;
+  if (e.status === 404 && !code) return en
+    ? `Not found or unavailable on the server (404)${more ? `: ${more}` : ""}.`
+    : `Не найдено или недоступно на сервере (404)${more ? `: ${more}` : ""}.`;
   if (e.status === 401 || e.status === 403) {
-    if (!code) return `Нет доступа (${e.status})${more ? `: ${more}` : ""}.`;
+    if (!code) return en
+      ? `No access (${e.status})${more ? `: ${more}` : ""}.`
+      : `Нет доступа (${e.status})${more ? `: ${more}` : ""}.`;
   }
-  if (head) return `${head}${more && more !== head ? ` ${more}` : ""} (код: ${code})`;
-  if (more) return `Сервер отклонил запрос (${e.status}): ${more}`;
-  return `Ошибка сервера (${e.status}): ${e.message}`;
+  if (head) return en
+    ? `${head}${more && more !== head ? ` ${more}` : ""} (code: ${code})`
+    : `${head}${more && more !== head ? ` ${more}` : ""} (код: ${code})`;
+  if (more) return en
+    ? `The server rejected the request (${e.status}): ${more}`
+    : `Сервер отклонил запрос (${e.status}): ${more}`;
+  return en ? `Server error (${e.status}): ${e.message}` : `Ошибка сервера (${e.status}): ${e.message}`;
 }
 
 export function previewFromError(e: unknown): PlanPreview | null {
@@ -393,14 +457,23 @@ export function previewFromError(e: unknown): PlanPreview | null {
 }
 
 
-export const RISK_LABEL_RU: Record<RiskTier, string> = {
+const RISK_LABEL_RU_BASE: Record<RiskTier, string> = {
   read: "чтение",
   local_safe: "локально",
   paid: "платное",
   destructive: "стирает данные",
 };
 
-export const STEP_STATUS_RU: Record<StepStatus, string> = {
+const RISK_LABEL_EN: Record<RiskTier, string> = {
+  read: "read",
+  local_safe: "local",
+  paid: "paid",
+  destructive: "erases data",
+};
+
+export const RISK_LABEL_RU: Record<RiskTier, string> = pickMap(RISK_LABEL_RU_BASE, RISK_LABEL_EN);
+
+const STEP_STATUS_RU_BASE: Record<StepStatus, string> = {
   pending: "ожидает",
   running: "выполняется",
   succeeded: "готово",
@@ -410,7 +483,19 @@ export const STEP_STATUS_RU: Record<StepStatus, string> = {
   cancelled: "отменён",
 };
 
-export const PLAN_STATUS_RU: Record<PlanStatus, string> = {
+const STEP_STATUS_EN: Record<StepStatus, string> = {
+  pending: "pending",
+  running: "running",
+  succeeded: "done",
+  failed: "error",
+  skipped: "skipped",
+  unknown: "unknown (needs manual review)",
+  cancelled: "cancelled",
+};
+
+export const STEP_STATUS_RU: Record<StepStatus, string> = pickMap(STEP_STATUS_RU_BASE, STEP_STATUS_EN);
+
+const PLAN_STATUS_RU_BASE: Record<PlanStatus, string> = {
   proposed: "предложен",
   running: "выполняется",
   succeeded: "выполнен",
@@ -418,7 +503,17 @@ export const PLAN_STATUS_RU: Record<PlanStatus, string> = {
   stopped: "остановлен",
 };
 
-export const EVENT_RU: Record<string, string> = {
+const PLAN_STATUS_EN: Record<PlanStatus, string> = {
+  proposed: "proposed",
+  running: "running",
+  succeeded: "completed",
+  failed: "error",
+  stopped: "stopped",
+};
+
+export const PLAN_STATUS_RU: Record<PlanStatus, string> = pickMap(PLAN_STATUS_RU_BASE, PLAN_STATUS_EN);
+
+const EVENT_RU_BASE: Record<string, string> = {
   plan_created: "план создан",
   approval_created: "подтверждение выдано",
   approval_consumed: "подтверждение использовано",
@@ -441,25 +536,59 @@ export const EVENT_RU: Record<string, string> = {
   transport_error: "сбой связи с моделью",
 };
 
+const EVENT_EN: Record<string, string> = {
+  plan_created: "plan created",
+  approval_created: "approval issued",
+  approval_consumed: "approval used",
+  run_requested: "run requested",
+  plan_started: "plan started",
+  step_started: "step started",
+  step_succeeded: "step completed",
+  step_failed: "step failed",
+  step_skipped: "step skipped",
+  step_unknown: "step in unknown state",
+  step_cancelled: "step cancelled",
+  budget_block: "blocked by budget",
+  kill_switch_block: "blocked by emergency stop",
+  stop_requested: "stop requested",
+  plan_finished: "plan finished",
+  planner_call: "planner request",
+  planner_plan_linked: "plan built from text",
+  resume_refused: "resume refused",
+  invalid_format: "model response in invalid format",
+  transport_error: "model connection failure",
+};
+
+export const EVENT_RU: Record<string, string> = pickMap(EVENT_RU_BASE, EVENT_EN);
+
 const fmtNum = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/\.?0+$/, ""));
 
 export function formatCredits(low: number | null | undefined, high: number | null | undefined, known = true): string {
-  if (!known || low == null || high == null) return "неизвестно";
-  return low === high ? `${fmtNum(low)} кр.` : `${fmtNum(low)}–${fmtNum(high)} кр.`;
+  const en = actionLang() === "en";
+  const cr = en ? " cr." : " кр.";
+  if (!known || low == null || high == null) return en ? "unknown" : "неизвестно";
+  return low === high ? `${fmtNum(low)}${cr}` : `${fmtNum(low)}–${fmtNum(high)}${cr}`;
 }
 
 export function formatStepCost(step: PreviewStep): string {
-  if (!step.spends_money) return "0 кр. (бесплатно)";
-  return step.cost ? formatCredits(step.cost.low, step.cost.high, step.cost.known) : "неизвестно";
+  const en = actionLang() === "en";
+  if (!step.spends_money) return en ? "0 cr. (free)" : "0 кр. (бесплатно)";
+  return step.cost ? formatCredits(step.cost.low, step.cost.high, step.cost.known) : en ? "unknown" : "неизвестно";
 }
 
 export function formatTotalCost(preview: PlanPreview): string {
+  const en = actionLang() === "en";
   // Ответ сервера может прийти без cost (старый сервер, урезанный ответ): не падать.
   const cost = preview.cost;
-  if (!cost) return "неизвестно";
+  if (!cost) return en ? "unknown" : "неизвестно";
   const base = formatCredits(cost.low, cost.high, true);
   if ((cost.unknown_steps ?? 0) > 0) {
     const n = cost.unknown_steps;
+    if (en) {
+      return cost.low === 0 && cost.high === 0
+        ? `unknown (steps without estimate: ${n})`
+        : `${base} plus unknown (steps without estimate: ${n})`;
+    }
     return cost.low === 0 && cost.high === 0
       ? `неизвестно (шагов без оценки: ${n})`
       : `${base} и ещё неизвестно (шагов без оценки: ${n})`;
@@ -614,22 +743,168 @@ export const PARAM_RU: Record<string, ParamInfo> = {
   workers: { label: "Сколько проектов параллельно" },
 };
 
-export const paramLabel = (name: string): string => PARAM_RU[name]?.label ?? name;
-export const paramHint = (name: string): string | undefined => PARAM_RU[name]?.hint;
+const PARAM_EN: Record<string, ParamInfo> = {
+  project_id: { label: "Project" },
+  node_type: { label: "Media node", hint: "videos, items, music, etc." },
+  key: { label: "Task key", hint: "e.g. clip_005" },
+  provider: { label: "Provider", hint: "kie or outsee" },
+  reason: { label: "Reason", hint: "what you checked in the provider dashboard" },
+  frame_id: { label: "Frame number", hint: "frame number on the montage board" },
+  frame_number: { label: "Frame number", hint: "frame sequence number in the scene" },
+  frame_ids: { label: "Frames", hint: "list of frame numbers" },
+  frame_numbers: { label: "Frame numbers", hint: "list of numbers; empty means all frames" },
+  frame_uuid: { label: "Frame ID" },
+  after_frame_id: { label: "After frame", hint: "frame number to insert after" },
+  left_frame_id: { label: "Left frame" },
+  right_frame_id: { label: "Right frame" },
+  a_frame: { label: "First frame" },
+  b_frame: { label: "Second frame" },
+  from_frame: { label: "From frame" },
+  to_frame: { label: "To frame" },
+  a_shot: { label: "First frame shot", hint: "1 or 2" },
+  b_shot: { label: "Second frame shot", hint: "1 or 2" },
+  from_shot: { label: "From shot", hint: "1 or 2" },
+  to_shot: { label: "To shot", hint: "1 or 2" },
+  from_slot: { label: "From cell" },
+  to_slot: { label: "To cell" },
+  shot: { label: "Shot", hint: "1 or 2" },
+  shot_id: { label: "Shot" },
+  slot: { label: "Cell" },
+  slot_id: { label: "Cell" },
+  scene_id: { label: "Scene" },
+  scene_number: { label: "Scene number" },
+  scene_prompt: { label: "Scene description" },
+  parent_number: { label: "Parent frame number" },
+  parent_uuid: { label: "Parent frame ID" },
+  before_index: { label: "Insert before position" },
+  text: { label: "Text", hint: "new voiceover text" },
+  prompt: { label: "Scene description", hint: "what should be in the scene" },
+  instruction: { label: "What to change", hint: "edit in plain words" },
+  voiceover: { label: "Voiceover script" },
+  value: { label: "Value" },
+  field: { label: "Field" },
+  kind: { label: "Type" },
+  type: { label: "Operation type" },
+  role: { label: "Role" },
+  variant: { label: "Variant" },
+  desc: { label: "Description" },
+  title: { label: "Title" },
+  description: { label: "Description" },
+  name: { label: "Name" },
+  file: { label: "File" },
+  category: { label: "Category" },
+  status: { label: "Status" },
+  coverage: { label: "Coverage" },
+  count: { label: "Number of variants" },
+  ceiling_credits: { label: "Spend cap, credits", hint: "how many credits you allow this step to spend" },
+  sound_credits: { label: "Sound price, credits", hint: "upper estimate of voiceover or sound from project data" },
+  hitl_id: { label: "Review request number", hint: "request id from the pending list" },
+  topic: { label: "Topic", hint: "video topic" },
+  topics: { label: "Topics", hint: "list of topics, one per video" },
+  hero_mode: { label: "Character mode", hint: "hero, no_hero or auto" },
+  aspect_ratio: { label: "Aspect ratio", hint: "e.g. 9:16" },
+  snapshot_id: { label: "Snapshot number", hint: "snapshot id from change history" },
+  archive_ref: { label: "Archive reference", hint: "path to the JSON archive inside data when no snapshot exists" },
+  force: { label: "Overwrite even if the value changed", hint: "by default rollback refuses if the value changed after the edit" },
+  platforms: { label: "Publishing platforms", hint: "where to publish the video" },
+  caption: { label: "Publication caption", hint: "taken from the project topic" },
+  max_image_ops: { label: "Max image operations", hint: "limit of paid image operations" },
+  max_video_ops: { label: "Max video operations", hint: "limit of paid video operations" },
+  image_generator: { label: "Image generator", hint: "model id" },
+  image_resolution: { label: "Image resolution" },
+  video_generator: { label: "Video generator", hint: "model id" },
+  video_resolution: { label: "Video resolution" },
+  node_key: { label: "Node key", hint: "node id within the group" },
+  node_ids: { label: "Nodes" },
+  group_id: { label: "Group" },
+  ref_id: { label: "Reference" },
+  step_code: { label: "Step code" },
+  ops: { label: "Operations" },
+  action: { label: "Action" },
+  after: { label: "After" },
+  anchors: { label: "Anchors" },
+  anchor: { label: "Anchor" },
+  change: { label: "Change" },
+  main: { label: "Main" },
+  correction: { label: "Correction" },
+  replace_ns: { label: "Replace numbers" },
+  clear: { label: "Reset" },
+  clear_all: { label: "Clear all" },
+  start: { label: "Start" },
+  end: { label: "End" },
+  full: { label: "Whole segment" },
+  method: { label: "Method" },
+  force_asr: { label: "Force speech recognition" },
+  bgm_level: { label: "Background music volume" },
+  skip_intro_enabled: { label: "Skip intro" },
+  skip_intro_seconds: { label: "Intro length, sec." },
+  subtitles_enabled: { label: "Subtitles" },
+  post_voiceover_tail_seconds: { label: "Pause after voiceover, sec." },
+  enabled: { label: "Enabled", hint: "yes or no" },
+  candidate: { label: "New content" },
+  rationale: { label: "Reason for change" },
+  tier: { label: "Tier" },
+  target: { label: "Change target" },
+  proposal_id: { label: "Proposal" },
+  expected_digest: { label: "Expected proposal digest" },
+  expected_version: { label: "Expected version" },
+  limit: { label: "How many to show" },
+  content: { label: "Prompt text" },
+  source_path: { label: "File on the server", hint: "server fills in the path" },
+  data_base64: { label: "File content" },
+  filename: { label: "File name" },
+  min_llm_requests: { label: "Min model requests", hint: "cost request" },
+  max_llm_requests: { label: "Max model requests", hint: "cost request" },
+  max_input_tokens: { label: "Max input tokens", hint: "cost request" },
+  max_output_tokens: { label: "Max output tokens", hint: "cost request" },
+  checkMode: { label: "Check mode" },
+  checkFix: { label: "Fix by check" },
+  checkPromptSource: { label: "Check criteria source" },
+  emitKinds: { label: "Output kinds" },
+  outputMode: { label: "Output mode" },
+  takeFromEdges: { label: "Take data from edges" },
+  useSnapshot: { label: "Use snapshot" },
+  disabled: { label: "Disabled" },
+  model_id: { label: "Model" },
+  check_mode: { label: "Node check" },
+  check_fix: { label: "Check fixes" },
+  prompt_variant: { label: "Prompt variant" },
+  retry_profile: { label: "Retries on failure", hint: "safe — regular, fast — short" },
+  branches: { label: "OK / not OK branches" },
+  reasoning_effort: { label: "Model reasoning effort", hint: "low — low, medium — medium, high — high" },
+  edits: { label: "Prompt text replacements" },
+  append: { label: "Append to prompt", hint: "text appended to the end of the prompt" },
+  allow_auto_chain: { label: "Run next steps automatically", hint: "after this step the chain continues by itself" },
+  stop_after_node_key: { label: "Stop after node", hint: "the GPT node chain stops after this node" },
+  enable_auto_mode: { label: "Enable automatic project mode" },
+  mode: { label: "Mode" },
+  preempt_running: { label: "Interrupt running step", hint: "stop the current generation and start over" },
+  project_ids: { label: "Projects", hint: "list of project numbers" },
+  target_node_key: { label: "Node to change", hint: "node key on the canvas" },
+  target_node_type: { label: "Node type to change" },
+  template_project_id: { label: "Template project", hint: "settings and nodes are copied from it" },
+  title_prefix: { label: "Title prefix", hint: "number or topic is appended to it" },
+  titles: { label: "Project titles", hint: "one per project" },
+  workers: { label: "How many projects in parallel" },
+};
+
+export const paramLabel = (name: string): string => (actionLang() === "en" ? PARAM_EN : PARAM_RU)[name]?.label ?? name;
+export const paramHint = (name: string): string | undefined => (actionLang() === "en" ? PARAM_EN : PARAM_RU)[name]?.hint;
 
 export function describeParams(params: Record<string, unknown> | undefined | null): string {
+  const en = actionLang() === "en";
   const entries = Object.entries(params ?? {});
-  if (entries.length === 0) return "без параметров";
+  if (entries.length === 0) return en ? "no parameters" : "без параметров";
   return entries
     .map(([k, v]) => {
-      const val = typeof v === "string" ? v : typeof v === "boolean" ? (v ? "да" : "нет") : JSON.stringify(v);
+      const val = typeof v === "string" ? v : typeof v === "boolean" ? (v ? (en ? "yes" : "да") : en ? "no" : "нет") : JSON.stringify(v);
       const short = val.length > 80 ? `${val.slice(0, 80)}…` : val;
       return `${paramLabel(k)}: ${short}`;
     })
     .join("; ");
 }
 
-export const OUTCOME_RU: Record<string, string> = {
+const OUTCOME_RU_BASE: Record<string, string> = {
   proposed: "предложен",
   approved: "подтверждён",
   consumed: "использовано",
@@ -647,18 +922,58 @@ export const OUTCOME_RU: Record<string, string> = {
   interrupted: "прервано перезапуском",
   pending: "ожидает",
 };
+
+const OUTCOME_EN: Record<string, string> = {
+  proposed: "proposed",
+  approved: "approved",
+  consumed: "used",
+  start: "started",
+  resume: "resumed after restart",
+  requested: "requested",
+  running: "running",
+  succeeded: "done",
+  failed: "error",
+  stopped: "stopped",
+  blocked: "blocked",
+  unknown: "unknown",
+  skipped: "skipped",
+  cancelled: "cancelled",
+  interrupted: "interrupted by restart",
+  pending: "pending",
+};
+
+export const OUTCOME_RU: Record<string, string> = pickMap(OUTCOME_RU_BASE, OUTCOME_EN);
 export const outcomeRu = (o: string | null | undefined): string => (o ? (OUTCOME_RU[o] ?? o) : "");
 
-export const STOP_REASON_RU: Record<string, string> = {
+const STOP_REASON_RU_BASE: Record<string, string> = {
   operator_stop: "остановлено оператором",
   kill_switch_active: "включён аварийный стоп оркестратора",
   resume_window_expired: "прошло слишком много времени после прерывания: нужно новое подтверждение",
 };
+
+const STOP_REASON_EN: Record<string, string> = {
+  operator_stop: "stopped by the operator",
+  kill_switch_active: "orchestrator emergency stop is on",
+  resume_window_expired: "too much time passed after the interruption: new approval required",
+};
+
+export const STOP_REASON_RU: Record<string, string> = pickMap(STOP_REASON_RU_BASE, STOP_REASON_EN);
 export const stopReasonRu = (r: string): string => STOP_REASON_RU[r] ?? r;
 
 export function serverTextRu(t: string | null | undefined): string {
   if (!t) return "";
   let m: RegExpMatchArray | null;
+  if (actionLang() === "en") {
+    if ((m = t.match(/^step (\d+): ([\s\S]*)$/))) return `step ${Number(m[1]) + 1}: ${serverTextRu(m[2])}`;
+    if (/^outcome unknown after interruption/.test(t)) return "outcome unknown after interruption; manual review required";
+    if (/^timeout \(outcome unknown\)/.test(t)) return "timed out; outcome unknown";
+    if ((m = t.match(/^check failed: ActionCallError: HTTP (\d+): ([\s\S]*)$/))) return `check failed (HTTP ${m[1]}): ${m[2]}`;
+    if ((m = t.match(/^check failed: ([\s\S]*)$/))) return `check failed: ${m[1]}`;
+    if ((m = t.match(/^dependency (\d+) not satisfied/))) return `step ${Number(m[1]) + 1}, which this step depends on, was not completed`;
+    if ((m = t.match(/^precondition (\S+) failed/))) return `precondition (${m[1]}) failed`;
+    if ((m = t.match(/^budget: (\S+)/))) return `budget limit (${m[1]})`;
+    return t;
+  }
   if ((m = t.match(/^step (\d+): ([\s\S]*)$/))) return `шаг ${Number(m[1]) + 1}: ${serverTextRu(m[2])}`;
   if (/^outcome unknown after interruption/.test(t)) return "результат неизвестен после прерывания, нужен ручной разбор";
   if (/^timeout \(outcome unknown\)/.test(t)) return "время вышло, результат неизвестен";

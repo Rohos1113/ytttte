@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ModelBrandBackdrop } from "./node-model-logos";
 import { getNodeCustomBg } from "@/lib/node-custom-bg";
@@ -16,10 +16,11 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 import {
   DEFAULT_TEXT_MODEL_ID,
   catalogForNodeType,
-  defaultModelIdForNodeType,
+  coerceModelIdForNodeType,
   findCatalogModel,
   formatUsdPrice,
   localCatalog,
@@ -131,12 +132,15 @@ export function normalizeEffort(v?: string | null): ReasoningEffortUi {
   return "med";
 }
 
-function vendorNote(m: CatalogModel): string {
+function vendorNote(m: CatalogModel, tr: ReturnType<typeof useT>): string {
   if (m.kind === "text") {
-    return `${formatUsdPrice(m.pricing.input_usd_per_m)} вход · ${formatUsdPrice(m.pricing.output_usd_per_m)} выход / 1M`;
+    return tr("{in} вход · {out} выход / 1M", {
+      in: formatUsdPrice(m.pricing.input_usd_per_m),
+      out: formatUsdPrice(m.pricing.output_usd_per_m),
+    });
   }
-  if (m.kind === "image") return `${formatUsdPrice(m.pricing.usd_per_image)} за изображение`;
-  return m.provider === "kie" ? "видео · Kie" : "видео · VIA";
+  if (m.kind === "image") return tr("{price} за изображение", { price: formatUsdPrice(m.pricing.usd_per_image) });
+  return m.provider === "kie" ? tr("видео · Kie") : tr("видео · VIA");
 }
 
 export function NodeModelPicker({
@@ -158,8 +162,8 @@ export function NodeModelPicker({
 }) {
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
-  const fallbackId = defaultModelIdForNodeType(nodeType);
-  const selectedId = (modelId || "").trim() || fallbackId;
+  const selectedId = coerceModelIdForNodeType(nodeType, modelId);
+  const tr = useT("canvas");
 
   const catalogQuery = useQuery({
     queryKey: ["text-llm-catalog"],
@@ -177,9 +181,9 @@ export function NodeModelPicker({
   const effort = normalizeEffort(reasoningEffort);
   const media = mediaOptionsForModel(selectedId);
   const priceBit = selected?.pricing.usd_per_video
-    ? `${formatUsdPrice(selected.pricing.usd_per_video)}/клип`
+    ? tr("{price}/клип", { price: formatUsdPrice(selected.pricing.usd_per_video) })
     : selected?.pricing.usd_per_image
-      ? `${formatUsdPrice(selected.pricing.usd_per_image)}/фото`
+      ? tr("{price}/фото", { price: formatUsdPrice(selected.pricing.usd_per_image) })
       : null;
   const isSelectedT2V =
     selected?.kind === "video" &&
@@ -211,7 +215,7 @@ export function NodeModelPicker({
     <>
       <button
         type="button"
-        title="Выбрать модель"
+        title={tr("Выбрать модель")}
         data-vp-model-btn
         className={cn(
           "nodrag nopan nowheel mt-1 flex w-full min-w-0 items-center gap-1.5 rounded-lg border px-2 py-1 text-left transition-all duration-200",
@@ -297,6 +301,7 @@ function ModelNodeMenu({
   const selectedModel = findCatalogModel(catalog, selectedId) ?? findCatalogModel(localCatalog(), selectedId);
   const [vendor, setVendor] = useState<string>(selectedModel?.vendor || "openai");
   const [tab, setTab] = useState<"models" | "thinking">("models");
+  const tr = useT("canvas");
 
   useEffect(() => {
     if (open) {
@@ -343,7 +348,7 @@ function ModelNodeMenu({
       new CustomEvent("canvas-patch-node-data", { detail: { nodeKey, patch: { reasoningEffort: id } } }),
     );
     window.dispatchEvent(new CustomEvent("canvas-save-workflow"));
-    toast.success(`Сила мышления: ${id}`);
+    toast.success(tr("Сила мышления: {id}", { id }));
   };
 
   return createPortal(
@@ -375,12 +380,12 @@ function ModelNodeMenu({
           <div className="pointer-events-none absolute inset-0 bg-black/80 backdrop-blur-[2px]" />
           <div className="relative z-[1] flex h-full items-center px-4 pr-14 text-[17px] font-medium leading-[1.2] text-white [text-shadow:0_1px_6px_rgba(0,0,0,0.8)]">
             <span className="truncate">
-              Модель: {(selectedModel?.label || selectedId || "").replace(/-vip$/i, "").replace(/^gpt-image-2$/i, "GPT Image 2")}
+              {tr("Модель: {name}", { name: (selectedModel?.label || selectedId || "").replace(/-vip$/i, "").replace(/^gpt-image-2$/i, "GPT Image 2") })}
             </span>
           </div>
           <button
             type="button"
-            title="Закрыть"
+            title={tr("Закрыть")}
             onClick={onClose}
             className="absolute right-2 top-1/2 z-[1] flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md bg-black/45 text-white/85 backdrop-blur-sm hover:bg-black/70 hover:text-white"
           >
@@ -392,8 +397,8 @@ function ModelNodeMenu({
             <div className="grid grid-cols-2 border border-white/10">
               {(
                 [
-                  ["models", "Модели"],
-                  ["thinking", "Сила мышления"],
+                  ["models", tr("Модели")],
+                  ["thinking", tr("Сила мышления")],
                 ] as const
               ).map(([id, label]) => (
                 <button
@@ -443,18 +448,18 @@ function ModelNodeMenu({
                   key={m.id}
                   model={m}
                   selected={m.id === selectedId}
-                  imageResolution={m.id === selectedId ? imageResolution : null}
-                  imageQuality={m.id === selectedId ? imageQuality : null}
-                  aspectRatio={m.id === selectedId ? aspectRatio : null}
+                  imageResolution={imageResolution}
+                  imageQuality={imageQuality}
+                  aspectRatio={aspectRatio}
                   onApply={(patch) => {
                     const isText =
                       m.kind === "text" || (!patch.imageResolution && !patch.aspectRatio && !patch.imageQuality);
                     patchNodeModel(nodeKey, patch);
                     onClose();
                     if (isText) {
-                      toast.success(`Модель «${m.label}» применена к этой ноде`);
+                      toast.success(tr("Модель «{label}» применена к этой ноде", { label: m.label }));
                     } else {
-                      toast.success(`Модель: ${m.label}`);
+                      toast.success(tr("Модель: {label}", { label: m.label }));
                     }
                   }}
                 />
@@ -486,13 +491,13 @@ function ModelNodeMenu({
                   >
                     {e.label}
                   </span>
-                  <span className="flex-1 text-[14px] text-white/55">{e.note}</span>
+                  <span className="flex-1 text-[14px] text-white/55">{tr(e.note)}</span>
                   {active ? <Check className="h-5 w-5 text-[#2fd5b5]" /> : null}
                 </button>
               );
             })}
             <p className="px-1 pt-1 text-[13px] leading-snug text-white/45">
-              Сохраняется для этой ноды и передаётся в запрос как reasoning_effort (ultra → xhigh).
+              {tr("Сохраняется для этой ноды и передаётся в запрос как reasoning_effort (ultra → xhigh).")}
             </p>
           </div>
         )}
@@ -517,6 +522,7 @@ function ModelRow({
   aspectRatio?: string | null;
   onApply: (patch: NodeMediaPatch) => void;
 }) {
+  const tr = useT("canvas");
   const media = mediaOptionsForModel(model.id);
   const hasMediaMenus = Boolean(
     media && (media.resolutions.length || media.qualities.length || media.aspects.length),
@@ -536,11 +542,22 @@ function ModelRow({
     clampMediaOption(aspectRatio, media?.aspects ?? [], media?.defaultAspect ?? ""),
   );
   const [expanded, setExpanded] = useState(selected && hasMediaMenus);
+  const rowRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!expanded) return;
+    // В списке фиксированной высоты кнопка «Выбрать» у нижних моделей
+    // (например, Gemini Nano Banana 3) оказывалась за пределом прокрутки.
+    const id = requestAnimationFrame(() => {
+      rowRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+    return () => cancelAnimationFrame(id);
+  }, [expanded]);
   const label = model.label.replace(/\s*\(1K\/2K\/4K\)\s*$/i, "");
   const apply = () =>
     onApply(buildMediaPatch(model.id, { imageResolution: resolution, imageQuality: quality, aspectRatio: aspect }));
   return (
     <div
+      ref={rowRef}
       data-vp-model-row={model.id}
       className={cn(
         "relative shrink-0 rounded-[10px] border transition-colors",
@@ -561,12 +578,12 @@ function ModelRow({
             </span>
             {model.is_top ? (
               <span className="shrink-0 rounded-[5px] bg-[#2fd5b5]/15 px-1.5 py-px text-[11px] font-semibold uppercase text-[#7cf0d9]">
-                топ
+                {tr("топ")}
               </span>
             ) : null}
           </div>
           <div className="mt-0.5 truncate text-[13px] text-white/50">
-            {model.provider} · {vendorNote(model)}
+            {model.provider} · {vendorNote(model, tr)}
           </div>
         </div>
         {selected ? <Check className="h-5 w-5 shrink-0" style={{ color: ACC }} /> : null}
@@ -576,7 +593,7 @@ function ModelRow({
           <div className="flex gap-2">
             {media.resolutions.length ? (
               <MiniMenu
-                label="Разрешение"
+                label={tr("Качество")}
                 value={resolution}
                 options={media.resolutions.map((r) => ({ id: r, label: r }))}
                 onChange={setResolution}
@@ -584,18 +601,27 @@ function ModelRow({
             ) : null}
             {media.qualities.length ? (
               <MiniMenu
-                label="Качество"
+                label={tr("Детализация")}
                 value={quality}
-                options={media.qualities}
+                options={media.qualities.map((q) => ({ id: q.id, label: qualityLabel(q.id) }))}
                 onChange={(id) => setQuality(id as MediaQualityId)}
               />
             ) : null}
             {media.aspects.length ? (
               <MiniMenu
-                label="Соотношение"
+                label={tr("Соотношение")}
                 value={aspect}
                 options={media.aspects.map((a) => ({ id: a, label: a }))}
-                onChange={setAspect}
+                onChange={(a) => {
+                  setAspect(a);
+                  // Соотношение применяем сразу: иначе выбор теряется, если
+                  // закрыть меню без «Выбрать» или сразу запустить ноду.
+                  onApply(buildMediaPatch(model.id, {
+                    imageResolution: resolution,
+                    imageQuality: quality,
+                    aspectRatio: a,
+                  }));
+                }}
               />
             ) : null}
           </div>
@@ -604,7 +630,7 @@ function ModelRow({
             onClick={apply}
             className="w-full rounded-[10px] border border-[#2fd5b5]/45 bg-[#2fd5b5]/15 px-3 py-2.5 text-[14px] font-medium text-[#9ff5e4] hover:bg-[#2fd5b5]/25"
           >
-            Выбрать
+            {tr("Выбрать")}
           </button>
         </div>
       ) : null}
@@ -681,7 +707,7 @@ export function selectedModelLabel(
   nodeType: string,
   catalog?: ModelCatalogPayload | null,
 ): string {
-  const id = (modelId || "").trim() || defaultModelIdForNodeType(nodeType);
+  const id = coerceModelIdForNodeType(nodeType, modelId);
   const found = findCatalogModel(catalog ?? localCatalog(), id);
   return found?.label || id || DEFAULT_TEXT_MODEL_ID;
 }

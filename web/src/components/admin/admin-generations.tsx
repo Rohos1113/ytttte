@@ -7,6 +7,7 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { FileImage } from "lucide-react";
+import { useT } from "@/i18n/provider";
 import { GENERATION_KINDS, adminApi, type AdminGeneration } from "@/lib/admin-api";
 import {
   A,
@@ -20,9 +21,7 @@ import {
   Select,
   Skel,
   TextInput,
-  fmtBytes,
-  fmtDateTime,
-  fmtNum,
+  useAdminFormat,
 } from "@/components/admin/admin-kit";
 
 const LIMIT = 24;
@@ -41,7 +40,9 @@ const VIDEO_KINDS = new Set(["scene_video", "final_video"]);
 
 /** Превью: видео для видео-генераций, картинка для остальных (с фолбэком). */
 function Preview({ g }: { g: AdminGeneration }) {
+  const t = useT("admin");
   const [failed, setFailed] = useState(false);
+  const kindText = t(KIND_RU[g.kind] ?? g.kind);
 
   if (VIDEO_KINDS.has(g.kind)) {
     return (
@@ -59,7 +60,7 @@ function Preview({ g }: { g: AdminGeneration }) {
     return (
       <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-zinc-600">
         <FileImage className="h-6 w-6" />
-        <span className="text-[12px]">{KIND_RU[g.kind] ?? g.kind}</span>
+        <span className="text-[12px]">{kindText}</span>
       </div>
     );
   }
@@ -67,7 +68,7 @@ function Preview({ g }: { g: AdminGeneration }) {
   return (
     <img
       src={g.file_url}
-      alt={g.project_title || KIND_RU[g.kind] || "Генерация"}
+      alt={g.project_title || kindText || t("Генерация")}
       loading="lazy"
       onError={() => setFailed(true)}
       className="h-full w-full object-cover"
@@ -76,38 +77,39 @@ function Preview({ g }: { g: AdminGeneration }) {
 }
 
 function GenerationCard({ g }: { g: AdminGeneration }) {
+  const t = useT("admin");
+  const af = useAdminFormat();
+  const kindText = t(KIND_RU[g.kind] ?? g.kind);
   return (
     <article className="overflow-hidden rounded-[16px] border border-white/[0.07] bg-white/[0.025]">
       <a
         href={g.file_url}
         target="_blank"
         rel="noreferrer"
-        title="Открыть файл в новой вкладке"
+        title={t("Открыть файл в новой вкладке")}
         className="group relative block aspect-video overflow-hidden bg-black/40"
       >
         <Preview g={g} />
         <span className="absolute left-2 top-2 flex flex-wrap gap-1">
-          <Badge tone="neutral">{KIND_RU[g.kind] ?? g.kind}</Badge>
+          <Badge tone="neutral">{kindText}</Badge>
           {g.approved ? <Badge tone="ok">approved</Badge> : null}
         </span>
         <span className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/35 to-transparent opacity-0 transition-opacity duration-200 group-hover:opacity-100" />
       </a>
       <div className="space-y-1.5 p-3">
         <div className="truncate text-[14px] font-medium text-white" title={g.project_title}>
-          {g.project_title || "Без проекта"}
+          {g.project_title || t("Без проекта")}
         </div>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-zinc-500">
-          <span style={{ color: A }}>{KIND_RU[g.kind] ?? g.kind}</span>
+          <span style={{ color: A }}>{kindText}</span>
           <span className="truncate" title={g.owner_name}>
             {g.owner_name || "—"}
           </span>
-          {g.frame_number != null ? <span>· кадр {fmtNum(g.frame_number)}</span> : null}
+          {g.frame_number != null ? <span>{t("· кадр {n}", { n: af.num(g.frame_number) })}</span> : null}
         </div>
         <div className="flex items-center justify-between gap-2 text-[12px] text-zinc-600">
-          <span>{fmtDateTime(g.created_at)}</span>
-          <span title={g.size_bytes ? `${fmtNum(g.size_bytes)} Б` : undefined}>
-            {fmtBytes(g.size_bytes)}
-          </span>
+          <span>{af.dateTime(g.created_at)}</span>
+          <span title={g.size_bytes ? af.bytes(g.size_bytes) : undefined}>{af.bytes(g.size_bytes)}</span>
         </div>
       </div>
     </article>
@@ -115,6 +117,8 @@ function GenerationCard({ g }: { g: AdminGeneration }) {
 }
 
 export function AdminGenerationsTab() {
+  const t = useT("admin");
+  const af = useAdminFormat();
   const [kind, setKind] = useState("");
   const [days, setDays] = useState(30);
   const [q, setQ] = useState("");
@@ -122,8 +126,8 @@ export function AdminGenerationsTab() {
   const [offset, setOffset] = useState(0);
 
   useEffect(() => {
-    const t = setTimeout(() => setQDebounced(q.trim()), 350);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setQDebounced(q.trim()), 350);
+    return () => clearTimeout(timer);
   }, [q]);
 
   useEffect(() => {
@@ -149,7 +153,7 @@ export function AdminGenerationsTab() {
       <Card>
         <div className="flex flex-wrap items-end gap-2">
           <div className="w-[180px]">
-            <Field label="Тип">
+            <Field label={t("Тип")}>
               <Select
                 value={kind}
                 onChange={(e) => {
@@ -159,21 +163,21 @@ export function AdminGenerationsTab() {
               >
                 {GENERATION_KINDS.map((k) => (
                   <option key={k.id || "all"} value={k.id}>
-                    {k.label}
+                    {t(k.label)}
                   </option>
                 ))}
               </Select>
             </Field>
           </div>
           <div className="w-[300px]">
-            <Field label="Период">
+            <Field label={t("Период")}>
               <Seg
                 value={days}
                 options={[
-                  { v: 7, t: "7 дн" },
-                  { v: 30, t: "30 дн" },
-                  { v: 90, t: "90 дн" },
-                  { v: 0, t: "Всё" },
+                  { v: 7, t: t("7 дн") },
+                  { v: 30, t: t("30 дн") },
+                  { v: 90, t: t("90 дн") },
+                  { v: 0, t: t("Всё") },
                 ]}
                 onChange={(v) => {
                   setDays(v);
@@ -183,16 +187,16 @@ export function AdminGenerationsTab() {
             </Field>
           </div>
           <div className="min-w-[200px] flex-1">
-            <Field label="Поиск">
+            <Field label={t("Поиск")}>
               <TextInput
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
-                placeholder="Название проекта или владелец"
+                placeholder={t("Название проекта или владелец")}
               />
             </Field>
           </div>
           <div className="pb-2 text-[13px] text-zinc-500">
-            Найдено {data ? fmtNum(data.total) : "—"}
+            {t("Найдено {n}", { n: data ? af.num(data.total) : "—" })}
           </div>
         </div>
       </Card>
@@ -206,7 +210,7 @@ export function AdminGenerationsTab() {
       ) : error ? (
         <ErrorBox err={error} retry={() => void refetch()} />
       ) : items.length === 0 ? (
-        <Empty text="Генераций не найдено. Поменяй фильтры или период." />
+        <Empty text={t("Генераций не найдено. Поменяй фильтры или период.")} />
       ) : (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {items.map((g) => (

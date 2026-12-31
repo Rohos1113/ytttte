@@ -204,6 +204,17 @@ def clear_stale_downstream_meta(project: Project) -> list[str]:
     meta = dict(project.meta or {})
     cleared: list[str] = []
 
+    # «Кино по плану» начинает со сцен без split: ранний status здесь
+    # не означает устаревший прогресс. Явный reset очищает его отдельно.
+    from app.services.plan_cinema.nodes import is_plan_cinema_node
+
+    graph = meta.get("canvas_graph")
+    if isinstance(graph, dict) and any(
+        isinstance(node, dict) and is_plan_cinema_node(node.get("id"))
+        for node in graph.get("nodes") or []
+    ):
+        return []
+
     if _status_ord(cur) < _status_ord(ProjectStatus.frames_ready):
         # enrich_*_ready / enriching_* имеют order > frames_ready в меню,
         # но на всякий случай: если когда-нибудь order поменяют — не сносим.
@@ -303,7 +314,35 @@ async def _primary_image_prompt_counts(session, project_id: int) -> tuple[int, i
     После camera_subdivide SET-дети часто без своего image_prompt — gate
     «промты готовы» смотрит на primary (shot_index=1), иначе recompute
     вечно видит fr_with < fr_total → enrich_1_ready → auto hero loop.
+
+    На SQLite считаем в SQL: раньше здесь в Python читались все кадры вместе
+    с огромными ``attrs``, и один GET /projects/{id} тратил на это секунды.
     """
+    from app.services.db_v2 import live_frame_sql_conditions
+    from app.settings import settings
+
+    if not settings.is_postgres:
+        from sqlalchemy import Integer, and_, case
+
+        nested = func.json_extract(Frame.attrs, "$.camera_subdivide.shot_index")
+        top = func.json_extract(Frame.attrs, "$.shot_index")
+        is_camera = func.json_type(Frame.attrs, "$.camera_subdivide") == "object"
+        shot_idx = case((is_camera, func.coalesce(nested, 1)), else_=func.coalesce(top, 1))
+        primary = func.cast(shot_idx, Integer) <= 1
+        prompt_ok = func.length(func.trim(func.coalesce(Frame.image_prompt, ""))) > 0
+        live = live_frame_sql_conditions()
+        stmt = select(
+            func.count(Frame.id).filter(and_(primary, *live)),
+            func.count(Frame.id).filter(and_(primary, prompt_ok, *live)),
+            func.count(Frame.id).filter(and_(prompt_ok, *live)),
+        ).where(Frame.project_id == project_id)
+        try:
+            row = (await session.execute(stmt)).one()
+            primary_total, primary_with, all_with = (int(value or 0) for value in row)
+            return primary_total, primary_with, all_with
+        except Exception:  # noqa: BLE001 — mock-сессии: прежний Python-путь
+            pass
+
     from app.services.db_v2 import live_frames
 
     rows = live_frames(

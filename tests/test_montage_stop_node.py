@@ -60,7 +60,8 @@ async def test_stop_clears_stale_assemble_node(session: AsyncSession) -> None:
     assert info["ok"] is True
     assert nr.status is NodeRunStatus.pending
     assert p.status is ProjectStatus.audio_ready
-    assert (p.meta or {}).get("user_stop") is True
+    assert not (p.meta or {}).get("user_stop")
+    assert p.auto_mode is False
 
 
 @pytest.mark.asyncio

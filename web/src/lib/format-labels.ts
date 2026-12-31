@@ -2,6 +2,16 @@
 
 import type { ProjectStatus } from "./types";
 import type { NodeCategory } from "./node-catalog";
+import { readUserPrefs } from "./user-prefs.ts";
+
+/** EN-подписи живут здесь же: часть экранов показывает статус без обёртки t(). */
+function labelLang(): "ru" | "en" {
+  try {
+    return readUserPrefs().lang === "en" ? "en" : "ru";
+  } catch {
+    return "ru";
+  }
+}
 
 const PROJECT_STATUS: Partial<Record<ProjectStatus, string>> = {
   new: "новый",
@@ -23,8 +33,6 @@ const PROJECT_STATUS: Partial<Record<ProjectStatus, string>> = {
   image_prompts_ready: "промты картинок готовы",
   generating_images: "картинки",
   images_ready: "картинки готовы",
-  generating_locations: "локации",
-  locations_ready: "локации готовы",
   generating_animation_prompts: "промты анимации",
   animation_prompts_ready: "промты анимации готовы",
   generating_videos: "видео",
@@ -39,6 +47,40 @@ const PROJECT_STATUS: Partial<Record<ProjectStatus, string>> = {
   failed: "ошибка",
 };
 
+const PROJECT_STATUS_EN: Partial<Record<ProjectStatus, string>> = {
+  new: "new",
+  planning: "script",
+  plan_ready: "script ready",
+  scripting: "voiceover script",
+  script_ready: "voiceover script ready",
+  splitting: "breakdown",
+  frames_ready: "frames ready",
+  scene_designing: "scenes (agents)",
+  scene_agents_ready: "scene agents ready",
+  scene_assembling: "scene assembly",
+  scene_design_ready: "scenes ready",
+  generating_hero: "characters",
+  hero_ready: "characters ready",
+  generating_items: "items",
+  items_ready: "items ready",
+  generating_image_prompts: "image prompts",
+  image_prompts_ready: "image prompts ready",
+  generating_images: "images",
+  images_ready: "images ready",
+  generating_animation_prompts: "animation prompts",
+  animation_prompts_ready: "animation prompts ready",
+  generating_videos: "videos",
+  videos_ready: "videos ready",
+  generating_audio: "voiceover",
+  audio_ready: "voiceover ready",
+  assembling: "assembly",
+  assembled: "assembled",
+  publishing: "publishing",
+  published: "published",
+  paused: "paused",
+  failed: "error",
+};
+
 const NODE_CATEGORY: Record<NodeCategory, string> = {
   planning: "планирование",
   objects: "объекты",
@@ -48,6 +90,17 @@ const NODE_CATEGORY: Record<NodeCategory, string> = {
   assembly: "сборка",
   publish: "публикация",
   hitl: "проверка",
+};
+
+const NODE_CATEGORY_EN: Record<NodeCategory, string> = {
+  planning: "planning",
+  objects: "objects",
+  enrich: "Excel enrichment",
+  media: "media",
+  audio: "audio",
+  assembly: "assembly",
+  publish: "publishing",
+  hitl: "review",
 };
 
 /** WorkflowRunStatus и NodeRunStatus из app/models.py (+ старое completed). */
@@ -65,31 +118,82 @@ const RUN_STATUS: Record<string, string> = {
   failed: "ошибка",
 };
 
+const RUN_STATUS_EN: Record<string, string> = {
+  new: "new",
+  pending: "pending",
+  queued: "queued",
+  running: "running",
+  paused: "paused",
+  waiting_hitl: "awaiting review",
+  done: "done",
+  completed: "completed",
+  skipped: "skipped",
+  cancelled: "cancelled",
+  failed: "error",
+};
+
 const HERO_MODE: Record<string, string> = {
   auto: "авто",
   hero: "с персонажем",
   no_hero: "без персонажа",
 };
 
+const HERO_MODE_EN: Record<string, string> = {
+  auto: "auto",
+  hero: "with character",
+  no_hero: "without character",
+};
+
 export function formatProjectStatus(status: string): string {
-  return PROJECT_STATUS[status as ProjectStatus] ?? humanizeSlug(status);
+  const map = labelLang() === "en" ? PROJECT_STATUS_EN : PROJECT_STATUS;
+  return map[status as ProjectStatus] ?? humanizeSlug(status);
 }
 
 export function formatNodeCategory(cat: string): string {
-  return NODE_CATEGORY[cat as NodeCategory] ?? humanizeSlug(cat);
+  const map = labelLang() === "en" ? NODE_CATEGORY_EN : NODE_CATEGORY;
+  return map[cat as NodeCategory] ?? humanizeSlug(cat);
 }
 
 export function formatRunStatus(status: string | null | undefined): string {
   if (typeof status !== "string" || status.length === 0) return "";
-  return RUN_STATUS[status] ?? humanizeSlug(status);
+  const map = labelLang() === "en" ? RUN_STATUS_EN : RUN_STATUS;
+  return map[status] ?? humanizeSlug(status);
 }
 
 export function formatHeroMode(mode: string): string {
-  return HERO_MODE[mode] ?? humanizeSlug(mode);
+  const map = labelLang() === "en" ? HERO_MODE_EN : HERO_MODE;
+  return map[mode] ?? humanizeSlug(mode);
 }
 
 export function formatStepCode(code: string): string {
-  const map: Record<string, string> = {
+  const map: Record<string, string> = labelLang() === "en" ? {
+    plan: "script",
+    script: "voiceover script",
+    split: "breakdown",
+    scene_d: "scenes (agents)",
+    scene_asm: "scene assembly",
+    sd_char: "agent: characters",
+    sd_world: "agent: world",
+    sd_style: "agent: style",
+    sd_cam: "agent: camera",
+    sd_act: "agent: action",
+    hero: "characters",
+    items: "items",
+    enrich_1: "enrichment 1",
+    enrich_2: "enrichment 2",
+    enrich_3: "enrichment 3",
+    enrich_4: "enrichment 4",
+    enrich_5: "enrichment 5",
+    img_pr: "image prompts",
+    images: "images",
+    anim_pr: "animation prompts",
+    videos: "videos",
+    audio: "voiceover",
+    sfx_plan: "sound plan",
+    sfx_gen: "sounds (sfx)",
+    assemble: "assembly",
+    publish: "publishing",
+  } : {
     plan: "сценарий",
     script: "закадровый текст",
     split: "разбивка",
@@ -123,12 +227,13 @@ export function formatStepCode(code: string): string {
 /** Заменяет _ на пробелы, убирает лишние технические префиксы. */
 export function humanizeSlug(value: string | null | undefined): string {
   if (typeof value !== "string") return "";
+  const en = labelLang() === "en";
   return value
     .replace(/^n_/, "")
     .replace(/_/g, " ")
-    .replace(/\bhitl\b/gi, "проверка")
+    .replace(/\bhitl\b/gi, en ? "review" : "проверка")
     .replace(/\bgpt\b/gi, "GPT")
-    .replace(/\boutsee\b/gi, "генератор")
+    .replace(/\boutsee\b/gi, en ? "generator" : "генератор")
     .trim();
 }
 
@@ -166,9 +271,15 @@ const STYLE_PRESET_RU: Record<string, string> = {
   humans_documentary: "Документальный (люди)",
 };
 
+const STYLE_PRESET_EN: Record<string, string> = {
+  cats_pixelart_short: "Pixel-art cats (shorts)",
+  humans_documentary: "Documentary (people)",
+};
+
 export function formatStylePresetLabel(preset: { id: string; label?: string }): string {
   if (preset.label && !/^[A-Za-z][A-Za-z0-9 _-]+$/.test(preset.label.trim())) {
     return preset.label;
   }
-  return STYLE_PRESET_RU[preset.id] ?? humanizeSlug(preset.id);
+  const map = labelLang() === "en" ? STYLE_PRESET_EN : STYLE_PRESET_RU;
+  return map[preset.id] ?? humanizeSlug(preset.id);
 }

@@ -37,11 +37,12 @@ from app.db import commit_with_retry, session_scope
 from app.models import Artifact, ArtifactKind, Entity, Project
 
 #: Ноды, единицы которых умеет перерисовывать проверка.
-SCOPES = ("locations", "heroes", "backgrounds")
+SCOPES = ("locations", "heroes", "items", "backgrounds", "frames")
 #: Префикс ключа единицы по ноде — ровно как в ``node_sheet_check``.
 UNIT_PREFIXES = {
     "locations": "loc:",
     "heroes": "hero:",
+    "items": "item:",
     "backgrounds": "bg:",
     "frames": "frame:",
 }
@@ -266,6 +267,7 @@ async def _draw_hero(project: Project, code: str, prompt: str, refs: list[Path])
     media = resolve_node_media_settings(project, node_type="hero")
     img_gen = IMAGE_GENERATORS_BY_ID.get(media["image_generator_id"])
     resolution = IMAGE_RESOLUTIONS_BY_ID.get(media["resolution_id"])
+    hero_aspect = media.get("aspect_slug") or HERO_ASPECT_RATIO
     out_path = Path(project.data_dir) / "characters" / f"{code}.png"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     _archive_previous(out_path, prompt)
@@ -290,7 +292,7 @@ async def _draw_hero(project: Project, code: str, prompt: str, refs: list[Path])
                     max_attempts_per_prompt=3,
                     gpt_rewrite=False,
                     preserve_prompt=True,
-                    aspect_ratio=HERO_ASPECT_RATIO,
+                    aspect_ratio=hero_aspect,
                     model_slug=img_gen.outsee_slug if img_gen else None,
                     resolution=resolution.outsee_slug if resolution else None,
                     quality=media["quality_slug"],
@@ -509,6 +511,47 @@ async def _regen_hero(
     return path
 
 
+async def _regen_item(
+    session: AsyncSession, project: Project, code: str, prompt: str | None
+) -> Path:
+    """Перерисовать один predmetN через общий renderer шага generate_items."""
+    from app.orchestrator.steps.generate_items import render_item
+    from app.services.node_sheet_check import collect_items, item_artifact_code
+
+    unit = next((u for u in await collect_items(session, project) if u.key == f"item:{code}"), None)
+    if unit is None:
+        raise RuntimeError(f"предмет {code} не найден в проекте #{project.id}")
+    index = int(code[7:])
+    artifacts = [a for a in await _artifacts(session, project, ArtifactKind.item_reference)
+                 if item_artifact_code(a) == code and not _meta(a).get("archived")]
+    previous = max(artifacts, key=lambda a: a.id) if artifacts else None
+    description = str(_meta(previous).get("description") or "")
+    descriptions = [d.strip() for d in (project.item_descriptions or []) if isinstance(d, str) and d.strip()]
+    if index <= len(descriptions):
+        description = descriptions[index - 1]
+    overrides = dict((project.meta or {}).get("item_prompt_overrides") or {})
+    text = str(prompt or overrides.get(code) or _meta(previous).get("prompt") or "").strip()
+    if not text:
+        raise RuntimeError(f"у предмета {code} нет сохранённого промта — нечем перерисовывать")
+    if prompt:
+        overrides[code] = text
+        project.meta = {**(project.meta or {}), "item_prompt_overrides": overrides}
+        flag_modified(project, "meta")
+        await commit_with_retry(session)
+        await session.refresh(project)
+    result = await render_item(project, index, text, preserve_prompt=True)
+    path = Path(result.file_path)
+    if not path.is_file():
+        raise RuntimeError(f"предмет {code}: новая картинка не появилась на диске")
+    session.add(Artifact(
+        project_id=project.id, kind=ArtifactKind.item_reference, uuid=uuid.uuid4().hex,
+        path=str(path), meta={"item_index": index, "item_id": code,
+                              "description": description, "prompt": text, "source": "node_check_regen"},
+    ))
+    await commit_with_retry(session)
+    return path
+
+
 async def _regen_background(
     session: AsyncSession, project: Project, code: str, prompt: str | None
 ) -> Path:
@@ -579,8 +622,9 @@ async def _regen_frame(
     """Картинка кадра ноды «Картинки»: сохранить промт кадра и перерисовать её.
 
     Ключ ``frame:12`` — картинка кадра целиком, ``frame:12-S1-K1`` — картинка
-    одного шота. Рисуем только шоты: у сцены без шотов отдельной перерисовки
-    нет, её делает шаг «Картинки».
+    одного шота. ``-END`` адресует конец шота. Для V2-карточки новый текст
+    попадает в ``image_prompt.start/end.prompt`` (с сохранением code-owned
+    хвоста) до resolve, иначе перерисовка брала бы старый v2-промт.
     """
     from sqlalchemy import select
 
@@ -604,34 +648,53 @@ async def _regen_frame(
             f"кадр {number} — картинка сцены без шотов: перерисовка из проверки не поддерживается, "
             "правь промт кадра и запускай ноду «Картинки»"
         )
-    card = next((c for c in cards if str(c.get("id") or "").strip() == shot_raw), None)
-    if card is None and re.fullmatch(r"[0-9]+", shot_raw):
-        shot_index = int(shot_raw)
+    raw = str(shot_raw or "").strip()
+    is_end = raw.upper().endswith("-END")
+    base = raw[:-4] if is_end else raw
+    card = next((c for c in cards if str(c.get("id") or "").strip() == base), None)
+    if card is None and re.fullmatch(r"[0-9]+", base):
+        shot_index = int(base)
         if 1 <= shot_index <= len(cards):
             card = cards[shot_index - 1]
     if card is None:
-        raise RuntimeError(f"шот «{shot_raw}» не найден в кадре {number}")
+        raise RuntimeError(f"шот «{raw}» не найден в кадре {number}")
     shot = str(card.get("id") or "").strip()
     if not shot:
         raise RuntimeError(f"у карточки кадра {number} нет id шота")
+    target_shot = f"{shot}-END" if is_end else shot
+    contract = card.get("image_prompt")
+    phase = "end" if is_end else "start"
+    legacy_key = "промт_картинки_конец" if is_end else "промт_картинки"
     text = str(prompt or "").strip()
     if text:
-        card["промт_картинки"] = text
+        if isinstance(contract, dict):
+            state = contract.get(phase)
+            if not isinstance(state, dict):
+                raise RuntimeError(f"у шота {shot} нет {phase}-промта")
+            from app.services.plan_cinema.prompt_blocks import normalize_prompt_text
+
+            normalized = normalize_prompt_text(text, state, card)
+            state["prompt"] = normalized
+            contract[phase] = state
+            card[legacy_key] = normalized
+            text = normalized
+        else:
+            card[legacy_key] = text
         attrs = dict(frame.attrs or {})
         attrs["кадры"] = [
             card if str(c.get("id") or "") == shot else c for c in (attrs.get("кадры") or [])
         ]
         frame.attrs = attrs
         await commit_with_retry(session)
-    else:
-        text = str(card.get("промт_картинки") or "").strip()
+    elif not isinstance(contract, dict):
+        text = str(card.get(legacy_key) or "").strip()
         if not text:
             raise RuntimeError(f"у шота {shot} нет промта картинки — перегенерировать нечем")
     render_options: dict[str, Any] = {}
-    if "image_prompt_v2" in card:
+    if isinstance(contract, dict):
         from app.services.plan_cinema.image_prompt_refs_v2 import resolve_card_refs
 
-        resolved = await resolve_card_refs(session, project, card)
+        resolved = await resolve_card_refs(session, project, card, phase=phase)
         text = resolved.prompt
         refs = resolved.refs
         render_options = {
@@ -641,11 +704,17 @@ async def _regen_frame(
         }
     else:
         refs = shots_render._ref_files(project, card)
-    logger.info("[#{}] проверка → реген кадра {} / {}: {} симв", project.id, number, shot, len(text))
+    logger.info(
+        "[#{}] проверка → реген кадра {} / {}: {} симв",
+        project.id,
+        number,
+        target_shot,
+        len(text),
+    )
     path = await shots_render.render_one(
         session,
         project,
-        shot_id=shot,
+        shot_id=target_shot,
         frame_number=number,
         prompt=text,
         refs=refs,
@@ -654,13 +723,14 @@ async def _regen_frame(
     )
     await commit_with_retry(session)
     if path is None:
-        raise RuntimeError(f"кадр {number} / {shot}: провайдер не вернул картинку")
+        raise RuntimeError(f"кадр {number} / {target_shot}: провайдер не вернул картинку")
     return Path(path)
 
 
 _HANDLERS = {
     "locations": _regen_location,
     "heroes": _regen_hero,
+    "items": _regen_item,
     "backgrounds": _regen_background,
     "frames": _regen_frame,
 }
@@ -693,23 +763,32 @@ async def regen_unit(
         )
     code = _unit_code(name, unit_key)
     prompt = str(regen_prompt or "").strip() or None
-    async with session_scope() as session:
-        project = await session.get(Project, project_id)
-        if project is None:
-            raise RuntimeError(f"проект #{project_id} не найден")
-        try:
-            path = await handler(session, project, code, prompt)
-        except RuntimeError:
-            raise
-        except Exception as exc:  # noqa: BLE001 — наверх только понятный русский текст
-            raise RuntimeError(f"перегенерация «{unit_key}» не удалась: {exc}") from exc
-        if path is None or not Path(path).is_file():
-            raise RuntimeError(f"перегенерация «{unit_key}» не удалась: файл картинки не появился")
-        logger.info(
-            "[#{}] проверка → реген {} готов: {} (промт {})",
-            project_id,
-            unit_key,
-            Path(path).name,
-            "новый" if prompt else "прежний",
-        )
-        return Path(path)
+    from app.services.image_history import unit_lock
+
+    async with unit_lock(project_id, name, unit_key):
+        async with session_scope() as session:
+            project = await session.get(Project, project_id)
+            if project is None:
+                raise RuntimeError(f"проект #{project_id} не найден")
+            from app.services.node_check_variants import snapshot
+            from app.services.node_sheet_check import list_units
+
+            for current in await list_units(session, project, name, [unit_key]):
+                if current.images and current.images[0].is_file():
+                    snapshot(current.images[0], unit_key=unit_key)
+            try:
+                path = await handler(session, project, code, prompt)
+            except RuntimeError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — наверх только понятный русский текст
+                raise RuntimeError(f"перегенерация «{unit_key}» не удалась: {exc}") from exc
+            if path is None or not Path(path).is_file():
+                raise RuntimeError(f"перегенерация «{unit_key}» не удалась: файл картинки не появился")
+            logger.info(
+                "[#{}] проверка → реген {} готов: {} (промт {})",
+                project_id,
+                unit_key,
+                Path(path).name,
+                "новый" if prompt else "прежний",
+            )
+            return Path(path)

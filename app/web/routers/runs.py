@@ -44,7 +44,7 @@ async def list_runs(
 
 
 @router.get("/{run_id}", response_model=WorkflowRunDetail)
-async def get_run(run_id: int, session: AsyncSession = Depends(get_session)) -> WorkflowRun:
+async def get_run(run_id: int, session: AsyncSession = Depends(get_session)) -> WorkflowRunDetail:
     run = (
         await session.execute(
             select(WorkflowRun).where(WorkflowRun.id == run_id).options(selectinload(WorkflowRun.node_runs))
@@ -52,7 +52,12 @@ async def get_run(run_id: int, session: AsyncSession = Depends(get_session)) -> 
     ).scalar_one_or_none()
     if run is None:
         raise HTTPException(status_code=404, detail="run not found")
-    return run
+    from app.services.node_progress import project_run_progress
+
+    project = await session.get(Project, run.project_id)
+    if project is None:
+        return WorkflowRunDetail.model_validate(run)
+    return await project_run_progress(session, project, run)
 
 
 @router.post(

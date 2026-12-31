@@ -59,6 +59,7 @@ async def test_create_child_inherits_settings_not_content(
         gpt_text_overrides={"plan": "Текст для GPT родителя"},
         auto_mode=True,
         meta={
+            "source_mode": "plan",
             "canvas_graph": {"nodes": [{"id": "plan"}], "edges": []},
             "custom_prompts": {"plan": []},
             "mass_queue_topics": ["should-strip"],
@@ -94,6 +95,7 @@ async def test_create_child_inherits_settings_not_content(
     assert child.item_descriptions == []
     assert isinstance(child.meta, dict)
     assert child.meta.get("project_child_manual") is True
+    assert child.meta.get("source_mode") == "plan"
     assert child.meta.get("canvas_graph") == {"nodes": [{"id": "plan"}], "edges": []}
     assert child.meta.get("custom_prompts") == {"plan": []}
     assert "mass_queue_topics" not in child.meta

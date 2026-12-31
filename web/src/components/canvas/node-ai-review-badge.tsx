@@ -3,6 +3,7 @@
 import type { MouseEvent } from "react";
 import { Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 /** ИИ-проверка GPT — кружок справа от ноды (не сверху). */
 export function NodeAiReviewBadge({
@@ -12,6 +13,7 @@ export function NodeAiReviewBadge({
   onClick: (e: MouseEvent) => void;
   active?: boolean;
 }) {
+  const t = useT("canvas");
   return (
     <>
       <div
@@ -33,7 +35,7 @@ export function NodeAiReviewBadge({
             : "border-violet-400/50 bg-gradient-to-br from-violet-600/80 to-red-600/60 text-white shadow-violet-500/20",
         )}
         style={{ left: "calc(100% + 1.25rem)" }}
-        title="ИИ-проверка GPT — шаблоны, промт, запуск"
+        title={t("ИИ-проверка GPT — шаблоны, промт, запуск")}
       >
         <Sparkles className="h-4 w-4" />
       </button>

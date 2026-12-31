@@ -82,6 +82,13 @@ def _accepted_canvas_graph(patch_val: dict) -> dict:
     out = dict(patch_val)
     if not _canvas_node_count(out) and not out.get("saved_at"):
         out["saved_at"] = datetime.utcnow().isoformat(timespec="milliseconds") + "Z"
+    nodes = out.get("nodes")
+    if isinstance(nodes, list):
+        # холст сохраняет modelId локальной ручкой, минуя plan_model_change;
+        # старый бандл мог положить LLM-модель на image-ноду.
+        from app.services.node_edit import sanitize_media_node_models
+
+        sanitize_media_node_models(nodes)
     return out
 
 
@@ -159,13 +166,11 @@ def merge_project_meta(
             continue
         merged[key] = _merge_protected_bucket(base.get(key), patch.get(key))
     if "prompt_slot_variants" in patch or "canvas_graph" in patch:
-        # Инспектор узла пишет привязку промта патчем в `meta`, а не в
-        # `node.data.config`. Без переноса свежий выбор человека остался бы
-        # в старом месте, а чтение брало бы устаревший контейнер с узла —
-        # тот же дефект наизнанку. Перенос идёт только legacy → контейнер и
-        # только по узлам, у которых запись в бакете есть: конфиг из ниоткуда
-        # не появляется, а привязка скопированного узла (она едет в `data`,
-        # записи в бакете у неё нет) не затирается.
+        # Канон привязок промта — `meta.prompt_slot_variants`. Патч инспектора
+        # или автосохранение холста может принести legacy `config.promptSlots`
+        # в узлах; переносим его в мету (при конфликте побеждает мета) и
+        # снимаем с узлов, чтобы старый контейнер не дублировал и не перебивал
+        # свежий выбор (P0: потеря `style: warhamer` у n_hero_2).
         from app.services.node_config import sync_prompt_slots_into_graph
 
         sync_prompt_slots_into_graph(merged)

@@ -14,6 +14,7 @@ import httpx
 from loguru import logger
 
 from app.bots.outsee import GenerationResult
+from app.services.media_limiter import limit_project_media
 from app.settings import settings
 
 _GENERATE_PATH = "/v1/images/generations"
@@ -30,6 +31,7 @@ def _headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"}
 
 
+@limit_project_media
 async def generate_image(
     prompt: str,
     out_path: Path,

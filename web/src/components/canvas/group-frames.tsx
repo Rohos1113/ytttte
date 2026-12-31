@@ -16,6 +16,7 @@ import {
 import { toast } from "sonner";
 import type { PipelineNodeData } from "./pipeline-node";
 import { groupHue } from "@/lib/group-color";
+import { useT } from "@/i18n/provider";
 
 const PAD_X = 26;
 const PAD_TOP = 46;
@@ -34,6 +35,7 @@ interface GroupFrame {
 }
 
 export function GroupFrames() {
+  const t = useT("canvas");
   const nodes = useNodes<Node<PipelineNodeData>>();
   const { setNodes } = useReactFlow();
 
@@ -48,7 +50,9 @@ export function GroupFrames() {
         return { ...n, selected: inGroup };
       }),
     );
-    toast.message(`Группа «${title}»: выделено ${count} нод`);
+    toast.message(
+      t("Группа «{name}»: выделено {n} нод", { name: t(title), n: count }),
+    );
   };
 
   const frames = useMemo<GroupFrame[]>(() => {
@@ -121,16 +125,19 @@ export function GroupFrames() {
                 background: `hsl(${hue} 60% 16% / 0.75)`,
                 color: `hsl(${hue} 85% 82%)`,
               }}
-              title={`Импортированная группа «${f.title}» — клик выделяет все ноды группы`}
+              title={t("Импортированная группа «{name}» — клик выделяет все ноды группы", {
+                name: t(f.title),
+              })}
               onClick={() => selectGroup(f.gid, f.title)}
             >
               <span
                 className="inline-block h-1.5 w-1.5 shrink-0 rounded-full"
                 style={{ background: `hsl(${hue} 85% 65%)` }}
               />
-              <span className="truncate">{f.title}</span>
+              <span className="truncate">{t(f.title)}</span>
               <span className="shrink-0 opacity-60">
-                · группа{active ? ` · в работе: ${f.runningCount}` : ""}
+                {t("· группа")}
+                {active ? " · " + t("в работе: {n}", { n: f.runningCount }) : ""}
               </span>
             </button>
           </div>

@@ -32,17 +32,24 @@ export function queueAfterCoverageApply<
   );
 }
 
-/** Ключ операции: слот и инструкция различают два image_ai_change на одном кадре. */
+/** Ключ операции: слот, инструкция и режим рассуждения различают правки на одном кадре. */
 export function montageOpSelectKey(op: {
   type: string;
   frame_number: number;
   shot?: number | string;
+  shot_id?: string;
   slot?: string;
   instruction?: string;
+  reasoning?: boolean;
 }): string {
   const slot = op.slot || "";
   const instruction = String(op.instruction || "").trim();
-  return `${op.type}:${op.frame_number}:${op.shot ?? ""}:${slot}:${instruction}`;
+  const shotId = String(op.shot_id || "").trim();
+  const reasoning = op.reasoning ? ":reasoning" : "";
+  // shot_id дописываем только шотовым операциям — ключи кадровых не меняются.
+  return `${op.type}:${op.frame_number}:${op.shot ?? ""}:${slot}:${instruction}${
+    shotId ? `:${shotId}` : ""
+  }${reasoning}`;
 }
 
 /**

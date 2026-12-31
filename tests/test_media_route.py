@@ -48,6 +48,19 @@ def test_image_kie_ids_route_kie(monkeypatch) -> None:
     assert image_provider_for("qwen3_image") == "kie"
 
 
+def test_pay52_seedream55_and_nano3_route_pay52(monkeypatch) -> None:
+    monkeypatch.setenv("IMAGE_PROVIDER", "outsee")
+    from app.settings import settings
+
+    monkeypatch.setattr(settings, "pay52_seedream_key", "test-seedream")
+    monkeypatch.setattr(settings, "pay52_banana_key", "test-banana")
+    monkeypatch.setattr(settings, "image_provider", "outsee")
+    assert image_provider_for("seedream-5.5") == "pay52"
+    assert image_provider_for("seedream-5-5") == "pay52"
+    assert image_provider_for("gemini-nano-banana-3") == "pay52"
+    assert image_provider_for("nano-banana-3") == "pay52"
+
+
 def test_video_veo_outsee_kling_kie(monkeypatch) -> None:
     monkeypatch.setenv("VIDEO_PROVIDER", "outsee")
     import app.services.media_route as mr

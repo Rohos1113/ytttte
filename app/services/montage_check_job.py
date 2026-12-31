@@ -86,13 +86,12 @@ def spawn_image_check_job(
     *,
     frame_numbers: list[int] | None = None,
     scene: int | None = None,
-    check_only: bool = False,
 ) -> asyncio.Task[None]:
     prev = _tasks.get(project_id)
     if prev is not None and not prev.done():
         return prev
     task = asyncio.create_task(
-        _run_job(project_id, frame_numbers=frame_numbers, scene=scene, check_only=check_only),
+        _run_job(project_id, frame_numbers=frame_numbers, scene=scene),
         name=f"image-check-{project_id}",
     )
     _tasks[project_id] = task
@@ -109,7 +108,6 @@ async def _run_job(
     *,
     frame_numbers: list[int] | None,
     scene: int | None,
-    check_only: bool = False,
 ) -> None:
     await _set_job_retry(
         project_id,
@@ -134,7 +132,6 @@ async def _run_job(
             project_id,
             frame_numbers=frame_numbers,
             scene=scene,
-            check_only=check_only,
         )
         if result.get("cancelled"):
             status = "cancelled"

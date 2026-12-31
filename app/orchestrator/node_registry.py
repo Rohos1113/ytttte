@@ -24,6 +24,11 @@ HITL_NODE_TYPES: frozenset[str] = frozenset(
 # утверждение паспорта. Не шаги пайплайна: ProjectStatus не трогают.
 STYLE_AGENT_NODE_TYPES: frozenset[str] = frozenset({"style_extract", "hitl_style"})
 
+#: Canvas-only nodes with their own background runner (light images).  They are
+#: intentionally not ProjectStatus steps and not linear work nodes: the base
+#: Locations/Images stages stay untouched and these are run per node key.
+CANVAS_NODE_TYPES: frozenset[str] = frozenset({"locations_light", "images_light"})
+
 CONFIG_NODE_TYPES: frozenset[str] = frozenset({"topic", "storage"})
 # Нода-меню на канвасе (не шаг пайплайна). excel_feed — прозрачный вход.
 UI_MENU_NODE_TYPES: frozenset[str] = frozenset({"shot_menu"})

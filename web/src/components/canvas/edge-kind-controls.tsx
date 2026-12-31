@@ -17,6 +17,7 @@ import {
 } from "@/lib/gpt-operator";
 import { useCanvasActionsOptional } from "./canvas-actions-context";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/provider";
 
 function EdgeKindMarker({
   edge,
@@ -31,6 +32,7 @@ function EdgeKindMarker({
   onClose: () => void;
   onSelect: (edgeId: string, next: OperatorEdgeKind) => void;
 }) {
+  const t = useT("canvas");
   const source = useInternalNode(edge.source);
   const target = useInternalNode(edge.target);
   if (!source?.internals?.positionAbsolute || !target?.internals?.positionAbsolute) {
@@ -71,7 +73,7 @@ function EdgeKindMarker({
     >
       <button
         type="button"
-        title={current ? `${current.title}: ${current.hint}` : "Тип связи"}
+        title={current ? `${current.title}: ${current.hint}` : t("Тип связи")}
         className={cn(
           "nodrag nopan pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 rounded-full border px-2.5 py-1 text-[9px] font-semibold uppercase tracking-wide shadow-md backdrop-blur transition hover:scale-105",
           !isPassEdgeKind(kind) &&
@@ -100,7 +102,7 @@ function EdgeKindMarker({
           <div className="rounded-xl border border-white/15 bg-gradient-to-b from-[hsl(240_10%_10%/0.98)] to-[hsl(240_12%_6%/0.99)] p-2 shadow-2xl shadow-black/70 backdrop-blur-xl">
             <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
               <span className="text-[9px] font-semibold uppercase tracking-widest text-amber-400/90">
-                Тип связи
+                {t("Тип связи")}
               </span>
               <button
                 type="button"
@@ -109,7 +111,7 @@ function EdgeKindMarker({
                   e.stopPropagation();
                   onClose();
                 }}
-                title="Закрыть"
+                title={t("Закрыть")}
               >
                 <X className="h-3 w-3" />
               </button>
@@ -175,6 +177,7 @@ export function EdgeKindControls({
   edges: Edge[];
   onEdgesLocal: (updater: (prev: Edge[]) => Edge[]) => void;
 }) {
+  const t = useT("canvas");
   const actions = useCanvasActionsOptional();
   const qc = useQueryClient();
   const [openEdgeId, setOpenEdgeId] = useState<string | null>(null);
@@ -216,7 +219,11 @@ export function EdgeKindControls({
         window.dispatchEvent(new CustomEvent("canvas-save-workflow"));
       }, 40);
       const opt = EDGE_KIND_OPTIONS.find((o) => o.value === next);
-      toast.message(opt ? `${opt.title}: ${opt.hint}` : `Связь: ${edgeKindLabel(next)}`);
+      toast.message(
+        opt
+          ? `${opt.title}: ${opt.hint}`
+          : t("Связь: {label}", { label: edgeKindLabel(next) }),
+      );
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
     }
