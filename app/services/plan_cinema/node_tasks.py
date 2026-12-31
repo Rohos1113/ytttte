@@ -215,7 +215,7 @@ def compile_from_report(report: Mapping[str, Any]) -> list[dict[str, Any]]:
         if kind not in FOCUS_KINDS:
             continue
         scenes = _scenes(problem)
-        key = (kind, str(problem.get("код") or ""), tuple(scenes), _problem_instruction(problem))
+        key: tuple[Any, ...] = (kind, str(problem.get("код") or ""), tuple(scenes), _problem_instruction(problem))
         if key in seen:
             continue
         seen.add(key)

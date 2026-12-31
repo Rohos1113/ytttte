@@ -227,9 +227,15 @@ async def run(
 
     # Архив прежнего разбиения по плану (1000xx) не озвучиваем.
     frames = live_frames(
-        (await session.execute(select(Frame).where(Frame.project_id == project.id).order_by(Frame.number)))
-        .scalars()
-        .all()
+        list(
+            (
+                await session.execute(
+                    select(Frame).where(Frame.project_id == project.id).order_by(Frame.number)
+                )
+            )
+            .scalars()
+            .all()
+        )
     )
     if not frames:
         raise RuntimeError("нет кадров")

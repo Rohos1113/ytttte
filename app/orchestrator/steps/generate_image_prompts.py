@@ -74,16 +74,18 @@ async def _reload_frames(session: AsyncSession, project_id: int) -> list[Frame]:
     from app.services.db_v2 import live_frames
 
     return live_frames(
-        (
-            await session.execute(
-                select(Frame)
-                .where(Frame.project_id == project_id)
-                .order_by(Frame.number)
-                .execution_options(populate_existing=True)
+        list(
+            (
+                await session.execute(
+                    select(Frame)
+                    .where(Frame.project_id == project_id)
+                    .order_by(Frame.number)
+                    .execution_options(populate_existing=True)
+                )
             )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
     )
 
 

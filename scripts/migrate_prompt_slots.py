@@ -127,7 +127,6 @@ def plan_project(project_id: int, title: str, meta: dict[str, Any]) -> ProjectPl
     ids_before, edges_before, edges_list_before = _graph_shape(graph)
     plan.nodes_before = len(ids_before)
     plan.edges_before = edges_before
-    nodes = graph.get("nodes") if isinstance(graph.get("nodes"), list) else []
 
     new_meta = copy.deepcopy(meta)
     new_graph = _graph_of(new_meta)

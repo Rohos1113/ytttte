@@ -50,7 +50,7 @@ async def load_batched_spatial_plan(
         saved = json.loads(map_path.read_text(encoding="utf-8"))
         if not isinstance(saved, dict) or saved.get("source_key") != source_key:
             raise RuntimeError("Источники карты локаций изменились или кэш повреждён")
-        mapping = saved.get("mapping")
+        mapping: Any = saved.get("mapping")
         issues = _mapping_errors(mapping, required)
         if issues:
             raise RuntimeError("Повреждена сохранённая карта локаций: " + str(issues))
@@ -108,8 +108,9 @@ async def load_batched_spatial_plan(
     failures = [answer for answer in answers if isinstance(answer, BaseException)]
     if failures:
         raise RuntimeError("Не все паспорта готовы: " + "; ".join(str(exc) for exc in failures))
+    results = [answer for answer in answers if not isinstance(answer, BaseException)]
     merged: dict[str, Any] = {"locations": {}, "scenes": {}}
-    for _, fragment in answers:
+    for _, fragment in results:
         merged["locations"].update(fragment["locations"])
         merged["scenes"].update(fragment["scenes"])
     issues = plan_problems(merged, scenes)

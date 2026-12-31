@@ -100,7 +100,7 @@ async def _load_child_backgrounds(session: Any, project: Any) -> list[dict[str, 
             record_no = record.get("номер")
             # Per-scene attrs know their real frame number; the artifact fallback
             # carries scene numbers in its keys (``number == 0`` here).
-            scene_no = int(number) if number else (int(record_no) if str(record_no).isdecimal() else 0)
+            scene_no = int(number) if number else (int(record_no or 0) if str(record_no).isdecimal() else 0)
             record_root = str(record.get("код_локации") or "").strip() or _scene_root_code(record, attrs)
             normalized = child_backgrounds_from_payload({"сцены": [record]})
             declared = {str(row["code"]) for row in normalized}
@@ -849,6 +849,8 @@ async def render_missing(
                 row = progress["items"][code]
                 try:
                     made, info = task.result()
+                    if spec is None:
+                        raise RuntimeError(f"Локация {code}: спецификация не подготовлена")
                     # No worker accesses the session/project publication fields.
                     # Refresh metadata before merging the generated location only.
                     project.meta = await _latest_meta(session, project)

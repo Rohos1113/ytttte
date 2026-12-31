@@ -450,7 +450,7 @@ async def legacy_backgrounds(project: Any, node_key: str, master: str, built: di
     with progress_root("0"):
         replies = await adaptive_ordered_batches(units, call=call,
             checkpoint_dir=_folder(project, node_key, "backgrounds"), identity=_identity(project, node_key, master))
-    cards = []
+    cards: list[dict[str, Any]] = []
     for reply in replies:
         for card in reply:
             cards.append({**card, "id": f"f{len(cards) + 1:02d}"})
@@ -518,9 +518,9 @@ async def backgrounds_v2(session: Any, project: Any, *, node_key: str, master: s
                 raise ValueError("Фоны: неоднозначные коды каталога исходных референсов")
     try:
         committed, archived = await bg._publish(session, project, jobs, answers, apply, partial=scene_numbers is not None)
-        codes = {row["фон"] for row in committed}
+        committed_codes = {row["фон"] for row in committed}
         artifact = apply.save_artifact(project, node_key, "backgrounds-v2.json", {
-            "version": 2, "локации": [row for row in previous if row["фон"] not in codes] + committed,
+            "version": 2, "локации": [row for row in previous if row["фон"] not in committed_codes] + committed,
             "изображения": "не генерировались; старые PNG сохранены и не назначены новым кодам",
             "архивировано_старых_карточек": archived})
         await session.commit()

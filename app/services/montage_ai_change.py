@@ -508,7 +508,7 @@ async def rewrite_prompt_via_gpt(
                 system=system,
                 auto_pack=False,
                 # A one-shot text rewrite must not infer the img_pr batch JSON contract.
-                **({"treat_txt_as_prompt": False} if rewrite_mode == "free_describe" else {}),
+                treat_txt_as_prompt=rewrite_mode != "free_describe",
             )
     cleaned = strip_ai_change_reply(raw, label=op_label)
     if rewrite_mode != "free_describe":

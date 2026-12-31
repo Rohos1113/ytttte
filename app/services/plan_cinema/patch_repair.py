@@ -52,6 +52,19 @@ def _clean(value: Any) -> str:
     return str(value or "").strip()
 
 
+def _int_field(op: dict[str, Any], key: str) -> int:
+    """Числовое поле операции; отсутствие или нечисловое значение — PatchError."""
+    raw = op.get(key)
+    if raw is None:
+        raise PatchError(f"операция {op.get('op')!r}: не указано поле {key!r}")
+    try:
+        return int(raw)
+    except (TypeError, ValueError) as exc:
+        raise PatchError(
+            f"операция {op.get('op')!r}: поле {key!r} должно быть числом"
+        ) from exc
+
+
 def _frame_label(number: int) -> str:
     return f"сцена {int(number)}"
 
@@ -184,7 +197,7 @@ async def _op_character_fields_set(
 async def _op_scene_character_add(
     session: AsyncSession, project: Project, op: dict[str, Any]
 ) -> dict[str, Any]:
-    number = int(op.get("scene"))
+    number = _int_field(op, "scene")
     code = _clean(op.get("code"))
     if await _character(session, project, code) is None:
         raise PatchError(f"сцена {number}: персонаж {code} не заведён")
@@ -256,7 +269,7 @@ async def _op_item_add(
 async def _op_scene_item_add(
     session: AsyncSession, project: Project, op: dict[str, Any]
 ) -> dict[str, Any]:
-    number = int(op.get("scene"))
+    number = _int_field(op, "scene")
     name = _clean(op.get("name"))
     if not name:
         raise PatchError(f"сцена {number}: пустое имя предмета")
@@ -281,7 +294,7 @@ async def _op_shot_appearance_set(
     Меняется только ``пространство.initial[base].appearance``; остальные
     поля кадра не перегенерируются.
     """
-    number = int(op.get("scene"))
+    number = _int_field(op, "scene")
     frame = await _frame(session, project, number)
     ids = {str(x).strip() for x in (op.get("shot_ids") or []) if str(x).strip()}
     mappings = op.get("mappings") or []
@@ -329,7 +342,7 @@ async def _op_shot_appearance_set(
 async def _op_shot_appearance_change_add(
     session: AsyncSession, project: Project, op: dict[str, Any]
 ) -> dict[str, Any]:
-    number = int(op.get("scene"))
+    number = _int_field(op, "scene")
     sid = _clean(op.get("shot_id"))
     entity = _clean(op.get("entity"))
     before = _clean(op.get("from"))
@@ -395,8 +408,8 @@ def _logic_unit(attrs: dict[str, Any], order: int) -> dict[str, Any]:
 async def _op_logic_unit_text_edit(
     session: AsyncSession, project: Project, op: dict[str, Any]
 ) -> dict[str, Any]:
-    number = int(op.get("scene"))
-    order = int(op.get("order"))
+    number = _int_field(op, "scene")
+    order = _int_field(op, "order")
     field = _clean(op.get("field")) or "что_делает"
     mode = _clean(op.get("mode")) or "append"
     text = _clean(op.get("text"))
@@ -446,8 +459,8 @@ async def _op_logic_unit_text_edit(
 async def _op_logic_unit_fields_set(
     session: AsyncSession, project: Project, op: dict[str, Any]
 ) -> dict[str, Any]:
-    number = int(op.get("scene"))
-    order = int(op.get("order"))
+    number = _int_field(op, "scene")
+    order = _int_field(op, "order")
     fields = op.get("fields") or {}
     if not isinstance(fields, dict) or not fields:
         raise PatchError(f"сцена {number}: пустые поля звена")
@@ -470,8 +483,8 @@ async def _op_logic_unit_fields_set(
 async def _op_logic_unit_items_add(
     session: AsyncSession, project: Project, op: dict[str, Any]
 ) -> dict[str, Any]:
-    number = int(op.get("scene"))
-    order = int(op.get("order"))
+    number = _int_field(op, "scene")
+    order = _int_field(op, "order")
     raw_items = op.get("items") or []
     if not isinstance(raw_items, list) or not raw_items:
         raise PatchError(f"сцена {number}, звено {order}: пустой список предметов")
@@ -508,7 +521,7 @@ async def _op_logic_unit_items_add(
 async def _op_scene_speech_set(
     session: AsyncSession, project: Project, op: dict[str, Any]
 ) -> dict[str, Any]:
-    number = int(op.get("scene"))
+    number = _int_field(op, "scene")
     speech = op.get("speech")
     if not isinstance(speech, dict):
         raise PatchError(f"сцена {number}: речь должна быть объектом")
@@ -550,7 +563,7 @@ def _space_target_cards(
 async def _op_space_participant_code_set(
     session: AsyncSession, project: Project, op: dict[str, Any]
 ) -> dict[str, Any]:
-    number = int(op.get("scene"))
+    number = _int_field(op, "scene")
     names = {_clean(x) for x in (op.get("names") or []) if _clean(x)}
     code = _clean(op.get("code"))
     if not names or not code:
@@ -583,7 +596,7 @@ async def _op_space_participant_code_set(
 async def _op_space_participant_add(
     session: AsyncSession, project: Project, op: dict[str, Any]
 ) -> dict[str, Any]:
-    number = int(op.get("scene"))
+    number = _int_field(op, "scene")
     orders = [int(x) for x in (op.get("orders") or [])]
     participant = op.get("participant") or {}
     if not isinstance(participant, dict) or not _clean(participant.get("код")):
@@ -624,7 +637,7 @@ async def _op_space_participant_add(
 async def _op_space_participant_fields_set(
     session: AsyncSession, project: Project, op: dict[str, Any]
 ) -> dict[str, Any]:
-    number = int(op.get("scene"))
+    number = _int_field(op, "scene")
     orders = [int(x) for x in (op.get("orders") or [])]
     side = _clean(op.get("side")) or "both"
     code = _clean(op.get("code"))
@@ -672,7 +685,7 @@ async def _op_space_participant_fields_set(
 async def _op_space_item_add(
     session: AsyncSession, project: Project, op: dict[str, Any]
 ) -> dict[str, Any]:
-    number = int(op.get("scene"))
+    number = _int_field(op, "scene")
     orders = [int(x) for x in (op.get("orders") or [])]
     items = op.get("items") or []
     if not isinstance(items, list) or not items:
@@ -715,7 +728,7 @@ async def _op_space_item_add(
 async def _op_shot_text_append(
     session: AsyncSession, project: Project, op: dict[str, Any]
 ) -> dict[str, Any]:
-    number = int(op.get("scene"))
+    number = _int_field(op, "scene")
     ids = {_clean(x) for x in (op.get("shot_ids") or []) if _clean(x)}
     field = _clean(op.get("field")) or "действие"
     text = _clean(op.get("text"))
@@ -750,7 +763,7 @@ async def _op_shot_text_append(
 async def _op_shot_item_add(
     session: AsyncSession, project: Project, op: dict[str, Any]
 ) -> dict[str, Any]:
-    number = int(op.get("scene"))
+    number = _int_field(op, "scene")
     ids = {_clean(x) for x in (op.get("shot_ids") or []) if _clean(x)}
     codes = [_clean(x) for x in (op.get("codes") or []) if _clean(x)]
     if not codes:
@@ -786,7 +799,7 @@ async def _op_shot_item_add(
 async def _op_shot_fields_set(
     session: AsyncSession, project: Project, op: dict[str, Any]
 ) -> dict[str, Any]:
-    number = int(op.get("scene"))
+    number = _int_field(op, "scene")
     sid = _clean(op.get("shot_id"))
     fields = op.get("fields") or {}
     if not sid or not isinstance(fields, dict) or not fields:
@@ -815,7 +828,7 @@ async def _op_shot_fields_set(
 async def _op_scene_text_add(
     session: AsyncSession, project: Project, op: dict[str, Any]
 ) -> dict[str, Any]:
-    number = int(op.get("scene"))
+    number = _int_field(op, "scene")
     addition = _clean(op.get("text"))
     if not addition:
         raise PatchError(f"сцена {number}: пустая текстовая правка")
@@ -850,7 +863,7 @@ async def _op_scene_text_add(
 async def _op_scene_text_replace(
     session: AsyncSession, project: Project, op: dict[str, Any]
 ) -> dict[str, Any]:
-    number = int(op.get("scene"))
+    number = _int_field(op, "scene")
     old = _clean(op.get("old"))
     new = _clean(op.get("new"))
     if not old:
@@ -876,7 +889,7 @@ async def _op_scene_text_replace(
 async def _op_scene_field_set(
     session: AsyncSession, project: Project, op: dict[str, Any]
 ) -> dict[str, Any]:
-    number = int(op.get("scene"))
+    number = _int_field(op, "scene")
     fields = op.get("fields") or {}
     if not isinstance(fields, dict) or not fields:
         raise PatchError(f"сцена {number}: пустые поля сцены")
@@ -924,7 +937,7 @@ async def _op_item_frames_add(
 async def _op_shot_text_replace(
     session: AsyncSession, project: Project, op: dict[str, Any]
 ) -> dict[str, Any]:
-    number = int(op.get("scene"))
+    number = _int_field(op, "scene")
     ids = {_clean(x) for x in (op.get("shot_ids") or []) if _clean(x)}
     field = _clean(op.get("field")) or "действие"
     old = _clean(op.get("old"))
@@ -967,7 +980,7 @@ async def _op_shot_text_replace(
 async def _op_shot_camera_code_add(
     session: AsyncSession, project: Project, op: dict[str, Any]
 ) -> dict[str, Any]:
-    number = int(op.get("scene"))
+    number = _int_field(op, "scene")
     ids = {_clean(x) for x in (op.get("shot_ids") or []) if _clean(x)}
     code = _clean(op.get("code"))
     if not ids or not code:
@@ -1021,7 +1034,7 @@ async def _op_shot_camera_code_add(
 async def _op_shot_drop_code(
     session: AsyncSession, project: Project, op: dict[str, Any]
 ) -> dict[str, Any]:
-    number = int(op.get("scene"))
+    number = _int_field(op, "scene")
     ids = {_clean(x) for x in (op.get("shot_ids") or []) if _clean(x)}
     codes = {_clean(x) for x in (op.get("codes") or []) if _clean(x)}
     if not codes:
@@ -1165,11 +1178,11 @@ async def apply_manifest(
             before_scene_casts: dict[int, list[str]] = {}
             before_scene_items: dict[int, list[str]] = {}
             if name == "scene_character_add":
-                num = int(op.get("scene"))
+                num = _int_field(op, "scene")
                 fr = await _frame(session, project, num)
                 before_scene_casts[num] = list((fr.attrs or {}).get("персонажи") or [])
             if name == "scene_item_add":
-                num = int(op.get("scene"))
+                num = _int_field(op, "scene")
                 fr = await _frame(session, project, num)
                 before_scene_items[num] = list((fr.attrs or {}).get("предметы") or [])
             result = await func(session, project, op)
@@ -1207,7 +1220,9 @@ async def verify_manifest(
     frames: dict[int, dict[str, Any]] = {}
     entities: dict[tuple[str, str], Entity] = {}
 
-    async def frame(number: int) -> dict[str, Any] | None:
+    async def frame(number: int | None) -> dict[str, Any] | None:
+        if number is None:
+            raise PatchError("в операции не указан номер сцены")
         if number not in frames:
             row = await _frame(session, project, number)
             frames[number] = dict(row.attrs or {})
@@ -1234,7 +1249,7 @@ async def verify_manifest(
             if not isinstance(op, dict):
                 continue
             kind = _clean(op.get("op"))
-            scene = int(op.get("scene")) if op.get("scene") is not None else None
+            scene = _int_field(op, "scene") if op.get("scene") is not None else None
             if kind == "character_add":
                 code = _clean(op.get("code"))
                 ent = await entity("character", code)
@@ -1402,7 +1417,7 @@ async def verify_manifest(
                 if data is None:
                     problems.append(f"{patch.get('id')}: сцена {scene} не найдена")
                     continue
-                order = int(op.get("order"))
+                order = _int_field(op, "order")
                 try:
                     unit = _logic_unit(data, order)
                 except PatchError:
@@ -1513,12 +1528,17 @@ async def verify_manifest(
                 "shot_item_add",
                 "shot_fields_set",
             ):
+                if scene is None:
+                    problems.append(
+                        f"{patch.get('id')}: операция {kind} без номера сцены"
+                    )
+                    continue
                 data = await frame(scene)
                 if data is None:
                     problems.append(f"{patch.get('id')}: сцена {scene} не найдена")
                     continue
                 if kind == "logic_unit_text_edit":
-                    order = int(op.get("order"))
+                    order = _int_field(op, "order")
                     field = _clean(op.get("field")) or "что_делает"
                     try:
                         unit = _logic_unit(data, order)
@@ -1538,7 +1558,7 @@ async def verify_manifest(
                             f"{patch.get('id')}: звено {order}.{field} текст не сохранён"
                         )
                 elif kind == "logic_unit_fields_set":
-                    order = int(op.get("order"))
+                    order = _int_field(op, "order")
                     try:
                         unit = _logic_unit(data, order)
                     except PatchError:
@@ -1653,14 +1673,16 @@ async def verify_manifest(
                             )
                 elif kind == "shot_item_add":
                     ids = {_clean(x) for x in (op.get("shot_ids") or []) if _clean(x)}
-                    codes = [_clean(x) for x in (op.get("codes") or []) if _clean(x)]
+                    item_codes = [
+                        _clean(x) for x in (op.get("codes") or []) if _clean(x)
+                    ]
                     for shot in data.get("кадры") or []:
                         if not isinstance(shot, dict):
                             continue
                         if ids and _clean(shot.get("id")) not in ids:
                             continue
                         items = shot.get("предметы") or []
-                        for code in codes:
+                        for code in item_codes:
                             if code not in items:
                                 problems.append(
                                     f"{patch.get('id')}: {shot.get('id')} не содержит предмет {code}"

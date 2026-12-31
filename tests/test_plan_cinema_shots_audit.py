@@ -184,10 +184,6 @@ def test_variant_changes_are_removed_when_shot_uses_base_code():
 
 
 def test_continuous_transition_is_added_when_camera_already_moves():
-    cards = [
-        _card(1, [_person()], [], [_person()], [], "Лоргар идёт."),
-        _card(2, [_person()], [], [_person()], [], "Лоргар продолжает идти."),
-    ]
     shots = [
         _shot("S1-K1", [1], action="Лоргар идёт.", movement="Сопровождение: камера движется за Лоргаром."),
         _shot("S1-K2", [2], action="Лоргар продолжает идти.", movement="Сопровождение: камера движется за Лоргаром."),

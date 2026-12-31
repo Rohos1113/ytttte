@@ -95,9 +95,9 @@ async def load_spatial_plan(
         if not isinstance(saved, dict):
             raise RuntimeError("Повреждён сохранённый пространственный план: требуется объект")
         if saved.get("source_key") == source_key:
-            issues = plan_problems(saved.get("plan"), scenes)
-            if issues:
-                raise RuntimeError("Повреждён сохранённый пространственный план: " + str(issues))
+            saved_issues = plan_problems(saved.get("plan"), scenes)
+            if saved_issues:
+                raise RuntimeError("Повреждён сохранённый пространственный план: " + str(saved_issues))
             return saved["plan"]
         # Сцены/реестр изменились: паспорт устарел. Не отказываем — сохраняем
         # прежнюю версию рядом как архив и строим новую по текущим источникам.

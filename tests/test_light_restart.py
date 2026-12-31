@@ -65,7 +65,7 @@ async def test_only_force_restart_invalidates_profiles(setup, force_wipe, calls)
         "excel_gpt",
         node_key=KEY,
         skip_queue_guard=True,
-        explicit_ui_start=True if force_wipe is not None else False,
+        explicit_ui_start=force_wipe is not None,
         force_wipe=force_wipe,
     )
     assert invalidate.call_count == calls

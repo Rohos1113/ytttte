@@ -20,6 +20,7 @@ import asyncio
 import hashlib
 import os
 import re
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -659,7 +660,7 @@ def _v2_phase_units(cards: list[tuple[int, dict[str, Any]]], frames: list[Any]) 
             phases.append("end")
         for phase in phases:
             unit_id = end_shot_id(shot_id) if phase == "end" else shot_id
-            unit = {
+            unit: dict[str, Any] = {
                 "frame_number": frame_number,
                 "card": card,
                 "shot_id": shot_id,
@@ -673,10 +674,11 @@ def _v2_phase_units(cards: list[tuple[int, dict[str, Any]]], frames: list[Any]) 
     for unit in units:
         by_frame.setdefault(unit["frame_number"], []).append(unit)
     for frame in frames:
-        frame_units = by_frame.get(getattr(frame, "number", None), [])
+        frame_no = getattr(frame, "number", None)
+        frame_units = by_frame.get(frame_no, []) if isinstance(frame_no, int) else []
         if not frame_units:
             continue
-        scene_cards = [
+        scene_cards: list[Mapping[str, Any]] = [
             card for card in (getattr(frame, "attrs", None) or {}).get("кадры", [])
             if isinstance(card, dict) and card.get("активен") is not False
         ]

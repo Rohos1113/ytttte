@@ -43,7 +43,8 @@ def _changes_match_previous(changes: list[Any], prev_state: Mapping[str, Any] | 
     """Проверить, что «было» из changes действительно про прошлый кадр-референс."""
     if not isinstance(prev_state, Mapping):
         return False
-    prev_data = prev_state.get("shot_data") if isinstance(prev_state.get("shot_data"), Mapping) else prev_state
+    raw_data = prev_state.get("shot_data")
+    prev_data: Mapping[str, Any] = raw_data if isinstance(raw_data, Mapping) else prev_state
     prev_text = _plain(
         " ".join(
             _plain(prev_data.get(key))
@@ -101,11 +102,15 @@ def _actual_change_lines(prev_state: Mapping[str, Any] | None, state: Mapping[st
     коды людей вне рамки из прошлого кадра.
     """
     prev_state = prev_state if isinstance(prev_state, Mapping) else {}
-    prev_data = prev_state.get("shot_data") if isinstance(prev_state.get("shot_data"), Mapping) else {}
-    cur_data = state.get("shot_data") if isinstance(state.get("shot_data"), Mapping) else {}
+    raw_prev_data = prev_state.get("shot_data")
+    prev_data: Mapping[str, Any] = raw_prev_data if isinstance(raw_prev_data, Mapping) else {}
+    raw_cur_data = state.get("shot_data")
+    cur_data: Mapping[str, Any] = raw_cur_data if isinstance(raw_cur_data, Mapping) else {}
     out: list[str] = []
-    prev_cam = prev_data.get("камера") if isinstance(prev_data.get("камера"), Mapping) else {}
-    cur_cam = cur_data.get("камера") if isinstance(cur_data.get("камера"), Mapping) else {}
+    raw_prev_cam = prev_data.get("камера")
+    prev_cam: Mapping[str, Any] = raw_prev_cam if isinstance(raw_prev_cam, Mapping) else {}
+    raw_cur_cam = cur_data.get("камера")
+    cur_cam: Mapping[str, Any] = raw_cur_cam if isinstance(raw_cur_cam, Mapping) else {}
     for key, label in (("план", "План"), ("ракурс", "Ракурс")):
         before, after = prev_cam.get(key), cur_cam.get(key)
         if _plain(before) == _plain(after):
@@ -215,7 +220,8 @@ def _build_reference_descriptions(
 ) -> list[str]:
     characters = characters if isinstance(characters, Mapping) else {}
     props = props if isinstance(props, Mapping) else {}
-    visible = state.get("visible_characters") if isinstance(state.get("visible_characters"), list) else []
+    raw_visible = state.get("visible_characters")
+    visible: list[Any] = raw_visible if isinstance(raw_visible, list) else []
     out: list[str] = []
     location = "Image 1 — локация целиком: полный исходный лист"
     upper = re.search(r"На верхнем изображении взгляд направлен на ([^:.;]+)", orientation)
@@ -231,7 +237,8 @@ def _build_reference_descriptions(
         code = str(person.get("code") or "").strip()
         if not code:
             continue
-        character = characters.get(code) if isinstance(characters.get(code), Mapping) else {}
+        raw_character = characters.get(code)
+        character: Mapping[str, Any] = raw_character if isinstance(raw_character, Mapping) else {}
         name = str(character.get("имя") or code)
         bits: list[str] = []
         look = str(character.get("внешность") or "").strip().rstrip(".")
@@ -253,7 +260,8 @@ def _build_reference_descriptions(
         if item_code and item_code not in seen_items:
             seen_items.append(item_code)
     for item_code in seen_items:
-        item = props.get(item_code) if isinstance(props.get(item_code), Mapping) else {}
+        raw_item = props.get(item_code)
+        item: Mapping[str, Any] = raw_item if isinstance(raw_item, Mapping) else {}
         name = str(item.get("имя") or item_code)
         description = str(item.get("описание") or "").strip().rstrip(".")
         desc = f"Image {index} — предмет {item_code} «{name}»"
@@ -261,8 +269,10 @@ def _build_reference_descriptions(
         out.append(desc)
         index += 1
     if isinstance(previous, Mapping) and str(previous.get("name") or "").strip():
-        data = state.get("shot_data") if isinstance(state.get("shot_data"), Mapping) else {}
-        chain = data.get("reference_chain") if isinstance(data.get("reference_chain"), Mapping) else {}
+        raw_data = state.get("shot_data")
+        data: Mapping[str, Any] = raw_data if isinstance(raw_data, Mapping) else {}
+        raw_chain = data.get("reference_chain")
+        chain: Mapping[str, Any] = raw_chain if isinstance(raw_chain, Mapping) else {}
         role = _previous_role(chain, previous, card)
         prev_data = previous_state.get("shot_data") if isinstance(previous_state, Mapping) else {}
         prev_data = prev_data if isinstance(prev_data, Mapping) else {}
@@ -273,8 +283,9 @@ def _build_reference_descriptions(
             code = str(person.get("code") or "").strip()
             if not code:
                 continue
-            character = characters.get(code) if isinstance(characters.get(code), Mapping) else {}
-            name = str(character.get("имя") or code)
+            raw_character = characters.get(code)
+            prev_character: Mapping[str, Any] = raw_character if isinstance(raw_character, Mapping) else {}
+            name = str(prev_character.get("имя") or code)
             who = _entity_fact(prev_data.get("кто_где"), code)
             pose = _entity_fact(prev_data.get("позы"), code)
             bits = [f"положение: {who}"] if who else []
@@ -323,8 +334,10 @@ def _phase_prompt(
     if direction:
         orientation = orientation.replace(" Направление камеры этого кадра из Шота: " + direction, "")
 
-    chain = data.get("reference_chain") if isinstance(data.get("reference_chain"), Mapping) else {}
-    previous = chain.get("previous") if isinstance(chain.get("previous"), Mapping) else None
+    raw_chain = data.get("reference_chain")
+    chain: Mapping[str, Any] = raw_chain if isinstance(raw_chain, Mapping) else {}
+    raw_previous = chain.get("previous")
+    previous = raw_previous if isinstance(raw_previous, Mapping) else None
     visible = state.get("visible_characters") or []
     characters = characters if isinstance(characters, Mapping) else {}
     props = props if isinstance(props, Mapping) else {}
@@ -363,7 +376,8 @@ def _phase_prompt(
             if not isinstance(person, Mapping):
                 continue
             code = str(person.get("code") or "").strip()
-            character = characters.get(code) if isinstance(characters.get(code), Mapping) else {}
+            raw_character = characters.get(code)
+            character: Mapping[str, Any] = raw_character if isinstance(raw_character, Mapping) else {}
             name = str(character.get("имя") or "имя не задано")
             lines.append(f"{code} — {name}")
             size = str(character.get("размер") or "").strip()
@@ -557,7 +571,7 @@ async def run_prompts(session: Any, project: Any, *, node_key: str) -> Any:
         begin_roots(progress_total)
 
     prepared = []
-    skipped_ids = []
+    skipped_ids: list[Any] = []
 
     def accept_frame_progress(frame: Any, original: dict[str, Any]) -> None:
         for card in (original.get("кадры") or []):
@@ -578,7 +592,8 @@ async def run_prompts(session: Any, project: Any, *, node_key: str) -> Any:
         # compile_cards already clones in production; the copy keeps mocked or
         # caller-supplied compilers from being mutated by chain metadata.
         compiled = copy.deepcopy(compiled)
-        chain = build_scene_chain(compiled)
+        cards_for_chain: list[Mapping[str, Any]] = list(compiled)
+        chain = build_scene_chain(cards_for_chain)
         for card in compiled:
             contract = card.get("image_prompt") or {}
             for phase in ("start", "end"):
@@ -680,7 +695,9 @@ async def run_prompts(session: Any, project: Any, *, node_key: str) -> Any:
             return default_location
 
         for card in compiled:
-            present = next((row for row in current.get("кадры", []) if row.get("id") == card["id"]), {})
+            present: dict[str, Any] = next(
+                (row for row in current.get("кадры", []) if row.get("id") == card["id"]), {}
+            )
             code = str(present.get("фон_код") or card.get("фон_код") or "").strip()
             card_location = location_for(present, code)
             if source_fingerprint(present, current, fresh_characters, card_location) != card["image_prompt"]["source_fingerprint"]:

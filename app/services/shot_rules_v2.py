@@ -487,8 +487,8 @@ def validate(
         если передана, в каждом непустом промте ищется блок, иначе — ``R-STYLE-DRIFT``.
     :return: список нарушений, отсортированный по сцене, порядку кадров, коду.
     """
-    scene_list = [scene for scene in (scenes or []) if isinstance(scene, Mapping)]
-    shot_list = [shot for shot in (shots or []) if isinstance(shot, Mapping)]
+    scene_list: list[Mapping[str, Any]] = [scene for scene in (scenes or []) if isinstance(scene, Mapping)]
+    shot_list: list[Mapping[str, Any]] = [shot for shot in (shots or []) if isinstance(shot, Mapping)]
 
     scene_order: dict[str, int] = {}
     scene_by_key: dict[str, Mapping[str, Any]] = {}
@@ -546,8 +546,8 @@ def validate(
     for key in ordered_keys:
         scene_position_value = scene_position[key]
         items = grouped.get(key, [])
-        scene = scene_by_key.get(key)
-        scene_id = _text(scene.get("id")) if scene is not None else key
+        scene_item = scene_by_key.get(key)
+        scene_id = _text(scene_item.get("id")) if scene_item is not None else key
         active = [(position, shot) for position, shot in items if is_active_shot(shot)]
 
         for _, shot in items:
@@ -563,7 +563,7 @@ def validate(
                         shot_pos,
                         shot_id=shot_id,
                         scene_id=scene_id,
-                        detail="пустое обязательное поле: %s" % field,
+                        detail=f"пустое обязательное поле: {field}",
                     )
 
             # --- enum ---
@@ -576,7 +576,7 @@ def validate(
                         shot_pos,
                         shot_id=shot_id,
                         scene_id=scene_id,
-                        detail="план «%s» не из канона" % _text(shot.get("план")),
+                        detail=f"план «{_text(shot.get('план'))}» не из канона",
                     )
             if "ракурс" in shot:
                 canonical = _canon_value(shot.get("ракурс"), ANGLE_CANON, normalize_angle)
@@ -587,7 +587,7 @@ def validate(
                         shot_pos,
                         shot_id=shot_id,
                         scene_id=scene_id,
-                        detail="ракурс «%s» не из канона" % _text(shot.get("ракурс")),
+                        detail=f"ракурс «{_text(shot.get('ракурс'))}» не из канона",
                     )
             if not _blank(shot.get("высота")):
                 canonical = _canon_value(shot.get("высота"), HEIGHT_CANON, normalize_height)
@@ -598,7 +598,7 @@ def validate(
                         shot_pos,
                         shot_id=shot_id,
                         scene_id=scene_id,
-                        detail="высота «%s» не из канона" % _text(shot.get("высота")),
+                        detail=f"высота «{_text(shot.get('высота'))}» не из канона",
                     )
             if not _blank(shot.get("объект")):
                 canonical = _canon_value(shot.get("объект"), OBJECT_CANON, _normalize_object)
@@ -609,7 +609,7 @@ def validate(
                         shot_pos,
                         shot_id=shot_id,
                         scene_id=scene_id,
-                        detail="объект «%s» не из канона" % _text(shot.get("объект")),
+                        detail=f"объект «{_text(shot.get('объект'))}» не из канона",
                     )
             if not _blank(shot.get("шаблон")):
                 canonical = _canon_value(shot.get("шаблон"), TEMPLATE_CANON, normalize_template)
@@ -620,7 +620,7 @@ def validate(
                         shot_pos,
                         shot_id=shot_id,
                         scene_id=scene_id,
-                        detail="шаблон «%s» не из канона" % _text(shot.get("шаблон")),
+                        detail=f"шаблон «{_text(shot.get('шаблон'))}» не из канона",
                     )
 
             # --- длина тела промта (минус style-блок) ---
@@ -638,7 +638,7 @@ def validate(
                         shot_pos,
                         shot_id=shot_id,
                         scene_id=scene_id,
-                        detail="%s: тело %d символов > %d" % (field, body_len, PROMPT_BODY_MAX),
+                        detail=f"{field}: тело {body_len} символов > {PROMPT_BODY_MAX}",
                     )
 
             # --- дрейф стиля у детей и мастера ---
@@ -647,9 +647,9 @@ def validate(
                 missing = [
                     field
                     for field in _PROMPT_FIELDS
-                    if isinstance(shot.get(field), str)
-                    and shot.get(field).strip()
-                    and marker not in shot[field]
+                    if isinstance(value := shot.get(field), str)
+                    and value.strip()
+                    and marker not in value
                 ]
                 if missing:
                     report(
@@ -658,8 +658,7 @@ def validate(
                         shot_pos,
                         shot_id=shot_id,
                         scene_id=scene_id,
-                        detail="в промте нет STYLE-блока (%s): %s"
-                        % (marker, ", ".join(missing)),
+                        detail=f"в промте нет STYLE-блока ({marker}): {', '.join(missing)}",
                     )
 
             # --- заглушки ---
@@ -671,7 +670,7 @@ def validate(
                         shot_pos,
                         shot_id=shot_id,
                         scene_id=scene_id,
-                        detail="заглушка в поле %s" % field,
+                        detail=f"заглушка в поле {field}",
                     )
 
             # --- точность старт/конец ---
@@ -689,7 +688,7 @@ def validate(
                         shot_pos,
                         shot_id=shot_id,
                         scene_id=scene_id,
-                        detail="точность старт/конец, пусто: %s" % ", ".join(missing),
+                        detail=f"точность старт/конец, пусто: {', '.join(missing)}",
                     )
 
         # --- закадр: длины кусков, перебивки, длина сцены ---
@@ -707,8 +706,7 @@ def validate(
                             shot_pos,
                             shot_id=shot_id,
                             scene_id=scene_id,
-                            detail="кусок перебивки %d символов, нужно %d–%d"
-                            % (length, VO_CUTAWAY_MIN, VO_CUTAWAY_MAX),
+                            detail=f"кусок перебивки {length} символов, нужно {VO_CUTAWAY_MIN}–{VO_CUTAWAY_MAX}",
                         )
                 else:
                     if length < VO_CHUNK_MIN:
@@ -718,7 +716,7 @@ def validate(
                             shot_pos,
                             shot_id=shot_id,
                             scene_id=scene_id,
-                            detail="кусок %d символов < %d" % (length, VO_CHUNK_MIN),
+                            detail=f"кусок {length} символов < {VO_CHUNK_MIN}",
                         )
                     if length > VO_CHUNK_MAX:
                         report(
@@ -727,17 +725,17 @@ def validate(
                             shot_pos,
                             shot_id=shot_id,
                             scene_id=scene_id,
-                            detail="кусок %d символов > %d" % (length, VO_CHUNK_MAX),
+                            detail=f"кусок {length} символов > {VO_CHUNK_MAX}",
                         )
 
-        bounds = _scene_vo_bounds(scene) if scene is not None else None
+        bounds = _scene_vo_bounds(scene_item) if scene_item is not None else None
         if bounds is not None and bounds[1] - bounds[0] > VO_SCENE_MAX:
             report(
                 "R-VO-SCENE-LEN",
                 scene_position_value,
                 -1,
                 scene_id=scene_id,
-                detail="VO сцены %d символов > %d" % (bounds[1] - bounds[0], VO_SCENE_MAX),
+                detail=f"VO сцены {bounds[1] - bounds[0]} символов > {VO_SCENE_MAX}",
             )
 
         # --- покрытие VO сцены offsets -----
@@ -750,21 +748,21 @@ def validate(
                 cursor = vo_start
                 for start, end in intervals:
                     if start > cursor:
-                        problems.append("дыра %d..%d" % (cursor, start))
+                        problems.append(f"дыра {cursor}..{start}")
                     elif start < cursor:
-                        problems.append("нахлёст %d..%d" % (start, cursor))
+                        problems.append(f"нахлёст {start}..{cursor}")
                     cursor = max(cursor, end)
                 if cursor < vo_end:
-                    problems.append("не покрыт хвост %d..%d" % (cursor, vo_end))
+                    problems.append(f"не покрыт хвост {cursor}..{vo_end}")
                 if cursor > vo_end:
-                    problems.append("выход за VO до %d" % cursor)
+                    problems.append(f"выход за VO до {cursor}")
                 if problems:
                     report(
                         "R-VO-COVER",
                         scene_position_value,
                         -1,
                         scene_id=scene_id,
-                        detail="покрытие VO: %s" % "; ".join(problems),
+                        detail=f"покрытие VO: {'; '.join(problems)}",
                     )
 
         # --- потолок кадров ---
@@ -774,7 +772,7 @@ def validate(
                 scene_position_value,
                 -1,
                 scene_id=scene_id,
-                detail="активных кадров %d > %d" % (len(active), SHOTS_PER_SCENE_MAX),
+                detail=f"активных кадров {len(active)} > {SHOTS_PER_SCENE_MAX}",
             )
 
         # --- монтажные пары ---
@@ -793,10 +791,9 @@ def validate(
                     current_pos,
                     shot_id=current_id,
                     scene_id=scene_id,
-                    detail="запрещённая склейка %s → %s"
-                    % (
-                        _RANK_TO_PLAN.get(previous_rank, previous_rank),
-                        _RANK_TO_PLAN.get(current_rank, current_rank),
+                    detail=(
+                        f"запрещённая склейка {_RANK_TO_PLAN.get(previous_rank, previous_rank)} → "
+                        f"{_RANK_TO_PLAN.get(current_rank, current_rank)}"
                     ),
                 )
             if abs(current_rank - previous_rank) >= 3:
@@ -806,11 +803,10 @@ def validate(
                     current_pos,
                     shot_id=current_id,
                     scene_id=scene_id,
-                    detail="прыжок %s → %s: |Δrank| = %d"
-                    % (
-                        _RANK_TO_PLAN.get(previous_rank, previous_rank),
-                        _RANK_TO_PLAN.get(current_rank, current_rank),
-                        abs(current_rank - previous_rank),
+                    detail=(
+                        f"прыжок {_RANK_TO_PLAN.get(previous_rank, previous_rank)} → "
+                        f"{_RANK_TO_PLAN.get(current_rank, current_rank)}: "
+                        f"|Δrank| = {abs(current_rank - previous_rank)}"
                     ),
                 )
             previous_object = _norm(previous.get("объект"))
@@ -822,8 +818,10 @@ def validate(
                     current_pos,
                     shot_id=current_id,
                     scene_id=scene_id,
-                    detail="два раза подряд %s при объекте «%s»"
-                    % (_RANK_TO_PLAN.get(current_rank, current_rank), current_object),
+                    detail=(
+                        f"два раза подряд {_RANK_TO_PLAN.get(current_rank, current_rank)} "
+                        f"при объекте «{current_object}»"
+                    ),
                 )
 
         # --- одинаковое действие в сцене ---
@@ -841,7 +839,7 @@ def validate(
                     shot_pos,
                     shot_id=shot_id,
                     scene_id=scene_id,
-                    detail="действие повторяет кадр %s" % seen_actions[action_key],
+                    detail=f"действие повторяет кадр {seen_actions[action_key]}",
                 )
             else:
                 seen_actions[action_key] = shot_id
@@ -860,7 +858,7 @@ def validate(
                     shot_pos,
                     shot_id=shot_id,
                     scene_id=scene_id,
-                    detail="кадр %s ссылается сам на себя" % shot_id,
+                    detail=f"кадр {shot_id} ссылается сам на себя",
                 )
                 continue
             parent = shots_by_id.get(parent_id)
@@ -871,7 +869,7 @@ def validate(
                     shot_pos,
                     shot_id=shot_id,
                     scene_id=scene_id,
-                    detail="родитель %s не найден" % parent_id,
+                    detail=f"родитель {parent_id} не найден",
                 )
                 continue
             if _scene_key(parent) != _scene_key(shot):
@@ -881,7 +879,7 @@ def validate(
                     shot_pos,
                     shot_id=shot_id,
                     scene_id=scene_id,
-                    detail="родитель %s из чужой сцены %s" % (parent_id, _scene_ref(parent) or "?"),
+                    detail=f"родитель {parent_id} из чужой сцены {_scene_ref(parent) or '?'}",
                 )
             if _in_parent_cycle(shot_id, shots_by_id):
                 report(
@@ -890,7 +888,7 @@ def validate(
                     shot_pos,
                     shot_id=shot_id,
                     scene_id=scene_id,
-                    detail="цикл по родителям от %s" % shot_id,
+                    detail=f"цикл по родителям от {shot_id}",
                 )
 
         # --- реестр персонажей и предметов ---
@@ -909,7 +907,7 @@ def validate(
                                 shot_pos,
                                 shot_id=shot_id,
                                 scene_id=scene_id,
-                                detail="персонаж %s не из реестра" % code,
+                                detail=f"персонаж {code} не из реестра",
                             )
                 if item_codes is not None:
                     for code in _shot_codes(shot.get("предметы")):
@@ -920,12 +918,12 @@ def validate(
                                 shot_pos,
                                 shot_id=shot_id,
                                 scene_id=scene_id,
-                                detail="предмет %s не из реестра" % code,
+                                detail=f"предмет {code} не из реестра",
                             )
 
         # --- открытие сцены на новом месте ---
-        if scene is not None:
-            place = _text(scene.get("место")) or (_shot_place(active[0][1]) if active else "")
+        if scene_item is not None:
+            place = _text(scene_item.get("место")) or (_shot_place(active[0][1]) if active else "")
             new_place = previous_place is not None and bool(place) and _norm(place) != _norm(previous_place)
             if new_place and active:
                 first = active[0][1]
@@ -937,8 +935,7 @@ def validate(
                         shot_positions.get(id(first), 0),
                         shot_id=_shot_id(first),
                         scene_id=scene_id,
-                        detail="новое место «%s» открыто планом %s"
-                        % (place, _RANK_TO_PLAN.get(first_rank, first_rank)),
+                        detail=f"новое место «{place}» открыто планом {_RANK_TO_PLAN.get(first_rank, first_rank)}",
                     )
             if place:
                 previous_place = place
@@ -949,7 +946,7 @@ def validate(
             "R-STYLE-LEN",
             len(ordered_keys),
             -1,
-            detail="STYLE-блок %d символов > %d" % (int(style_block_len), STYLE_BLOCK_MAX),
+            detail=f"STYLE-блок {int(style_block_len)} символов > {STYLE_BLOCK_MAX}",
         )
 
     found.sort(key=lambda item: item[0])

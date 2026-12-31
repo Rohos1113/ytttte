@@ -64,7 +64,7 @@ def selection_quote_sources(card: Mapping[str, Any], phase: str) -> list[str]:
 
 
 def candidate_input(card: dict[str, Any]) -> dict[str, Any]:
-    from app.services.plan_cinema.direct_prompt_node import LIMIT, _prompt_basis, finalize
+    from app.services.plan_cinema.direct_prompt_node import _prompt_basis
 
     candidates = {}
     for phase, name in (("start", "начало"), ("end", "конец")):
@@ -72,10 +72,6 @@ def candidate_input(card: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(state, dict):
             continue
         basis = _prompt_basis(state, "frame")
-        # This is an advisory budget for the model, not a deterministic prompt.
-        # Only the actual model-authored final prompt is subject to the limit.
-        overhead = len(finalize("x", {"visible_characters": state.get("visible_characters", [])}, card, "")) - 1
-        remaining = LIMIT - len(basis) - overhead - 1
         public_data = copy.deepcopy(state.get("shot_data"))
         if isinstance(public_data, dict) and public_data.get("positive_frame_only"):
             # Raw camera remains in the signed contract for source validation;
@@ -104,7 +100,6 @@ def validate_selection(card: Mapping[str, Any], choice: Any) -> dict[str, str]:
     state = (card.get("image_prompt") or {}).get(phase)
     if not isinstance(state, Mapping):
         raise ValueError("Выбранный момент не подтверждён кандидатом")
-    data = state.get("shot_data") or {}
     sources = selection_quote_sources(card, phase)
     if not any(quote in source for source in sources):
         raise ValueError("Цитата выбора не найдена в переданных источниках выбранного момента: " + str(quote)

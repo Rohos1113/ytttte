@@ -444,11 +444,11 @@ async def billing_ledger(
     tenant = current_tenant()
     admin = current_is_admin()
     owner_mode = tenant is None
-    if owner_mode:
+    if tenant is None:
         from app.web.routers.crypto_payments import _OWNER_TENANT
 
         owner_ids = [_OWNER_TENANT, _OWNER_TENANT.replace("-", "")]
-        scope = CreditEntry.tenant_id.in_(owner_ids)
+        scope: Any = CreditEntry.tenant_id.in_(owner_ids)
         target = owner_ids[-1]
     else:
         owner_ids = []
@@ -1182,9 +1182,11 @@ def _usage_sidecar_matches_media(g: dict[str, Any], media_calls: list[Any]) -> b
         return False
     g_model = _clean_model_name(str(g.get("model") or "unknown"))[0].lower()
     g_provider = str(g.get("provider") or "outsee").lower()
-    params = g.get("params") if isinstance(g.get("params"), dict) else {}
+    raw_params = g.get("params")
+    params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
+    raw_pid = params.get("project_id")
     try:
-        g_pid = int(params.get("project_id")) if params.get("project_id") is not None else None
+        g_pid = int(raw_pid) if raw_pid is not None else None
     except (TypeError, ValueError):
         g_pid = None
     for mc in media_calls:
@@ -1208,14 +1210,16 @@ def _usage_sidecar_quote(g: dict[str, Any]) -> tuple[float, float]:
     `.json` (только чтение). Выдуманные 500k/5M за «одну картинку» убраны:
     без сметы вызов не списан и не должен рисовать минус.
     """
-    quote = g.get("quote") if isinstance(g.get("quote"), dict) else {}
+    raw_quote = g.get("quote")
+    quote: dict[str, Any] = raw_quote if isinstance(raw_quote, dict) else {}
     if not quote:
         path = str(g.get("path") or "")
         if path:
             try:
                 side = Path(path).with_suffix(".json")
                 meta = json.loads(side.read_text(encoding="utf-8"))
-                quote = meta.get("quote") if isinstance(meta.get("quote"), dict) else {}
+                raw_meta_quote = meta.get("quote")
+                quote = raw_meta_quote if isinstance(raw_meta_quote, dict) else {}
             except (OSError, ValueError):
                 quote = {}
     try:
@@ -1485,7 +1489,7 @@ async def usage_history(
 
     for g in create_gens:
         # Тот же вызов уже пришёл из media_calls — не показываем его дважды.
-        if _usage_sidecar_matches_media(g, mc_rows):
+        if _usage_sidecar_matches_media(g, list(mc_rows)):
             continue
         jid = str(g.get("job_id") or "")
         gid = str(g.get("id") or "").removeprefix("gen-")

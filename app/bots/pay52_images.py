@@ -652,7 +652,7 @@ async def _upload_ref_imgbb(client: httpx.AsyncClient, path: Path) -> str:
         return cached
     last_error = "unknown"
     url = ""
-    for attempt in range(1, 3):
+    for _ in range(1, 3):
         try:
             page = await client.get(
                 _IMGBB_PAGE_URL, headers={"User-Agent": _IMGBB_UA}
@@ -816,7 +816,7 @@ async def _post_once(
                         response_text[:200],
                     )
                     await asyncio.sleep(delay)
-                if 400 <= r.status_code < 500 and "违规内容" not in (r.text or ""):
+                if r is not None and 400 <= r.status_code < 500 and "违规内容" not in (r.text or ""):
                     logger.warning(
                         "pay52 images: URL-запрос HTTP {} — multipart fallback: {}",
                         r.status_code,

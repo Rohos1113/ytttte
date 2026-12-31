@@ -208,9 +208,8 @@ def _shot_used_refs(
     lit_locations: dict[str, Path] | None = None,
 ) -> list[dict[str, Any]]:
     """Рефы, реально перечисленные в Image 1…N промтов START/END шота."""
-    image_prompt = (
-        item.get("image_prompt") if isinstance(item.get("image_prompt"), dict) else {}
-    )
+    raw_prompt = item.get("image_prompt")
+    image_prompt: dict[str, Any] = raw_prompt if isinstance(raw_prompt, dict) else {}
 
     def resolve(key: tuple[str, str, str], load: Any) -> Path | None:
         if file_cache is None:
@@ -228,16 +227,14 @@ def _shot_used_refs(
         descriptions = state.get("reference_descriptions")
         if not isinstance(descriptions, list):
             continue
-        location = state.get("location") if isinstance(state.get("location"), dict) else {}
-        shot_data = state.get("shot_data") if isinstance(state.get("shot_data"), dict) else {}
-        chain = (
-            shot_data.get("reference_chain")
-            if isinstance(shot_data.get("reference_chain"), dict)
-            else {}
-        )
-        previous = (
-            chain.get("previous") if isinstance(chain.get("previous"), dict) else {}
-        )
+        raw_location = state.get("location")
+        location: dict[str, Any] = raw_location if isinstance(raw_location, dict) else {}
+        raw_shot_data = state.get("shot_data")
+        shot_data: dict[str, Any] = raw_shot_data if isinstance(raw_shot_data, dict) else {}
+        raw_chain = shot_data.get("reference_chain")
+        chain: dict[str, Any] = raw_chain if isinstance(raw_chain, dict) else {}
+        raw_previous = chain.get("previous")
+        previous: dict[str, Any] = raw_previous if isinstance(raw_previous, dict) else {}
         for raw_line in descriptions:
             if not isinstance(raw_line, str):
                 continue
@@ -476,9 +473,12 @@ def _planned_shots_payload(
                 "image_url": _preview_url(backgrounds_dir / f"{bg_code}.png"),
             }
         parent_id = item.get("parent_id")
-        contract = item.get("image_prompt") if isinstance(item.get("image_prompt"), dict) else {}
-        start_state = contract.get("start") if isinstance(contract.get("start"), dict) else {}
-        end_state = contract.get("end") if isinstance(contract.get("end"), dict) else {}
+        raw_contract = item.get("image_prompt")
+        contract: dict[str, Any] = raw_contract if isinstance(raw_contract, dict) else {}
+        raw_start = contract.get("start")
+        start_state: dict[str, Any] = raw_start if isinstance(raw_start, dict) else {}
+        raw_end = contract.get("end")
+        end_state: dict[str, Any] = raw_end if isinstance(raw_end, dict) else {}
         out.append(
             {
                 "id": shot_id,

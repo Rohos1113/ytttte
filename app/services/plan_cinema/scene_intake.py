@@ -803,7 +803,7 @@ def chars_need_book(need_by_scene: Mapping[str, list[dict[str, Any]]]) -> _CodeB
 # ── Речь: готовые слова и задачи/эмоции ─────────────────────────────────────
 
 
-def speech_units(scene: Mapping[str, Any]) -> list[dict[str, Any]]:
+def speech_units(scene: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """Единицы с речью в порядке кадров."""
     units = scene.get("единицы")
     if not isinstance(units, Sequence) or isinstance(units, (str, bytes)):
@@ -1126,7 +1126,8 @@ def _batch_maps(payload: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, s
         for unit in units:
             if not isinstance(unit, Mapping):
                 continue
-            speech = unit.get("слова") if isinstance(unit.get("слова"), Mapping) else {}
+            raw_speech = unit.get("слова")
+            speech: Mapping[str, Any] = raw_speech if isinstance(raw_speech, Mapping) else {}
             actor_name = _text(_first(unit.get("кто"), unit.get("actor")))
             actor_code = _text(_first(unit.get("кто_код"), unit.get("actor_code")))
             if actor_code and actor_name and not _CHAR_CODE_RE.match(actor_name):
@@ -1170,7 +1171,8 @@ def _convert_batch_scene(
     if not _text(out.get("сцена")):
         out["сцена"] = _text(out.get("событие")) or place
 
-    need_in = out.get("нужно") if isinstance(out.get("нужно"), Mapping) else {}
+    raw_need = out.get("нужно")
+    need_in: Mapping[str, Any] = raw_need if isinstance(raw_need, Mapping) else {}
     need: dict[str, Any] = {}
     chars: list[dict[str, Any]] = []
     for row in need_in.get("персонажи") or []:
@@ -1218,7 +1220,7 @@ def _convert_batch_scene(
         # Код корня — канонический loc_-код сцены; имя места (человеческое)
         # остаётся в «название». Зоны/старые коды валидатор отсекает ещё до
         # сведения; здесь всё, что относится к корню, получает его код.
-        if loc_code and (code == loc_code or code == place or name == place or code in place_map):
+        if loc_code and (code in (loc_code, place) or name == place or code in place_map):
             item["код"] = loc_code
         else:
             item["код"] = name
@@ -1269,7 +1271,7 @@ def _convert_batch_scene(
             if raw_fc:
                 unit["фон_код"] = (
                     (loc_code or place)
-                    if (raw_fc == loc_code or raw_fc == place or place_map.get(raw_fc) == place)
+                    if (raw_fc in (loc_code, place) or place_map.get(raw_fc) == place)
                     else _map_value(raw_fc, place_map)
                 )
             speech = unit.get("слова")
@@ -1344,7 +1346,8 @@ def batch_payload_problems(payload: Mapping[str, Any]) -> list[str]:
     # Все персонажи батча — чтобы дочерний мог ссылаться на основу из другой сцены.
     all_char_rows: list[tuple[Any, Mapping[str, Any]]] = []
     for scene in scenes:
-        need0 = scene.get("нужно") if isinstance(scene.get("нужно"), Mapping) else {}
+        raw_need0 = scene.get("нужно")
+        need0: Mapping[str, Any] = raw_need0 if isinstance(raw_need0, Mapping) else {}
         for row in need0.get("персонажи") or []:
             if isinstance(row, Mapping):
                 all_char_rows.append((scene.get("номер") or "?", row))
@@ -1400,7 +1403,8 @@ def batch_payload_problems(payload: Mapping[str, Any]) -> list[str]:
 
     for scene in scenes:
         no = scene.get("номер") or "?"
-        need = scene.get("нужно") if isinstance(scene.get("нужно"), Mapping) else {}
+        raw_need = scene.get("нужно")
+        need: Mapping[str, Any] = raw_need if isinstance(raw_need, Mapping) else {}
         char_rows = [row for row in (need.get("персонажи") or []) if isinstance(row, Mapping)]
         scene_char_names = {
             _text(row.get("имя") or row.get("name")).casefold()
@@ -1438,7 +1442,8 @@ def batch_payload_problems(payload: Mapping[str, Any]) -> list[str]:
         for unit in scene.get("единицы") or []:
             if not isinstance(unit, Mapping):
                 continue
-            speech = unit.get("слова") if isinstance(unit.get("слова"), Mapping) else {}
+            raw_speech = unit.get("слова")
+            speech: Mapping[str, Any] = raw_speech if isinstance(raw_speech, Mapping) else {}
             for label, raw in (
                 ("кто", _first(unit.get("кто"), unit.get("кто_код"))),
                 ("реплика.кто", speech.get("кто")),

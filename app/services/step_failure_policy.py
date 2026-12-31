@@ -489,8 +489,11 @@ async def record_step_failure(
         fs["last_running"] = running.value
         fs.pop("sleep_until", None)
         _save_failure_state(project, fs)
+        failure: str | Exception = (
+            provider_error if isinstance(provider_error, Exception) else str(provider_error)
+        )
         await mark_running_node_failed(
-            session, project, provider_error, initiator="worker", error_code=provider_code
+            session, project, failure, initiator="worker", error_code=provider_code
         )
         await pause_project_svc(session, project)
         await session.flush()

@@ -1015,6 +1015,7 @@ async def _ask_json(project: Any, node_key: str, prompt: str, accompanying: str)
     from app.services.db_apply import close_truncated_json
 
     text = await _ask_text(project, node_key, prompt, accompanying)
+    payload: dict[str, Any] | None
     try:
         payload = parse_json_object(text)
     except ValueError as exc:
@@ -1215,27 +1216,27 @@ async def _run_in_batches(
         return done
     if rolling:
         pending_items = iter(enumerate(items))
-        running: dict[asyncio.Task, int] = {}
-        errors: list[Exception] = []
+        running_rolling: dict[asyncio.Task, int] = {}
+        errors_rolling: list[Exception] = []
 
         def launch() -> None:
             try:
                 position, item = next(pending_items)
             except StopIteration:
                 return
-            running[asyncio.create_task(_timed(item))] = position
+            running_rolling[asyncio.create_task(_timed(item))] = position
 
         for _ in range(min(4, max(1, size))):
             launch()
         try:
-            while running:
-                finished, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+            while running_rolling:
+                finished, _ = await asyncio.wait(running_rolling, return_when=asyncio.FIRST_COMPLETED)
                 for task in finished:
-                    position = running.pop(task)
+                    position = running_rolling.pop(task)
                     try:
                         result, elapsed = task.result()
                     except Exception as exc:
-                        errors.append(exc)
+                        errors_rolling.append(exc)
                         launch()
                         continue
                     # Keep API slots occupied even while the completed result
@@ -1245,12 +1246,12 @@ async def _run_in_batches(
                     await _commit_one(result, _scene_label(items[position], position), position + 1)
                     done.append(result)
         finally:
-            for task in running:
+            for task in running_rolling:
                 if not task.done():
                     task.cancel()
-            await asyncio.gather(*running, return_exceptions=True)
-        if errors:
-            raise errors[0]
+            await asyncio.gather(*running_rolling, return_exceptions=True)
+        if errors_rolling:
+            raise errors_rolling[0]
         return done
     if size <= 1:
         for position, item in enumerate(items):
@@ -1272,12 +1273,12 @@ async def _run_in_batches(
                     return position, None, 0, exc
 
             tasks = [asyncio.create_task(indexed(start + offset, item)) for offset, item in enumerate(chunk)]
-            errors: list[Exception] = []
+            errors_batch: list[Exception] = []
             try:
-                for completed in asyncio.as_completed(tasks):
-                    position, result, llm_ms, error = await completed
+                for completed_future in asyncio.as_completed(tasks):
+                    position, result, llm_ms, error = await completed_future
                     if error is not None:
-                        errors.append(error)
+                        errors_batch.append(error)
                         continue
                     llm_ms_holder[0] = llm_ms
                     await _commit_one(result, _scene_label(items[position], position), pack)
@@ -1287,8 +1288,8 @@ async def _run_in_batches(
                     if not task.done():
                         task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
-            if errors:
-                raise errors[0]
+            if errors_batch:
+                raise errors_batch[0]
             continue
         pairs = await asyncio.gather(*(_timed(item) for item in chunk))
         for offset, (result, llm_ms) in enumerate(pairs):
@@ -1346,8 +1347,6 @@ def _scene_style_problems(scenes: Sequence[dict[str, Any]]) -> list[str]:
         if not isinstance(raw, dict):
             continue
         number = int(raw.get("номер") or 0)
-        insert = bool(raw.get("сцена_вставка"))
-        back = int(raw.get("возврат_к_сцене") or 0)
         low = str(raw.get("сцена") or "").casefold()
         for phrase in SCENE_BANNED_PHRASES:
             if phrase in low:
@@ -3008,7 +3007,8 @@ def _normalize_speech_payload(payload: Any) -> dict[str, Any]:
         speech["тип"] = _SPEECH_TYPE_ALIASES[kind]
     replicas = raw.get("реплики")
     if not isinstance(replicas, list):
-        replicas = raw.get("replicas") if isinstance(raw.get("replicas"), list) else []
+        fallback_replicas = raw.get("replicas")
+        replicas = fallback_replicas if isinstance(fallback_replicas, list) else []
     for replica in replicas:
         if not isinstance(replica, Mapping):
             speech["реплики"].append(replica)
@@ -3049,29 +3049,6 @@ async def _map_scene_characters_to_codes(session: Any, project: Any) -> int:
     if not by_name:
         return 0
     keys = list(by_name)
-    #: Ключи поиска по тексту сцены. Берём все слова имени до запятой: в
-    #: сцене пишут «Дорн», а в реестре «Рогал Дорн, участник ударной группы».
-    #: Слово, которое встречается у двух карточек («командир»), пропускаем:
-    #: иначе оно приписывало сцене чужих людей. Вариации («Хорус — ранен») не
-    #: ищем: у них то же имя, что у основы.
-    variations = {
-        str(code)
-        for code, item in registry.items()
-        if _is_variation_card(item)
-    }
-    candidates: dict[str, set[str]] = {}
-    for key, code in by_name.items():
-        if code in variations:
-            continue
-        head = key.split(",")[0].strip()
-        for word in head.split(" "):
-            if len(word) >= 4:
-                candidates.setdefault(word, set()).add(code)
-    text_keys: list[tuple[str, str]] = [
-        (word, next(iter(codes)))
-        for word, codes in candidates.items()
-        if len(codes) == 1
-    ]
     mapped = 0
     for frame in await apply.load_scenes(session, project):
         attrs = dict(frame.attrs) if isinstance(frame.attrs, dict) else {}
@@ -3080,21 +3057,13 @@ async def _map_scene_characters_to_codes(session: Any, project: Any) -> int:
         if (attrs.get("персонажи_из_сцен") and isinstance(names, list)
                 and all(isinstance(code, str) and re.fullmatch(r"c\d{2,}", code) for code in names)):
             continue
-        # Коды, выведенные из текста раньше, пересчитываем: после правки
-        # реестра в них могли попасть вариации и лишние люди. Признак такой
-        # привязки — список из одних кодов `c0N` без пометки.
-        all_codes = (
-            isinstance(names, list)
-            and bool(names)
-            and all(re.fullmatch(r"c\d{2,}", str(item or "").strip()) for item in names)
-        )
         derive_from_text = (
             bool(attrs.get("персонажи_из_текста"))
             or not (isinstance(names, list) and names)
         )
         has_names = not derive_from_text and isinstance(names, list) and bool(names)
         codes: list[str] = []
-        if has_names:
+        if has_names and isinstance(names, list):
             for raw in names:
                 text = str(raw or "").strip()
                 if not text:
@@ -3118,7 +3087,7 @@ async def _map_scene_characters_to_codes(session: Any, project: Any) -> int:
             if not codes and not names:
                 continue
 
-        if has_names and codes == list(names):
+        if has_names and isinstance(names, list) and codes == list(names):
             continue
         if not codes and not has_names:
             continue
@@ -4287,6 +4256,7 @@ async def _run_shots_vo(
         # Коммит на сцену: готовые сцены не теряются, write-lock SQLite не
         # держится через все вызовы модели (тот же BUG-006, что в dialogues).
         await session.commit()
+        return True
 
     size, stagger = _parallel_limits()
     logger.info(
@@ -4922,7 +4892,8 @@ async def _run_logic(session: Any, project: Any, *, node_key: str) -> NodeResult
     failed: list[int] = []
     completed: dict[int, dict[str, Any]] = {}
     jobs = []
-    for index, (frame, scene) in enumerate(zip(scenes, scene_dicts)):
+    # scene_dicts построен 1:1 из scenes, длины гарантированно совпадают.
+    for index, (frame, scene) in enumerate(zip(scenes, scene_dicts, strict=True)):
         number = int(scene["номер"])
         if only and number not in only:
             continue
@@ -5226,6 +5197,7 @@ async def _run_shots(session: Any, project: Any, *, node_key: str) -> NodeResult
             )
         all_ops.append({"frame_uuid": scene["id"], "fields": {"кадры": scene_kadry}})
         await session.commit()
+        return True
 
     size, stagger = 4, 0.0
     logger.info(
@@ -6974,7 +6946,6 @@ async def _run_logic_audit(session: Any, project: Any, *, node_key: str) -> Node
     apply = _apply()
     meta = project.meta if isinstance(project.meta, dict) else {}
     problems: list[dict[str, str]] = []
-    checks: list[dict[str, Any]] = []
     counters: dict[str, Any] = {}
 
     def add(level: str, area: str, message: str, *, entity: str = "", where: str = "") -> None:
@@ -6989,7 +6960,8 @@ async def _run_logic_audit(session: Any, project: Any, *, node_key: str) -> Node
         )
 
     def _graph_key(suffix: str, default: str) -> str:
-        cg = meta.get("canvas_graph") if isinstance(meta.get("canvas_graph"), dict) else {}
+        graph = meta.get("canvas_graph")
+        cg = graph if isinstance(graph, dict) else {}
         for n in cg.get("nodes") or []:
             if str(n.get("id") or "").endswith(suffix):
                 return str(n.get("id"))
@@ -7000,12 +6972,16 @@ async def _run_logic_audit(session: Any, project: Any, *, node_key: str) -> Node
     items_key = _graph_key("pk_items_lf", "n_excel_gpt_pk_items_lf")
     loc_key = _graph_key("pk_locations_lf", "n_excel_gpt_pk_locations_lf")
     logic = apply.read_artifact(project, logic_key, "scene_logic.json") or {}
-    scenes = logic.get("сцены") if isinstance(logic.get("сцены"), dict) else {}
+    logic_scenes = logic.get("сцены")
+    scenes: dict[str, Any] = logic_scenes if isinstance(logic_scenes, dict) else {}
     cast = apply.read_artifact(project, cast_key, "cast.json") or {}
     items_art = apply.read_artifact(project, items_key, "items.json") or {}
-    cast_cards = cast.get("персонажи") if isinstance(cast.get("персонажи"), list) else []
-    items_out = items_art.get("предметы") if isinstance(items_art.get("предметы"), list) else []
-    items_skipped = items_art.get("пропущено") if isinstance(items_art.get("пропущено"), list) else []
+    cast_rows = cast.get("персонажи")
+    cast_cards: list[Any] = cast_rows if isinstance(cast_rows, list) else []
+    item_rows_out = items_art.get("предметы")
+    items_out: list[Any] = item_rows_out if isinstance(item_rows_out, list) else []
+    item_rows_skipped = items_art.get("пропущено")
+    items_skipped: list[Any] = item_rows_skipped if isinstance(item_rows_skipped, list) else []
     try:
         entity_rows = await load_character_rows(session, project)
     except Exception:  # noqa: BLE001
@@ -7018,20 +6994,24 @@ async def _run_logic_audit(session: Any, project: Any, *, node_key: str) -> Node
             spatial = json.loads(spatial_path.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001
             spatial = {}
-    spatial_plan = spatial.get("plan") if isinstance(spatial.get("plan"), dict) else spatial
-    spatial_locs = spatial_plan.get("locations") if isinstance(spatial_plan.get("locations"), dict) else {}
-    spatial_scenes = spatial_plan.get("scenes") if isinstance(spatial_plan.get("scenes"), dict) else {}
+    plan_raw = spatial.get("plan")
+    spatial_plan: dict[str, Any] = plan_raw if isinstance(plan_raw, dict) else spatial
+    locs_raw = spatial_plan.get("locations")
+    spatial_locs: dict[str, Any] = locs_raw if isinstance(locs_raw, dict) else {}
+    scenes_raw = spatial_plan.get("scenes")
+    spatial_scenes: dict[str, Any] = scenes_raw if isinstance(scenes_raw, dict) else {}
 
     declared_chars: dict[str, dict[str, Any]] = {}
     declared_items: dict[str, dict[str, Any]] = {}
     roots: list[str] = []
     scene_roots: dict[int, str] = {}
-    units_all: list[tuple[int, dict[str, Any]]] = []
+    units_all: list[tuple[int, Mapping[str, Any]]] = []
     for skey, scene in scenes.items():
         if not isinstance(scene, Mapping):
             continue
         no = int(scene.get("номер") or skey or 0)
-        need = scene.get("нужно") if isinstance(scene.get("нужно"), Mapping) else {}
+        need_raw = scene.get("нужно")
+        need = need_raw if isinstance(need_raw, Mapping) else {}
         for row in need.get("персонажи") or []:
             if not isinstance(row, Mapping):
                 continue
@@ -7141,7 +7121,8 @@ async def _run_logic_audit(session: Any, project: Any, *, node_key: str) -> Node
                     entity=code,
                 )
             base_card = cast_by_code.get(parent) or {}
-            base_card_attrs = base_card.get("карточка") if isinstance(base_card.get("карточка"), Mapping) else {}
+            base_attrs_raw = base_card.get("карточка")
+            base_card_attrs = base_attrs_raw if isinstance(base_attrs_raw, Mapping) else {}
             if (
                 _first_text((card.get("карточка") or {}).get("внешность")) == _first_text(base_card_attrs.get("внешность"))
                 and _first_text((card.get("карточка") or {}).get("одежда")) == _first_text(base_card_attrs.get("одежда"))
@@ -7226,10 +7207,10 @@ async def _run_logic_audit(session: Any, project: Any, *, node_key: str) -> Node
             val = _first_text(raw)
             if val and val.casefold() not in {r["название"].casefold() for r in declared_items.values()} and val not in declared_items:
                 add("ошибка", "предметы", f"предмет {val!r} в кадре не заявлен в нужно.предметы", where=f"сцена {no}, кадр {order}")
-    for no, scene in scenes.items():
+    for skey, scene in scenes.items():
         if not isinstance(scene, Mapping):
             continue
-        n = int(scene.get("номер") or no or 0)
+        n = int(scene.get("номер") or skey or 0)
         sc_codes = {_first_text(v) for v in scene.get("персонажи") or [] if _first_text(v)}
         for val in sc_codes:
             if val not in declared_chars and val.casefold() not in char_names:
@@ -7249,7 +7230,7 @@ async def _run_logic_audit(session: Any, project: Any, *, node_key: str) -> Node
             add("ошибка", "предметы", f"{name!r} не предмет — {reason}", entity=code)
         usages = 0
         special = False
-        for no, unit in units_all:
+        for _, unit in units_all:
             text = " ".join(
                 str(x or "")
                 for x in (unit.get("что_делает"), unit.get("акцент"), unit.get("до"), unit.get("после"), unit.get("причина"))
@@ -7295,7 +7276,8 @@ async def _run_logic_audit(session: Any, project: Any, *, node_key: str) -> Node
         if not desc:
             add("ошибка", "предметы", "пустое описание предмета", entity=_first_text(row.get("код")))
     # Дубли/синонимы.
-    all_item_names = list(declared_by_name.values()) + [r for r in items_out if isinstance(r, Mapping)]
+    all_item_names: list[Any] = list(declared_by_name.values())
+    all_item_names.extend(r for r in items_out if isinstance(r, Mapping))
     norm_seen: dict[str, str] = {}
     for row in all_item_names:
         nm = _first_text(row.get("название"))
@@ -7322,8 +7304,9 @@ async def _run_logic_audit(session: Any, project: Any, *, node_key: str) -> Node
             continue
         no = int(scene.get("номер") or skey or 0)
         root = scene_roots.get(no, "")
-        need = scene.get("нужно") if isinstance(scene.get("нужно"), Mapping) else {}
-        rows = [r for r in (need.get("места") or []) if isinstance(r, Mapping)]
+        need_places_raw = scene.get("нужно")
+        need_places = need_places_raw if isinstance(need_places_raw, Mapping) else {}
+        rows = [r for r in (need_places.get("места") or []) if isinstance(r, Mapping)]
         for row in rows:
             code = location_code(_first_text(row.get("код"), row.get("code")), fallback=root)
             name = _first_text(row.get("название"), row.get("name"))
@@ -7350,14 +7333,14 @@ async def _run_logic_audit(session: Any, project: Any, *, node_key: str) -> Node
                 variants[key] = (nm, [])
             variants[key][1].append(no)
         if len(variants) > 1:
-            parts = "; ".join(
+            parts_text = "; ".join(
                 f"{nm!r} (сцены {', '.join(str(n) for n in nos)})"
                 for nm, nos in variants.values()
             )
             add(
                 "ошибка",
                 "локации",
-                f"одна локация {code} имеет разные названия в нужно.места: {parts} — название должно быть одним каноническим во всех сценах",
+                f"одна локация {code} имеет разные названия в нужно.места: {parts_text} — название должно быть одним каноническим во всех сценах",
                 entity=code,
             )
         for nm in {v[0] for v in variants.values()}:
@@ -7397,13 +7380,13 @@ async def _run_logic_audit(session: Any, project: Any, *, node_key: str) -> Node
             except Exception:
                 continue
             loc_id = _first_text(binding.get("location_id")) if isinstance(binding, Mapping) else ""
-            root = scene_no_to_root.get(no)
-            if not loc_id or not root:
+            scene_root = scene_no_to_root.get(no)
+            if not loc_id or not scene_root:
                 continue
-            root_to_locs.setdefault(root, [])
-            if loc_id not in root_to_locs[root]:
-                root_to_locs[root].append(loc_id)
-            loc_to_roots.setdefault(loc_id, set()).add(root)
+            root_to_locs.setdefault(scene_root, [])
+            if loc_id not in root_to_locs[scene_root]:
+                root_to_locs[scene_root].append(loc_id)
+            loc_to_roots.setdefault(loc_id, set()).add(scene_root)
         for code in roots:
             used = root_to_locs.get(code) or []
             if not used:
@@ -7471,11 +7454,11 @@ async def _run_logic_audit(session: Any, project: Any, *, node_key: str) -> Node
             "персонажи",
             f"дочерних вариаций {len(child_rows)} — проверь, не раздроблено ли одно состояние на несколько карточек",
         )
-    by_state: dict[str, list[str]] = {}
+    by_state: dict[tuple[str, str], list[str]] = {}
     for r in child_rows:
         st = r["имя"].split("(")[-1].rstrip(")").casefold() if "(" in r["имя"] else ""
-        key = (r["родитель"], st)
-        by_state.setdefault(key, []).append(r["код"])
+        state_key = (r["родитель"], st)
+        by_state.setdefault(state_key, []).append(r["код"])
     for (_parent, st), codes in by_state.items():
         if len(codes) > 1:
             add(
@@ -7548,8 +7531,9 @@ async def _run_logic_audit(session: Any, project: Any, *, node_key: str) -> Node
         md_lines.append("| Уровень | Область | Где | Сущность | Сообщение |")
         md_lines.append("|---|---|---|---|---|")
         for p in problems:
+            message = p["сообщение"].replace("|", "\\|")
             md_lines.append(
-                f"| {p['уровень']} | {p['область']} | {p.get('где','')} | {p.get('сущность','')} | {p['сообщение'].replace('|','\\|')} |"
+                f"| {p['уровень']} | {p['область']} | {p.get('где','')} | {p.get('сущность','')} | {message} |"
             )
     md_lines += ["", "## Проверки", ""]
     md_lines += [
@@ -7838,7 +7822,8 @@ async def _run_integrity(
     if space_path.is_file():
         try:
             loaded = json.loads(space_path.read_text(encoding="utf-8"))
-            space_artifact = loaded.get("сцены") if isinstance(loaded, Mapping) else {}
+            loaded_scenes = loaded.get("сцены") if isinstance(loaded, Mapping) else {}
+            space_artifact = loaded_scenes if isinstance(loaded_scenes, Mapping) else {}
         except (OSError, ValueError):
             space_artifact = {}
 
@@ -8239,14 +8224,15 @@ async def _apply_shot_continuity_repair(project: Any, *, node_key: str) -> dict[
                 f"({len(problems)} расхождений): " + "; ".join(problems[:6])
             )
 
-    scenes = sorted(
-        {
-            int(op.get("scene"))
-            for patch in patches
-            for op in patch.get("operations") or []
-            if isinstance(op, Mapping) and op.get("scene") is not None
-        }
-    )
+    scene_numbers: set[int] = set()
+    for patch in patches:
+        for op in patch.get("operations") or []:
+            if not isinstance(op, Mapping):
+                continue
+            scene_no = op.get("scene")
+            if scene_no is not None:
+                scene_numbers.add(int(scene_no))
+    scenes = sorted(scene_numbers)
     result = {
         "патчей": len(patches),
         "операций": report.operations,

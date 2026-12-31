@@ -154,7 +154,7 @@ def _appearance_map(world: Mapping[str, Any], characters: Mapping[str, Any]) -> 
 def _appearance_notes(world: Mapping[str, Any], identities: list[str], characters: Mapping[str, Any],
                       visible_ids: set[str]) -> list[str]:
     state = (world.get("пространство") or {}).get("state") or {}
-    notes = []
+    notes: list[str] = []
     if not isinstance(state, Mapping):
         return notes
     for identity in identities:
@@ -305,7 +305,7 @@ def _endpoint(shot: Mapping[str, Any], attrs: Mapping[str, Any], characters: Map
     item_names = _item_names(attrs)
     raw_item_names = attrs.get("предметы") if isinstance(attrs, Mapping) else None
     if isinstance(raw_item_names, list) and len(raw_item_names) == len(item_codes):
-        for code, name in zip((str(code) for code in shot.get("предметы") or []), raw_item_names):
+        for code, name in zip((str(code) for code in shot.get("предметы") or []), raw_item_names, strict=False):
             if isinstance(name, str) and name.strip():
                 item_names.setdefault(code, name.strip())
     objects = [person for person in people
@@ -373,9 +373,9 @@ def _endpoint(shot: Mapping[str, Any], attrs: Mapping[str, Any], characters: Map
     context = "\n".join(details[:sum(bool(value) for value in (staging, poses, emotion))])
     physical = filter_human_absence("\n".join(details[sum(bool(value) for value in (staging, poses, emotion)):]), characters, visible_ids)
     drawing = "Персонажи в кадре: " + ", ".join(person["code"] for person in visible) + "." if visible else ""
-    people = "; ".join(f"{p['code']}: экран {filter_human_absence(p['position'], characters, visible_ids)}; видно {filter_human_absence(p['visibility'], characters, visible_ids)}" for p in visible)
+    people_text = "; ".join(f"{p['code']}: экран {filter_human_absence(p['position'], characters, visible_ids)}; видно {filter_human_absence(p['visibility'], characters, visible_ids)}" for p in visible)
     exclusion = ""
-    people = "\n".join(part for part in (context, drawing, people, physical) if part)
+    people_block = "\n".join(part for part in (context, drawing, people_text, physical) if part)
     angle = endpoint["ракурс"]
     camera_text = "КАМЕРА ШОТА:\n" + "\n".join([
         "Задача/субъект: " + task,
@@ -395,7 +395,7 @@ def _endpoint(shot: Mapping[str, Any], attrs: Mapping[str, Any], characters: Map
     values = {
         "кадр_id": str(shot["id"]), "состояние": ("СТАРТ" if state == "начало" else "КОНЕЦ") + ": один неподвижный снимок; не объединять фазы/движение/монтаж.",
         "камера": camera_text, "цель": "Задача кадра: " + task + ". Направление и окружение: " + endpoint["цель"], "пространство": "",
-        "персонажи": people, "фон": geometry, "референсы": refs,
+        "персонажи": people_block, "фон": geometry, "референсы": refs,
     }
     values = {key: old._substitute(value, appearance) for key, value in values.items()}
     allowed = {p["code"] for p in visible}

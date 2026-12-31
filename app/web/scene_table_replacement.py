@@ -27,16 +27,22 @@ def replace_scene_rows(root, table, uploaded):
                     points[code] = text.strip()
                 continue
             if key in ('id_плана','персонажи','предметы'):
-                if isinstance(value, list): parsed = value
-                elif value is None or not str(value).strip(): parsed = []
+                if isinstance(value, list):
+                    parsed = value
+                elif value is None or not str(value).strip():
+                    parsed = []
                 else:
-                    try: parsed = json.loads(str(value))
-                    except ValueError: parsed = [x.strip() for x in re.split(r'[,;\n]+',str(value)) if x.strip()]
-                    if not isinstance(parsed,list): parsed=[str(parsed)]
+                    try:
+                        parsed = json.loads(str(value))
+                    except ValueError:
+                        parsed = [x.strip() for x in re.split(r'[,;\n]+',str(value)) if x.strip()]
+                    if not isinstance(parsed,list):
+                        parsed=[str(parsed)]
                 target[key]=parsed
             else:
                 converted,error=table_import._convert_value(value,columns[key].get('type','text'),target.get(key))
-                if error:raise table_import.TableImportError(error)
+                if error:
+                    raise table_import.TableImportError(error)
                 target[key]=converted
         output.append(target)
     root['сцены']=output

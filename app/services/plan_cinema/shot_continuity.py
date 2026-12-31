@@ -131,8 +131,11 @@ def shot_continuity_repair_manifest(audit_report: Mapping[str, Any]) -> dict[str
     for scene in audit_report.get("сцены") or []:
         if not isinstance(scene, Mapping):
             continue
+        raw_number = scene.get("номер")
+        if raw_number is None:
+            continue
         try:
-            scene_no = int(scene.get("номер"))
+            scene_no = int(raw_number)
         except (TypeError, ValueError):
             continue
         for row in scene.get("violations") or []:

@@ -50,7 +50,7 @@ async def test_logic_split_state_interleaving_and_resume(monkeypatch, tmp_path):
     scene = {"номер": 1, "сцена": "Жест, первый ответ. Шаг, второй ответ.", "событие": "Жест, первый ответ. Шаг, второй ответ."}
     speech = {"тип": "диалог", "реплики": [{"кто": "c01", "текст": "первый"}, {"кто": "c01", "текст": "второй"}]}
     args = (SimpleNamespace(data_dir=tmp_path), "logic", scene, speech, [{"id": "c01"}], "master", "previous", "following")
-    with pytest.raises(Exception):
+    with pytest.raises(RuntimeError):
         await semantic.scene_logic(*args)
     fail = False
     result = await semantic.scene_logic(*args)
@@ -87,7 +87,7 @@ async def test_dialogue_owned_points_critic_split_and_resume(monkeypatch, tmp_pa
     scene = {"номер": 1, "id_плана": ["P1", "P2"], "персонажи": ["c01"], "сцена": "два пункта"}
     args = (SimpleNamespace(data_dir=tmp_path), "dialogues", scene, [("P1", "первый"), ("P2", "чужая речь")],
             {"P1": 1, "P2": 2}, {"c01": {"id": "c01"}}, "master")
-    with pytest.raises(Exception):
+    with pytest.raises(RuntimeError):
         await semantic.scene_dialogue(*args)
     fail = False
     _, speech = await semantic.scene_dialogue(*args)

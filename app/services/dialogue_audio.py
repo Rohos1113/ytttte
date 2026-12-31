@@ -362,7 +362,7 @@ async def synthesize_dialogue_audio(
     words = build_proportional_words_for_cells(cells, master)
 
     start_by_line: dict[tuple[int, int], tuple[float, float]] = {}
-    for clip, number in zip(clips, frame_numbers):
+    for clip, number in zip(clips, frame_numbers, strict=True):
         frame_lines = groups.get(number) or []
         cursor = clip.start_ts
         for line in frame_lines:

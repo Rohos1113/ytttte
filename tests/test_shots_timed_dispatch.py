@@ -39,7 +39,7 @@ async def test_timed_dispatch_staggers_all_six_before_any_finishes():
         assert [item for item, _ in started] == list(range(6))
         assert committed == []  # Six scenes active despite size=4.
         assert all(after[1] - before[1] >= 0.008
-                   for before, after in zip(started, started[1:]))
+                   for before, after in zip(started, started[1:], strict=False))
         release.set()
         assert set(await coordinator) == set(range(6))
         assert set(committed) == set(range(6))

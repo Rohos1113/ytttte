@@ -42,13 +42,15 @@ async def test_rolling_starts_fifth_when_second_finishes_before_first(requested_
         assert not releases[0].is_set()
         assert 1 in commits
         assert maximum == 4
-        for event in releases: event.set()
+        for event in releases:
+            event.set()
         result = await asyncio.wait_for(task, 1)
         assert sorted(result) == list(range(6))
         assert sorted(commits) == list(range(6))
         assert active == 0
     finally:
-        if not task.done(): task.cancel()
+        if not task.done():
+            task.cancel()
         await asyncio.gather(task, return_exceptions=True)
 
 
@@ -60,7 +62,8 @@ async def test_rolling_cancel_cleans_all_inflight_workers():
     async def worker(item):
         nonlocal active
         active += 1
-        if active == 4: started.set()
+        if active == 4:
+            started.set()
         try:
             await asyncio.Event().wait()
         finally:
@@ -72,6 +75,7 @@ async def test_rolling_cancel_cleans_all_inflight_workers():
         size=4, stagger=0, rolling=True))
     await asyncio.wait_for(started.wait(), 1)
     task.cancel()
-    with pytest.raises(asyncio.CancelledError): await task
+    with pytest.raises(asyncio.CancelledError):
+        await task
     assert active == 0
     assert sorted(cleaned) == list(range(4))

@@ -68,18 +68,22 @@ async def test_four_providers_refill_before_first_finishes_and_serialize_db(monk
     task = asyncio.create_task(renderer.render_missing(session, project, retry_run='manual-run'))
     try:
         for _ in range(30):
-            if len(started) == 4: break
+            if len(started) == 4:
+                break
             await asyncio.sleep(0)
         assert started == ['0', '1', '2', '3']
         events['1'].set()
         for _ in range(30):
-            if '4' in started: break
+            if '4' in started:
+                break
             await asyncio.sleep(0)
         assert '4' in started and not events['0'].is_set()
-        for event in events.values(): event.set()
+        for event in events.values():
+            event.set()
         assert await task == (4, 1)  # four generated, one reused, one failed
     finally:
-        if not task.done(): task.cancel()
+        if not task.done():
+            task.cancel()
         await asyncio.gather(task, return_exceptions=True)
     assert maximum == 4
     assert db_maximum == 1
@@ -96,9 +100,12 @@ async def test_cancel_drains_all_provider_tasks_and_marks_progress(monkeypatch):
     snapshots = []
     async def provider(s, p, spec, **kw):
         started.append(spec['location_code'])
-        try: await asyncio.Event().wait()
-        finally: cancelled.append(spec['location_code'])
-    async def save(s, p, progress, *args, **kw): snapshots.append(copy.deepcopy(progress))
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.append(spec['location_code'])
+    async def save(s, p, progress, *args, **kw):
+        snapshots.append(copy.deepcopy(progress))
     monkeypatch.setattr(renderer, 'load_locations', AsyncMock(return_value={str(i): {'code': str(i)} for i in range(7)}))
     monkeypatch.setattr(renderer, 'media_settings', lambda p: {})
     monkeypatch.setattr(renderer, 'location_spec', lambda p, a, media: {'location_code': a['code'], 'fingerprint': 'f'})
@@ -106,10 +113,12 @@ async def test_cancel_drains_all_provider_tasks_and_marks_progress(monkeypatch):
     monkeypatch.setattr(renderer, '_save_progress', save)
     task = asyncio.create_task(renderer.render_missing(None, project))
     for _ in range(30):
-        if len(started) == 4: break
+        if len(started) == 4:
+            break
         await asyncio.sleep(0)
     task.cancel()
-    with pytest.raises(asyncio.CancelledError): await task
+    with pytest.raises(asyncio.CancelledError):
+        await task
     assert len(started) == 4 and set(cancelled) == set(started)
     assert snapshots[-1]['state'] == 'cancelled'
     assert all(snapshots[-1]['items'][code]['state'] == 'error' for code in started)

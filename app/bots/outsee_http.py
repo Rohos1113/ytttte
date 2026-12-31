@@ -1015,7 +1015,7 @@ async def ensure_public_image_url(
                 context={"url": u[:160], "bytes": len(fetched)},
             )
         raw = fetched
-        mime = ctype if (ctype or "").startswith("image/") else "image/jpeg"
+        mime = ctype if ctype and ctype.startswith("image/") else "image/jpeg"
         known = _host_name_from_url(final_url or u)
         if known and known != "yandex":
             skip.add(known)

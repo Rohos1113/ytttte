@@ -1481,9 +1481,15 @@ async def _coverage_parent_png(
     from app.services.db_v2 import live_frames
 
     frames = live_frames(
-        (await session.execute(select(Frame).where(Frame.project_id == project.id).order_by(Frame.number)))
-        .scalars()
-        .all()
+        list(
+            (
+                await session.execute(
+                    select(Frame).where(Frame.project_id == project.id).order_by(Frame.number)
+                )
+            )
+            .scalars()
+            .all()
+        )
     )
     parent = find_coverage_parent_frame(list(frames), frame)
     if parent is None or int(parent.number) == int(frame.number):
@@ -1719,13 +1725,15 @@ async def _all_frames_have_image_or_failed(
         from app.services.db_v2 import live_frames
 
         frames = live_frames(
-            (
-                await session.execute(
-                    select(Frame).where(Frame.project_id == project_id).order_by(Frame.number)
+            list(
+                (
+                    await session.execute(
+                        select(Frame).where(Frame.project_id == project_id).order_by(Frame.number)
+                    )
                 )
+                .scalars()
+                .all()
             )
-            .scalars()
-            .all()
         )
         for fr in frames:
             allow = scene_regen_allows(project, fr.number, 1)

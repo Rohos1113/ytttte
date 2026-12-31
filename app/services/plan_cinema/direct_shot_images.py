@@ -139,6 +139,8 @@ def compile_cards(project: Any, frame: Any, characters: dict, backgrounds: dict,
                     allow_unready=allow_unready_location,
                 )
                 locations[code] = location
+        if location is None:
+            raise ValueError(f"{card.get('id')}: не выбран референс локации для фона {code!r}")
         value = build_card(
             card, attrs, characters, location, template, metadata_only=metadata_only,
             allow_unready_location=allow_unready_location, allow_unproven_end=allow_unproven_end,

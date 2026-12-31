@@ -182,10 +182,10 @@ async def _publish_item_aliases(session: AsyncSession, project: Project) -> int:
 
     published = 0
     for _, (source, description) in sorted(latest.items()):
-        code = code_by_name.get(_item_description_label(description))
-        if not code:
+        item_code = code_by_name.get(_item_description_label(description))
+        if not item_code:
             continue
-        target = items_dir / f"{code}.png"
+        target = items_dir / f"{item_code}.png"
         try:
             if target.resolve() == source.resolve():
                 continue
@@ -889,7 +889,7 @@ async def run(session: AsyncSession, project: Project, bot: Any = None) -> None:
                 for idx in batch
             ]
             results = await asyncio.gather(*jobs, return_exceptions=True)
-            for idx, result in zip(batch, results):
+            for idx, result in zip(batch, results, strict=True):
                 if isinstance(result, StepCancelledError):
                     raise result
                 if isinstance(result, OutseeImageError):

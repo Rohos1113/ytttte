@@ -396,7 +396,7 @@ def _version_payload(
     return {
         "image_path": str(row.get("image_path") or ""),
         "image_sha256": str(row.get("image_sha256") or ""),
-        "preview_url": _url(row.get("image_path"), row.get("image_sha256")),
+        "preview_url": _url(str(row.get("image_path") or ""), row.get("image_sha256")),
         "created_at": row.get("created_at"),
         "profile_revision": row.get("profile_revision"),
         "profile_sha": row.get("profile_sha"),
@@ -743,7 +743,7 @@ async def render_locations_light(
         nonlocal generated, reused, processed
         try:
             profile = lights.profile_for(profiles, card["location_id"])
-            if not lights.has_profile(profile):
+            if profile is None or not lights.has_profile(profile):
                 failures[card["code"]] = "Нет профиля света для локации"
                 return
             try:
@@ -785,7 +785,7 @@ async def regenerate_location_light(
     if card is None:
         raise LightImageError(f"Локация не найдена или базовое изображение не готово: {code}")
     profile = lights.profile_for(lights.load_profiles(project), card["location_id"])
-    if not lights.has_profile(profile):
+    if profile is None or not lights.has_profile(profile):
         raise LightImageError("Нет профиля света для локации")
     cfg = _model_settings(project, node_key=node_key, node_type=LOCATIONS_NODE_TYPE)
     result = await _render_one_location(
@@ -874,7 +874,7 @@ def _location_contexts(
     by_location = {row["location_id"]: row for row in session_base}
     for location_id, base in by_location.items():
         profile = lights.profile_for(profiles, location_id)
-        if not lights.has_profile(profile):
+        if profile is None or not lights.has_profile(profile):
             out[location_id] = {"base": base, "profile": None, "lit": None}
             continue
         lit = None
@@ -1134,7 +1134,7 @@ async def render_frames_light(
             ctx = contexts.get(location_id) if location_id else None
             profile = (ctx or {}).get("profile")
             lit = (ctx or {}).get("lit")
-            if not lights.has_profile(profile):
+            if profile is None or not lights.has_profile(profile):
                 failures[frame["shot_id"]] = "Нет профиля света для локации кадра"
                 return
             if not lit:
@@ -1187,7 +1187,7 @@ async def regenerate_frame_light(
     ctx = contexts.get(frame["location_id"])
     profile = (ctx or {}).get("profile")
     lit = (ctx or {}).get("lit")
-    if not lights.has_profile(profile):
+    if profile is None or not lights.has_profile(profile):
         raise LightImageError("Нет профиля света для локации кадра")
     if not lit:
         raise LightImageError("Сначала перегенерируйте «Локации со светом»")

@@ -743,6 +743,8 @@ def _parse_plan_reply_basic(
     локальные ``P1…Pn`` / ``1…n``, чтобы ``merge_chunk_replies`` не отбраковывал
     ответ из-за пропусков, дублей или ссылок на неизвестные коды.
     """
+    points_raw: Any
+    scenes_raw: Any
     if isinstance(payload, list):
         points_raw, scenes_raw = [], payload
     elif isinstance(payload, dict):

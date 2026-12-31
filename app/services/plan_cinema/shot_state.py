@@ -79,10 +79,10 @@ def _validate_state(value: Any, label: str) -> dict[str, Any]:
                 if valid:
                     result[entity][field] = coerced
             elif field == "visible":
-                coerced = _visible_flag(item)
-                valid = coerced is not None
+                visible_coerced = _visible_flag(item)
+                valid = visible_coerced is not None
                 if valid:
-                    result[entity][field] = coerced
+                    result[entity][field] = visible_coerced
             else:
                 valid = isinstance(item, str) and bool(item.strip())
             if not valid:

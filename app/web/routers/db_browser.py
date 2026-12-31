@@ -313,9 +313,13 @@ async def export_xlsx(project_id: int, session: AsyncSession = Depends(get_sessi
 
     # Архив прежнего разбиения по плану в Excel не выгружаем.
     frames = live_frames(
-        (
-            await session.execute(select(Frame).where(Frame.project_id == project.id).order_by(Frame.number))
-        ).scalars()
+        list(
+            (
+                await session.execute(
+                    select(Frame).where(Frame.project_id == project.id).order_by(Frame.number)
+                )
+            ).scalars()
+        )
     )
     try:
         return db_apply.export_project_xlsx(project, frames)

@@ -84,7 +84,7 @@ async def list_frames(
     stmt = select(Frame).where(Frame.project_id == project_id)
     if not include_archived:
         stmt = stmt.where(Frame.number < ARCHIVE_NUMBER_FROM)
-    rows = (
+    frame_rows = (
         (
             await session.execute(
                 stmt.order_by(Frame.number.asc())
@@ -94,8 +94,8 @@ async def list_frames(
         .all()
     )
     if not include_archived:
-        rows = [f for f in rows if not frame_is_archived(f)]
-    return list(rows)
+        frame_rows = [f for f in frame_rows if not frame_is_archived(f)]
+    return list(frame_rows)
 
 
 @router.get("/{frame_id}", response_model=FrameDTO)

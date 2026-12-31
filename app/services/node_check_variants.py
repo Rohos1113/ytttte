@@ -178,14 +178,14 @@ async def activate(session, project, scope: str, unit_key: str, state: dict, var
                 info.get("excel_id") if scope == "heroes" else info.get("background") or ""))
             if ident == code and art not in matches:
                 matches.append(art)
-        canonical = (Path(project.data_dir) / "characters" / f"{code}.png" if scope == "heroes" else
-                     Path(project.data_dir) / "backgrounds" / f"{code}.png" if scope == "backgrounds" else None)
-        if canonical is not None and canonical.resolve() != target.resolve():
-            if canonical.is_file() and sha256(canonical) != variant["image_sha256"]:
-                snapshot(canonical, unit_key=unit_key)
-                archive_file(project, scope, unit_key, canonical, archived_reason="before_restore")
-            canonical.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, canonical)
+        canonical_path = (Path(project.data_dir) / "characters" / f"{code}.png" if scope == "heroes" else
+                          Path(project.data_dir) / "backgrounds" / f"{code}.png" if scope == "backgrounds" else None)
+        if canonical_path is not None and canonical_path.resolve() != target.resolve():
+            if canonical_path.is_file() and sha256(canonical_path) != variant["image_sha256"]:
+                snapshot(canonical_path, unit_key=unit_key)
+                archive_file(project, scope, unit_key, canonical_path, archived_reason="before_restore")
+            canonical_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, canonical_path)
     if matches:
         active = max(matches, key=lambda a: a.id)
         active.path = str(target)

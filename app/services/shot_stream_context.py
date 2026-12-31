@@ -5,6 +5,7 @@ import json
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 _folder: ContextVar[Path | None] = ContextVar("shot_stream_folder", default=None)
@@ -46,7 +47,7 @@ class ShotStreamJournal:
         self.raw = self.prefix.with_suffix(".sse").open("x", encoding="utf-8")
         self.content = self.prefix.with_suffix(".txt").open("x", encoding="utf-8")
         self.metadata = self.prefix.with_suffix(".json")
-        self.state = {
+        self.state: dict[str, Any] = {
             "complete": False, "completion_scope": "transport", "lines": 0, "chars": 0,
             "raw_path": str(self.prefix.with_suffix(".sse")),
             "text_path": str(self.prefix.with_suffix(".txt")),

@@ -112,6 +112,7 @@ async def run(session: AsyncSession, project: Project, bot: object | None = None
         )
 
     if partial:
+        assert previous_status is not None
         project.status = previous_status
         await session.commit()
         return

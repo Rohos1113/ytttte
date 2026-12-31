@@ -44,8 +44,10 @@ def _references(state: dict, card: dict) -> str:
     offset = len(labels) + 1
     labels.extend(f"Image {index} — предмет {code}." for index, code in enumerate(card.get("предметы", []), offset))
     data = state.get("shot_data")
-    chain = data.get("reference_chain") if isinstance(data, dict) else None
-    previous = chain.get("previous") if isinstance(chain, dict) else None
+    raw_chain = data.get("reference_chain") if isinstance(data, dict) else None
+    chain: dict[str, Any] = raw_chain if isinstance(raw_chain, dict) else {}
+    raw_previous = chain.get("previous")
+    previous = raw_previous if isinstance(raw_previous, dict) else None
     if isinstance(previous, dict) and str(previous.get("name") or "").strip():
         self_start = (str(previous.get("shot_id") or "") == str(card.get("id") or "")
                       and previous.get("phase") == "start")
@@ -166,7 +168,7 @@ def _attempt_report(project: Any, node_key: str, scene: int, ids: list[str], att
     root = Path(data_dir) / "excel_gpt_uploads" / node_key / "attempts"
     root.mkdir(parents=True, exist_ok=True)
     response = json.dumps(payload, ensure_ascii=False, sort_keys=True) if payload is not None else ""
-    causes = []
+    causes: list[dict[str, Any]] = []
     current = error
     while current is not None and len(causes) < 8:
         causes.append({"type": type(current).__name__, "message": str(current),

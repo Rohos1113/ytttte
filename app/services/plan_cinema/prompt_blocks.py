@@ -41,7 +41,8 @@ def chain_from_state(state: Mapping[str, Any]) -> Mapping[str, Any]:
 
 def prompt_suffix(state: Mapping[str, Any], card: Mapping[str, Any]) -> str:
     chain = chain_from_state(state)
-    previous = chain.get("previous") if isinstance(chain.get("previous"), Mapping) else {}
+    raw_previous = chain.get("previous")
+    previous: Mapping[str, Any] = raw_previous if isinstance(raw_previous, Mapping) else {}
     name = str(previous.get("name") or "").strip()
     details = state.get("reference_descriptions")
     if isinstance(details, list):

@@ -15,15 +15,24 @@ import time
 from pathlib import Path
 
 import pytest
+from alembic.script import ScriptDirectory
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from app.db_migrations import upgrade_to_head_sync
+from app.db_migrations import alembic_config, upgrade_to_head_sync
 from app.services import publications_store as ps
 from app.services import publish_accounts as pa
 
 PLATFORMS = ["tiktok", "vk_clips", "youtube_shorts"]
 _TABLES = {"publications", "publish_approvals", "publication_manual_actions"}
+
+
+def _head_revision() -> str:
+    cfg = alembic_config()
+    cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "migrations"))
+    head = ScriptDirectory.from_config(cfg).get_current_head()
+    assert head is not None
+    return head
 
 
 @pytest.fixture(autouse=True)
@@ -375,7 +384,7 @@ def test_database_at_0017_is_caught_up_and_upgrade_is_idempotent(tmp_path):
     assert _tables(db) >= _TABLES
     upgrade_to_head_sync(db)
     with sqlite3.connect(db) as con:
-        assert con.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0024"
+        assert con.execute("SELECT version_num FROM alembic_version").fetchone()[0] == _head_revision()
 
 
 async def test_store_works_on_alembic_database_and_matches_its_shape(tmp_path):

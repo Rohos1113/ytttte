@@ -7,7 +7,6 @@ from tests.test_plan_cinema_prompts_v2 import TEMPLATE
 
 def test_mixed_absence_and_other_person_emotion_are_context_not_literal_prompt():
     shot, attrs, characters, location = data()
-    before = copy.deepcopy(shot)
     shot["кто_где"] += " Других персонажей на старте нет."
     shot["эмоции"] = "Сдержанность Амиры при входе; спокойная деловитость Лидии."
     characters["c99"] = {"id": "c99", "имя": "Амира"}

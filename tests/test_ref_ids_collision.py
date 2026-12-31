@@ -92,7 +92,7 @@ async def test_facts_for_rows_typed_refs_do_not_cross_tables() -> None:
 
 @pytest.mark.asyncio
 async def test_spent_since_typed_refs_and_backward_compat() -> None:
-    tenant = await _colliding_rows()
+    await _colliding_rows()
     async with session_scope() as s:
         mark = _Mark(llm_id=0, media_id=0, at=datetime(2020, 1, 1))
         typed_total, typed_refs = await _spent_since(s, 3, mark, typed=True)

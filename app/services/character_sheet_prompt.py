@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.services.excel_characters import ExcelCharacter
+
 SHEET_PRESENTATION = (
     "CHARACTER SHEET PRESENTATION (takes precedence over scene-style instructions): "
     "Preserve the selected sheet layout, view count, background and lighting for every character, "
@@ -23,7 +28,7 @@ def sheet_request(text: str) -> str:
     return text.rstrip() + "\n\n" + SHEET_PRESENTATION
 
 
-def variation_brief(character: object, characters: list) -> str:
+def variation_brief(character: ExcelCharacter, characters: list[ExcelCharacter]) -> str:
     """Pass source identity and explicit changes separately to the same sheet builder."""
     refs = set(getattr(character, "ref_ids", []) or [])
     parents = [item for item in characters if item.id in refs]

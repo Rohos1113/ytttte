@@ -649,7 +649,7 @@ def _neutral_activity(where: Any) -> str:
 
 def _release_items(
     previous_chars: Mapping[str, Mapping[str, Any]],
-    current_chars: Mapping[str, Mapping[str, Any]],
+    current_chars: dict[str, dict[str, Any]],
     current_items: dict[str, dict[str, Any]],
     *,
     actor_code: str = "",
@@ -770,7 +770,7 @@ def _repair_occupations(
     """
     action_text = _action_activity(action)
     action_norm = _norm(action)
-    for key, char in char_states.items():
+    for _key, char in char_states.items():
         activity = _text(char.get("занятие"))
         if not activity:
             continue
@@ -913,7 +913,7 @@ def _frames_from_links(
     elif isinstance(logic.get("единицы"), list):
         scene_rows = [logic]
     character_states: dict[str, dict[str, Any]] = {}
-    initial = []
+    initial: list[Any] = []
     if isinstance(logic.get("начальное_состояние"), Sequence):
         initial.extend(logic.get("начальное_состояние") or [])
     for scene in scene_rows:
@@ -990,6 +990,7 @@ def _frames_from_links(
         action = _text(link.get("что_делает"))
 
         before_raw = link.get("до") if not is_timeline else None
+        after_raw: Any
         if is_timeline:
             actor_state = current_chars.get(_character_key(actor_code, ""))
             after_raw = {
@@ -1044,21 +1045,21 @@ def _frames_from_links(
                 ))
         # Звено предмета: у предмета свои до/после (где, состояние, у_кого).
         if actor_code.startswith("p") or (isinstance(before_raw, Mapping) and "где" in before_raw):
-            target = actor_code if actor_code.startswith("p") else ""
-            if target:
+            item_target = actor_code if actor_code.startswith("p") else ""
+            if item_target:
                 for raw, stations, chars in (
                     (before_raw, before_items, before_chars),
                     (after_raw, after_items, after_chars),
                 ):
                     if not isinstance(raw, Mapping):
                         continue
-                    item = stations.setdefault(target, {
-                        "код": target, "название": item_codes.get(target, target),
+                    item = stations.setdefault(item_target, {
+                        "код": item_target, "название": item_codes.get(item_target, item_target),
                         "где": "", "у_кого": None, "состояние": "", "виден": True,
                     })
                     _apply_item_state(item, raw, characters)
                     if "у_кого" in raw:
-                        _set_item_owner(stations, chars, target, item.get("у_кого"))
+                        _set_item_owner(stations, chars, item_target, item.get("у_кого"))
         # Надетое изделие следует за тем, кто его надел.
         if actor_code and not actor_code.startswith("p"):
             _wear_items_for_actor(
@@ -1226,7 +1227,7 @@ def validate_and_merge(
         if raw_id and raw_id != base_id:
             problems.append(f"{label}: id {raw_id!r}, ожидался {base_id!r}")
             continue
-        frame = {
+        frame: dict[str, Any] = {
             "id": base_id,
             "логика_порядок": base.get("логика_порядок"),
             "фон_код": _text(base.get("фон_код")),

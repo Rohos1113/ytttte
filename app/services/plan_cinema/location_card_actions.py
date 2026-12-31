@@ -66,7 +66,7 @@ def card_spec(project: Any, attrs: dict[str, Any], media: dict[str, Any]) -> dic
                 project, None, attrs.get("root_card_code"), str(attrs.get("root_code") or attrs.get("parent") or code)
             )
         prompt = locations.build_child_prompt(project, attrs, passport)
-        spec = {
+        spec: dict[str, Any] = {
             "version": 2, "reference_contract": LOCATION_REFERENCE_CONTRACT,
             "location_code": code, "location_id": str(passport.get("id") or attrs.get("root_location_id") or code),
             "source_key": str(attrs.get("root_source_key") or attrs.get("source_key") or ""),

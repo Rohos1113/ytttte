@@ -141,9 +141,15 @@ async def _run_assemble(session: AsyncSession, project: Project, bot: Any = None
 
     # Архив прежнего разбиения по плану (1000xx) в сборку не идёт.
     frames_all = live_frames(
-        (await session.execute(select(Frame).where(Frame.project_id == project.id).order_by(Frame.number)))
-        .scalars()
-        .all()
+        list(
+            (
+                await session.execute(
+                    select(Frame).where(Frame.project_id == project.id).order_by(Frame.number)
+                )
+            )
+            .scalars()
+            .all()
+        )
     )
     if not frames_all:
         from app.services.ensure_frames_from_disk import bootstrap_project_frames_from_disk
@@ -156,13 +162,15 @@ async def _run_assemble(session: AsyncSession, project: Project, bot: Any = None
                 boot["frames_created"],
             )
         frames_all = live_frames(
-            (
-                await session.execute(
-                    select(Frame).where(Frame.project_id == project.id).order_by(Frame.number)
+            list(
+                (
+                    await session.execute(
+                        select(Frame).where(Frame.project_id == project.id).order_by(Frame.number)
+                    )
                 )
+                .scalars()
+                .all()
             )
-            .scalars()
-            .all()
         )
     if not frames_all:
         raise RuntimeError("нет кадров — положите clip_*/frame_* в videos/scenes или project.xlsx")

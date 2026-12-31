@@ -197,6 +197,8 @@ def location_view_text(location: Mapping[str, Any], camera_endpoint: Mapping[str
                 + f"{names[far]} в глубине, {names[near]} ближе к камере. "
                 + "Использовать проекцию камеры кадра, а не расположение на панелях референса. "
                 + "Стороны света сами по себе не определяют видимость, перекрытия и экранные места объектов.")
+    if direction is None:
+        return ""
     selection = f"PRIMARY SOURCE: {selected.upper()} panel." if selected else "Use BOTH upper and lower panels to identify the side-wall view; neither is an exact lateral camera."
     declarations = []
     for panel, facing in orientations.items():

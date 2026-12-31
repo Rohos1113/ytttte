@@ -54,9 +54,9 @@ def _node_key_for(project: Project, node_type: str, node_key: str | None) -> str
         return node_key
     from app.services.vibecode_catalog import find_canvas_node
 
-    node = find_canvas_node(project.meta, node_type=node_type)
-    key = str((node or {}).get("id") or "")
-    if not node or not key:
+    found = find_canvas_node(project.meta, node_type=node_type)
+    key = str((found or {}).get("id") or "")
+    if not found or not key:
         raise HTTPException(status_code=404, detail=f"на канвасе нет ноды {node_type}")
     return key
 

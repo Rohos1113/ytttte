@@ -480,7 +480,7 @@ async def build_repair_manifest(
     # Здесь снова источник — коды проблем отчёта. Тексты и привязки берутся
     # из отчёта и уже существующих данных, а не правятся агентом вручную.
     report_scene_texts = {
-        int(row.get("номер")): _clean_scene_edit(int(row.get("номер")), row.get("правка_текста"))
+        int(row.get("номер") or 0): _clean_scene_edit(int(row.get("номер") or 0), row.get("правка_текста"))
         for row in (additions.get("сцены") or [])
         if isinstance(row, Mapping) and int(row.get("номер") or 0)
     }
@@ -773,18 +773,18 @@ async def build_repair_manifest(
 
     # Предметы должны появиться в Логике, Пространстве и Шотах, а не только
     # в реестре и составе сцены.
-    for code, scene, text in (
+    for item_code_str, scene_no, text in (
         (p25, 2, "Консоль связи под экраном — p25."),
         (p25, 4, "Та же консоль связи — p25."),
         (p26, 16, "Резервный канал обслуживают p26 и p27."),
         (p28, 11, "Каменное ритуальное ложе — p28."),
         (p29, 25, "Тёмный дворцовый индикатор — p29."),
     ):
-        if code:
+        if item_code_str:
             logic_ops.append(
                 {
                     "op": "logic_unit_text_edit",
-                    "scene": scene,
+                    "scene": scene_no,
                     "order": 1,
                     "field": "что_делает",
                     "mode": "append",
@@ -1000,17 +1000,17 @@ async def build_repair_manifest(
             }
         )
 
-    for code, scene in ((p25, 2), (p25, 4), (p28, 11), (p29, 25), (p26, 16), (p27, 16)):
-        if not code:
+    for item_code_str, scene_no in ((p25, 2), (p25, 4), (p28, 11), (p29, 25), (p26, 16), (p27, 16)):
+        if not item_code_str:
             continue
-        name = item_name_of(code)
+        name = item_name_of(item_code_str)
         if not name:
             continue
         space_ops.append(
             {
                 "op": "space_item_add",
-                "scene": scene,
-                "items": [{"код": code, "название": name, "виден": True}],
+                "scene": scene_no,
+                "items": [{"код": item_code_str, "название": name, "виден": True}],
             }
         )
     if space_ops:
@@ -1150,13 +1150,13 @@ async def build_repair_manifest(
             }
         )
 
-    for code, scene in ((p25, 2), (p25, 4), (p28, 11), (p29, 25), (p26, 16), (p27, 16)):
-        if code:
+    for item_code_str, scene_no in ((p25, 2), (p25, 4), (p28, 11), (p29, 25), (p26, 16), (p27, 16)):
+        if item_code_str:
             shot_ops2.append(
                 {
                     "op": "shot_item_add",
-                    "scene": scene,
-                    "codes": [code],
+                    "scene": scene_no,
+                    "codes": [item_code_str],
                 }
             )
     if shot_ops2:

@@ -449,7 +449,7 @@ async def load_backgrounds(session: AsyncSession, project: Project) -> dict[str,
         if not code or entity_is_archived(en):
             continue
         attrs = en.attrs if isinstance(en.attrs, dict) else {}
-        card = {"id": code, "место": str(attrs.get("место") or en.name or "")}
+        card: dict[str, Any] = {"id": code, "место": str(attrs.get("место") or en.name or "")}
         for key in BACKGROUND_ATTR_KEYS:
             if key == "место":
                 continue

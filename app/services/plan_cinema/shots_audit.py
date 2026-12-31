@@ -50,7 +50,7 @@ def _text(value: Any) -> str:
     return " ".join(str(value or "").split())
 
 
-def _item_map(section: Any) -> dict[str, dict[str, Any]]:
+def _item_map(section: Any) -> dict[str, Mapping[str, Any]]:
     return {
         str(item.get("код")): item
         for item in ((section or {}).get("предметы") or [])
@@ -58,7 +58,7 @@ def _item_map(section: Any) -> dict[str, dict[str, Any]]:
     }
 
 
-def _char_map(section: Any) -> dict[str, dict[str, Any]]:
+def _char_map(section: Any) -> dict[str, Mapping[str, Any]]:
     return {
         str(person.get("код")): person
         for person in ((section or {}).get("персонажи") or [])
@@ -171,10 +171,7 @@ def _target_index(shots: list[dict[str, Any]], unit: int, unit_shots: Mapping[in
 def _uses_code(shot: Mapping[str, Any] | None, code: str) -> bool:
     if not shot:
         return False
-    for field in ("кто_где", "позы"):
-        if f"({code})" in _text(shot.get(field)):
-            return True
-    return False
+    return any(f"({code})" in _text(shot.get(field)) for field in ("кто_где", "позы"))
 
 
 def _map_character_code(shot: Mapping[str, Any] | None, card: Mapping[str, Any], code: str) -> str:
@@ -339,7 +336,7 @@ def _missing_changes(
             old, new = before_items.get(code), after_items.get(code)
             if not old or not new or _is_worn(old) or _is_worn(new):
                 continue
-            for field, old_value, new_value in _item_fields(old, new):
+            for field, _old_value, _new_value in _item_fields(old, new):
                 indexes = units.get(order) or []
                 if _existing_any(shots, indexes, code, field):
                     continue
@@ -360,7 +357,7 @@ def _missing_changes(
         target_shot = shots[target_index] if target_index is not None else None
         for code in set(before_chars) & set(after_chars):
             mapped = _map_character_code(target_shot, card, code)
-            for field, old_value, new_value in _char_fields(before_chars[code], after_chars[code]):
+            for field, _old_value, _new_value in _char_fields(before_chars[code], after_chars[code]):
                 indexes = units.get(order) or []
                 if _existing_any(shots, indexes, mapped, field):
                     continue
@@ -807,9 +804,9 @@ def _repair_space_cards(cards: list[dict[str, Any]]) -> tuple[list[dict[str, Any
     for code, index in transition.items():
         name = ""
         for card in out:
-            item = _item_map(card.get("после")).get(code) or _item_map(card.get("до")).get(code)
-            if item:
-                name = _text(item.get("название")) or code
+            found = _item_map(card.get("после")).get(code) or _item_map(card.get("до")).get(code)
+            if found:
+                name = _text(found.get("название")) or code
                 break
         # Удаляем из after карточки надевания и из both всех следующих карточек.
         for card_index, card in enumerate(out):
@@ -888,7 +885,6 @@ def _repair_shots(
     out = copy.deepcopy(shots)
     _clean_visible_codes(out, valid_codes, repairs)
     by_order = _cards_by_order(cards)
-    units = _unit_shots(out)
     worn = _worn_transition(cards)
     first_removed: dict[str, dict[str, Any]] = {}
     # 1. Надетый предмет перестаёт быть отдельным предметом.
@@ -929,15 +925,15 @@ def _repair_shots(
                 first_removed[code] = shot
     # 2. Смена варианта внешности при надевании.
     for code, info in worn.items():
-        shot = first_removed.get(code)
-        if shot is None:
+        target_shot = first_removed.get(code)
+        if target_shot is None:
             continue
         base, variant = info.get("base"), info.get("variant")
         if not base or not variant:
             continue
-        if not _has_change(shot, base, "appearance"):
+        if not _has_change(target_shot, base, "appearance"):
             _append_change(
-                shot,
+                target_shot,
                 base,
                 "appearance",
                 base,
@@ -946,8 +942,8 @@ def _repair_shots(
             )
             repairs.append(
                 {
-                    "сцена": shot.get("сцена"),
-                    "кадр": shot.get("id"),
+                    "сцена": target_shot.get("сцена"),
+                    "кадр": target_shot.get("id"),
                     "поле": f"пространство.changes[{base}.appearance]",
                     "было": base,
                     "стало": variant,

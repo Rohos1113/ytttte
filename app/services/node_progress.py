@@ -531,7 +531,7 @@ async def _accepted_image_progress(session: Any, project: Any, node: Any,
             accepted = {}
     except (OSError, ValueError, TypeError):
         accepted = {}
-    ready = {}
+    ready: dict[str, dict[str, Any]] = {}
     for key, card in by_id.items():
         output = shot_path(project, key)
         if not await asyncio.to_thread(_ready_file, output):
@@ -629,7 +629,7 @@ def _character_codes(characters: Any) -> set[str]:
 
 
 def _variation_pairs(count: int, variations: Any) -> set[tuple[int, int]]:
-    result = set()
+    result: set[tuple[int, int]] = set()
     for index in range(1, count + 1):
         try:
             size = max(1, min(5, int((variations or [])[index - 1] or 1)))
@@ -646,8 +646,11 @@ def _ready_reference_pair_set(artifacts: Any, kind: Any, index_key: str,
         if artifact.kind != kind or not _ready_file(artifact.path):
             continue
         meta = artifact.meta or {}
+        raw_index = meta.get(index_key)
+        if raw_index is None:
+            continue
         try:
-            pair = (int(meta.get(index_key)), int(meta.get("variation_index") or 1))
+            pair = (int(raw_index), int(meta.get("variation_index") or 1))
         except (TypeError, ValueError):
             continue
         if pair in targets:

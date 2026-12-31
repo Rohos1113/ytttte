@@ -266,7 +266,8 @@ def cast_duplicate_problems(characters: Sequence[Mapping[str, Any]] | None) -> l
     problems: list[str] = []
     seen: dict[str, list[tuple[str, str]]] = {}
     for pos, row in enumerate(rows, 1):
-        attrs = row.get("attrs") if isinstance(row.get("attrs"), Mapping) else {}
+        raw_attrs = row.get("attrs")
+        attrs = raw_attrs if isinstance(raw_attrs, Mapping) else {}
         code = _text(row.get("code") or row.get("id") or attrs.get("code")) or f"#{pos}"
         name = _text(row.get("имя") or row.get("name") or attrs.get("имя"))
         key = _fold(name)
@@ -614,7 +615,8 @@ def background_ref_problems(
     problems: list[str] = []
     for pos, scene in enumerate(scenes or [], 1):
         if isinstance(scene, Mapping):
-            attrs = scene.get("attrs") if isinstance(scene.get("attrs"), Mapping) else scene
+            raw_attrs = scene.get("attrs")
+            attrs = raw_attrs if isinstance(raw_attrs, Mapping) else scene
             sid = _text(attrs.get("номер") or attrs.get("id") or attrs.get("код") or f"#{pos}")
             code = _text(attrs.get(BACKGROUND_FIELD))
         elif isinstance(scene, (tuple, list)) and len(scene) == 2:

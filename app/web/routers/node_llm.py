@@ -109,7 +109,8 @@ def _node_info(project: Project, node_key: str) -> tuple[str, str]:
             continue
         if str(node.get("id") or "") != str(node_key):
             continue
-        data = node.get("data") if isinstance(node.get("data"), dict) else {}
+        raw_data = node.get("data")
+        data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
         return str(node.get("type") or ""), str(data.get("label") or "").strip()
     return _infer_node_type(node_key), ""
 
@@ -836,10 +837,10 @@ def _current_table_document(
         return intrinsic[:1]
     from app.services.plan_cinema.result_materialization import _PRIMARY
 
-    artifacts = [item for item in documents if item.get("name") in _ARTIFACT_NAMES
-                 or item.get("name") in _PRIMARY]
-    if artifacts:
-        return artifacts if len(artifacts) == 1 else []
+    artifact_docs = [item for item in documents if item.get("name") in _ARTIFACT_NAMES
+                     or item.get("name") in _PRIMARY]
+    if artifact_docs:
+        return artifact_docs if len(artifact_docs) == 1 else []
     replies = [item for item in documents if item.get("name") == "gpt_reply.txt"]
     if replies:
         return replies[:1]

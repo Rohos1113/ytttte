@@ -215,7 +215,7 @@ def normalize_settings(raw: Any = None, *, base: dict[str, Any] | None = None) -
 
     raw_cycles = merged.get("max_cycles")
     try:
-        cycles = int(raw_cycles)
+        cycles = int(raw_cycles) if raw_cycles is not None else int(SETTINGS_DEFAULTS["max_cycles"])
     except (TypeError, ValueError):
         cycles = int(SETTINGS_DEFAULTS["max_cycles"])
     cycles = max(MIN_CYCLES, min(MAX_CYCLES, cycles))
@@ -276,11 +276,11 @@ def _clean_rule_texts(raw: Any) -> dict[str, str]:
 CUSTOM_ID_RE = re.compile(r"^custom_[a-z0-9_]{1,40}$")
 
 
-def _clean_custom_mechanics(raw: Any) -> list[dict[str, str]]:
+def _clean_custom_mechanics(raw: Any) -> list[dict[str, Any]]:
     """Свои правила владельца: id, заголовок, текст и реакция. Мусор отбрасываем."""
     if not isinstance(raw, list):
         return []
-    out: list[dict[str, str]] = []
+    out: list[dict[str, Any]] = []
     used: set[str] = set()
     for index, item in enumerate(raw, start=1):
         if not isinstance(item, dict):
@@ -432,8 +432,10 @@ def apply_mechanics(prompt: str, scope: str, settings: dict[str, Any] | None = N
 def get_settings(project: Project, scope: str) -> dict[str, Any]:
     """Настройки проверки ноды из ``project.meta["node_checks"][scope]["settings"]``."""
     meta = project.meta if isinstance(project.meta, dict) else {}
-    checks = meta.get(META_KEY) if isinstance(meta.get(META_KEY), dict) else {}
-    state = checks.get(scope) if isinstance(checks.get(scope), dict) else {}
+    raw_checks = meta.get(META_KEY)
+    checks: dict[str, Any] = raw_checks if isinstance(raw_checks, dict) else {}
+    raw_state = checks.get(scope)
+    state: dict[str, Any] = raw_state if isinstance(raw_state, dict) else {}
     return normalize_settings(state.get("settings"))
 
 
@@ -606,10 +608,10 @@ async def collect_locations(session, project: Project) -> list[Unit]:
     local_cards = ((project.meta or {}).get("location_local_cards") or {}) if isinstance(project.meta, dict) else {}
     local_codes = {str(code).strip() for code in local_cards if str(code).strip()}
     cards: list[tuple[str, dict[str, Any], Entity | None]] = []
-    for entity in entities:
-        attrs = _attrs(entity)
+    for entity_row in entities:
+        attrs = _attrs(entity_row)
         if _is_live(attrs):
-            cards.append((str(entity.code), attrs, entity))
+            cards.append((str(entity_row.code), attrs, entity_row))
     for code, raw in (local_cards.items() if isinstance(local_cards, dict) else ()):
         if code not in local_codes or not isinstance(raw, dict):
             continue
@@ -673,7 +675,7 @@ async def collect_heroes(session, project: Project) -> list[Unit]:
     units: list[Unit] = []
     for entity in entities:
         attrs = _attrs(entity)
-        art = by_code.get(entity.code)
+        art = by_code.get(entity.code) if entity.code is not None else None
         image = _resolve_path(project, art.path) if art is not None else None
         meta = _artifact_meta(art) if art is not None else {}
         prompt = str(meta.get("hero_prompt") or meta.get("prompt") or "")
@@ -1153,8 +1155,10 @@ async def _ask(project_id: int, prompt: str, files: list[Path]) -> tuple[Any, st
 
 def read_scope_state(project: Project, scope: str) -> dict[str, Any]:
     meta = project.meta if isinstance(project.meta, dict) else {}
-    checks = meta.get(META_KEY) if isinstance(meta.get(META_KEY), dict) else {}
-    state = checks.get(scope) if isinstance(checks.get(scope), dict) else {}
+    raw_checks = meta.get(META_KEY)
+    checks: dict[str, Any] = raw_checks if isinstance(raw_checks, dict) else {}
+    raw_state = checks.get(scope)
+    state: dict[str, Any] = raw_state if isinstance(raw_state, dict) else {}
     return {
         "job": dict(state.get("job") or {"status": "idle"}),
         "units": dict(state.get("units") or {}),
@@ -1496,8 +1500,10 @@ def _queue_auto_check(project_id: int, scope: str, unit_keys: list[str] | None) 
         _pending_auto[key] = wanted or None
     elif not wanted:
         _pending_auto[key] = None
-    elif _pending_auto[key] is not None:
-        _pending_auto[key].update(wanted)
+    else:
+        pending = _pending_auto[key]
+        if pending is not None:
+            pending.update(wanted)
 
 
 async def _run_and_drain(

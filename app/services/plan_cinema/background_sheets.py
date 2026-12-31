@@ -125,7 +125,8 @@ def _angle_value(value: Any) -> str:
 
 def _angle_text(view: dict[str, Any], shot: dict[str, Any] | None = None) -> str:
     """Реальный ракурс: камера шота из «Камеры» дословно, иначе камера вида из плана."""
-    camera = view.get("камера") if isinstance(view.get("камера"), dict) else {}
+    raw_camera = view.get("камера")
+    camera: dict[str, Any] = raw_camera if isinstance(raw_camera, dict) else {}
     if isinstance(shot, dict) and shot:
         if shot.get("_camera_source") == "shots.съемка":
             state = str(shot.get("_camera_state") or "начало")
@@ -139,7 +140,8 @@ def _angle_text(view: dict[str, Any], shot: dict[str, Any] | None = None) -> str
             if angle:
                 parts.append("angle: " + "; ".join(str(value) for value in angle.values()))
             return "; ".join(parts)
-        start = shot.get("камера_начало") if isinstance(shot.get("камера_начало"), dict) else {}
+        raw_start = shot.get("камера_начало")
+        start: dict[str, Any] = raw_start if isinstance(raw_start, dict) else {}
         parts = []
         if shot.get("крупность"):
             parts.append(f"shot {shot.get('shot_id')}, framing: {shot.get('крупность')}")
@@ -152,7 +154,8 @@ def _angle_text(view: dict[str, Any], shot: dict[str, Any] | None = None) -> str
         target = _clean_text(start.get("цель"), keep_direction=True)
         if target:
             parts.append(f"target: {target}")
-        race = shot.get("ракурс") if isinstance(shot.get("ракурс"), dict) else {}
+        raw_race = shot.get("ракурс")
+        race: dict[str, Any] = raw_race if isinstance(raw_race, dict) else {}
         race_text = "; ".join(filter(None, (_angle_value(v) for v in race.values())))
         if race_text:
             parts.append(f"angle: {race_text}")

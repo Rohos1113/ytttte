@@ -2646,8 +2646,9 @@ async def replace_hero_image(
             )
             if match is not None:
                 if match.kind == ArtifactKind.item_reference:
+                    raw_idx = (match.meta or {}).get("item_index")
                     try:
-                        idx = int((match.meta or {}).get("item_index"))
+                        idx = int(raw_idx) if raw_idx is not None else None
                     except (TypeError, ValueError):
                         idx = None
                     if idx:
@@ -4816,7 +4817,7 @@ def _node_check_settings_patch(body: Any, scope: str) -> dict[str, Any]:
                 status_code=400,
                 detail=f"custom_mechanics: не больше {MAX_CUSTOM_MECHANICS} своих правил",
             )
-        custom: list[dict[str, str]] = []
+        custom: list[dict[str, Any]] = []
         for index, item in enumerate(raw_custom, start=1):
             if not isinstance(item, dict):
                 raise HTTPException(status_code=400, detail="custom_mechanics: элемент не объект")
@@ -4831,8 +4832,8 @@ def _node_check_settings_patch(body: Any, scope: str) -> dict[str, Any]:
                     status_code=400,
                     detail=f"custom_mechanics.{title}: текст длиннее {MAX_RULE_CHARS} символов",
                 )
-            severity = str(item.get("severity") or "critical").strip().lower()
-            if severity not in SEVERITIES:
+            mech_severity = str(item.get("severity") or "critical").strip().lower()
+            if mech_severity not in SEVERITIES:
                 raise HTTPException(
                     status_code=400,
                     detail=f"custom_mechanics.{title}: допустимо {', '.join(SEVERITIES)}",
@@ -4843,7 +4844,7 @@ def _node_check_settings_patch(body: Any, scope: str) -> dict[str, Any]:
 
             if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not math.isfinite(threshold) or not 0 <= threshold <= 100:
                 raise HTTPException(status_code=400, detail=f"custom_mechanics.{title}.threshold: нужно число 0..100")
-            entry = {"title": title[:120], "rule": rule, "severity": severity, "threshold": threshold}
+            entry = {"title": title[:120], "rule": rule, "severity": mech_severity, "threshold": threshold}
             if mech_id:
                 entry["id"] = mech_id
             else:

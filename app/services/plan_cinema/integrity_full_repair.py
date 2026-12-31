@@ -155,7 +155,7 @@ def _space_cards(space: dict[str, Any], scene: int, orders: Sequence[int]) -> li
     return [
         card
         for card in entry.get("кадры") or []
-        if isinstance(card, Mapping) and _text(card.get("id")) in wanted
+        if isinstance(card, dict) and _text(card.get("id")) in wanted
     ]
 
 
@@ -471,7 +471,8 @@ async def apply_full_semantics(
     )
     by_code = {_text(entity.code): entity for entity in entities if _text(entity.code)}
     by_name = {_text(entity.name): entity for entity in entities if _text(entity.name)}
-    additions = report.get("добавления") if isinstance(report.get("добавления"), Mapping) else {}
+    raw_additions = report.get("добавления")
+    additions: Mapping[str, Any] = raw_additions if isinstance(raw_additions, Mapping) else {}
 
     def addition_name(kind: str, key: str) -> str:
         for row in additions.get(kind) or []:
@@ -509,14 +510,14 @@ async def apply_full_semantics(
     p28 = by_code.get("p28")
     p30 = by_code.get("p30")
     p31 = by_code.get("p31")
-    if not all((p17, p07, p25, p28, p30, p31)):
+    if p17 is None or p07 is None or p25 is None or p28 is None or p30 is None or p31 is None:
         raise RuntimeError("ремонт: не найден один из базовых предметов реестра")
 
     space_path = space_artifact_path(project)
     if not space_path.is_file():
         raise RuntimeError(f"ремонт: нет артефакта Пространства {space_path}")
     space = json.loads(space_path.read_text(encoding="utf-8"))
-    stats = Counter()
+    stats: Counter[str] = Counter()
     touched_frames: set[int] = set()
     touched_entities: set[str] = set()
 
@@ -568,9 +569,6 @@ async def apply_full_semantics(
         if entity is not None:
             add_item(_text(entity.code), _text(entity.name), targets)
     # Уже существующие предметы, которым нужны ссылки во всех слоях.
-    p39 = by_code.get("p39")
-    p40 = by_code.get("p40")
-    p41 = by_code.get("p41")
     for code, targets in (
         ("p39", [(9, [1, 2], ["S9-K1", "S9-K2", "S9-K3"])]),
         ("p40", [(11, [10], ["S11-K9"])]),
@@ -613,7 +611,7 @@ async def apply_full_semantics(
         raise RuntimeError("ремонт: в сцене 9 нет двух реплик для привязки")
 
     # --- Логика сцены 9: принятая версия столкновения --------------------
-    logic9_changes = {
+    logic9_changes: dict[int, dict[str, Any]] = {
         2: {
             "тип": "действие",
             "кто": "повстанцы",
@@ -796,7 +794,6 @@ async def apply_full_semantics(
     # --- Чистка p10/p37/p38 из сцен 28 и 29 ------------------------------
     for scene, codes in ((28, {"p10"}), (29, {"p37", "p38"})):
         frame = ensure_scene(scene)
-        names = {_text(by_code[code].name): code for code in codes if code in by_code}
         attrs = frame.attrs if isinstance(frame.attrs, Mapping) else {}
         attrs["предметы"] = [
             value
@@ -953,9 +950,9 @@ async def apply_full_semantics(
 
     # --- Пометить изменённые объекты -------------------------------------
     for number in touched_frames:
-        frame = frames.get(number)
-        if frame is not None:
-            flag_modified(frame, "attrs")
+        touched = frames.get(number)
+        if touched is not None:
+            flag_modified(touched, "attrs")
         stats["изменено_сцен"] += 1 if number in touched_frames else 0
     # стабильная статистика по числу сцен
     stats["изменено_сцен"] = len(touched_frames)
@@ -1154,7 +1151,7 @@ async def apply_duplicate_item_cleanup(
         and not _entity_is_archived(by_code[code])
     }
     names = {code: _text(by_code[code].name) for code in item_codes}
-    stats = {
+    stats: dict[str, Any] = {
         "режим": "удаление дублей предметов, описанных в карточках",
         "запрошенные_коды": sorted(requested),
         "удаленные_коды": sorted(item_codes),

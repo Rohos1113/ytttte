@@ -39,10 +39,10 @@ def replace_table_rows(root: Any, table: dict, refs: dict, uploaded: list[dict])
     for row in uploaded:
         mapped = {}
         for header, value in row.items():
-            key = aliases.get(ti._normalized_token(header))
-            if key is None:
+            mapped_key = aliases.get(ti._normalized_token(header))
+            if mapped_key is None:
                 raise ti.TableImportError(f"неизвестная колонка: {header}")
-            mapped[key] = value
+            mapped[mapped_key] = value
         mapped_rows.append(mapped)
     groups = refs.get("groups") or []
     column_refs = refs.get("columns") or {}
@@ -65,11 +65,11 @@ def replace_table_rows(root: Any, table: dict, refs: dict, uploaded: list[dict])
             identity = tuple(str(mapped.get(key) or "") for key in key_fields) if key_fields else (index,)
             target = identities[group_index].get(identity) if expand_col else None
             fresh = target is None
-            if fresh:
+            if target is None:
                 target = {}
                 outputs[group_index].append(target)
                 identities[group_index][identity] = target
-            child = {}
+            child: dict[str, Any] = {}
             originals = ti._navigate(root, group.get("path") or [])
             sample = originals[0] if originals else {}
             for key, ref in fields.items():

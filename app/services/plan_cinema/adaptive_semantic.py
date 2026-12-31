@@ -162,7 +162,7 @@ def child_backgrounds_from_payload(
         number = record.get("номер")
         if scene_number is not None and str(number) != str(scene_number):
             continue
-        scene_key = int(number) if str(number).isdecimal() else str(number)
+        scene_key = int(number or 0) if str(number).isdecimal() else str(number)
         for child in _normalize_child_rows(record):
             existing = grouped.get(child["code"])
             if existing is None:
@@ -453,8 +453,7 @@ def normalize_logic_payload(
                 + (f": {', '.join(dropped_nums)}" if dropped_nums else "")
                 + "."
             )
-            payload = copy.deepcopy(dict(payload))
-            payload["сцены"] = [chosen]
+            payload = {**payload, "сцены": [chosen]}
             raw_scenes = payload["сцены"]
             from loguru import logger
 

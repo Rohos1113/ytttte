@@ -433,7 +433,7 @@ async def _ready_previous_reference(
     *,
     previous: Mapping[str, Any],
     previous_card: Mapping[str, Any],
-    scene_cards: list[dict[str, Any]],
+    scene_cards: list[Mapping[str, Any]],
 ) -> Path:
     """Return the previous frame only when its file and artifact are current.
 
@@ -605,13 +605,13 @@ async def resolve_card_refs(
         if path not in refs:
             refs.append(path)
     prompt = state["prompt"]
-    chain_state = state.get("shot_data") if isinstance(state.get("shot_data"), Mapping) else {}
-    chain_entry_saved = chain_state.get("reference_chain") if isinstance(chain_state, Mapping) else None
+    raw_chain_state = state.get("shot_data")
+    chain_state: Mapping[str, Any] = raw_chain_state if isinstance(raw_chain_state, Mapping) else {}
     if payload.get("reference_chain_version") == 1:
         from app.services.plan_cinema.prompt_blocks import prompt_suffix
         from app.services.plan_cinema.reference_chain import build_scene_chain
 
-        scene_cards = [
+        scene_cards: list[Mapping[str, Any]] = [
             dict(shot) for shot in (scene.attrs or {}).get("кадры", [])
             if isinstance(shot, dict) and shot.get("активен") is not False
         ]

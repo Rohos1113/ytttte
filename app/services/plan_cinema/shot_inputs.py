@@ -292,7 +292,7 @@ def batch_logic(logic: Any, beats: Sequence[Mapping[str, Any]]) -> dict[str, Any
                 ]
             bits = scene.get("биты")
             if isinstance(bits, list):
-                kept_bits: list[Any] = []
+                kept_bits = []
                 for bit in bits:
                     if not isinstance(bit, dict):
                         continue

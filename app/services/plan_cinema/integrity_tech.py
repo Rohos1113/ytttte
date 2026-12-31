@@ -324,8 +324,10 @@ async def scan(session: Any, project: Any) -> dict[str, Any]:
     items = await _load_items(session, project)
     backgrounds = await apply.load_backgrounds(session, project)
     plan = _load_plan(project)
-    plan_locs = plan.get("locations") if isinstance(plan.get("locations"), Mapping) else {}
-    bindings = plan.get("scenes") if isinstance(plan.get("scenes"), Mapping) else {}
+    raw_plan_locs = plan.get("locations")
+    plan_locs: Mapping[str, Any] = raw_plan_locs if isinstance(raw_plan_locs, Mapping) else {}
+    raw_bindings = plan.get("scenes")
+    bindings: Mapping[str, Any] = raw_bindings if isinstance(raw_bindings, Mapping) else {}
     space = _space_scenes(project)
     frames = sorted(
         await apply.load_scenes(session, project),
@@ -607,7 +609,8 @@ async def scan(session: Any, project: Any) -> dict[str, Any]:
                 for raw_item in section.get("предметы") or []:
                     register_item(raw_item, number, "пространство")
 
-        shots = attrs.get("кадры") if isinstance(attrs.get("кадры"), list) else []
+        raw_shots = attrs.get("кадры")
+        shots: list[Any] = raw_shots if isinstance(raw_shots, list) else []
         for shot in shots:
             if not isinstance(shot, Mapping):
                 continue
@@ -826,10 +829,10 @@ async def scan(session: Any, project: Any) -> dict[str, Any]:
         item_conflict_scenes[ucode] = set(item_id_refs.get(ucode, set()))
         if ucode in item_id_refs:
             item_id_refs.setdefault(target, set()).update(item_id_refs.pop(ucode))
-        for ids in scene_layer_item_ids.values():
-            if ucode in ids:
-                ids.discard(ucode)
-                ids.add(target)
+        for item_ids in scene_layer_item_ids.values():
+            if ucode in item_ids:
+                item_ids.discard(ucode)
+                item_ids.add(target)
         unknown_item_codes.pop(ucode, None)
         item_aliases.pop(ucode, None)
 
@@ -864,10 +867,10 @@ async def scan(session: Any, project: Any) -> dict[str, Any]:
                 item_id_refs.setdefault(new_code, set()).update(
                     item_id_refs.pop(ucode)
                 )
-            for ids in scene_layer_item_ids.values():
-                if ucode in ids:
-                    ids.discard(ucode)
-                    ids.add(new_code)
+            for item_ids in scene_layer_item_ids.values():
+                if ucode in item_ids:
+                    item_ids.discard(ucode)
+                    item_ids.add(new_code)
             if ucode in item_display:
                 item_display.setdefault(new_code, item_display[ucode])
             if ucode in item_context:
@@ -897,11 +900,11 @@ async def scan(session: Any, project: Any) -> dict[str, Any]:
         for old, new in remap.items():
             if old in item_id_refs:
                 item_id_refs[new].update(item_id_refs.pop(old))
-        for scene_ids in scene_layer_item_ids.values():
+        for renamed_ids in scene_layer_item_ids.values():
             for old, new in remap.items():
-                if old in scene_ids:
-                    scene_ids.discard(old)
-                    scene_ids.add(new)
+                if old in renamed_ids:
+                    renamed_ids.discard(old)
+                    renamed_ids.add(new)
         for old in list(unknown_item_names):
             if old in remap:
                 unknown_item_names.pop(old)
@@ -915,8 +918,8 @@ async def scan(session: Any, project: Any) -> dict[str, Any]:
         for token in tokens:
             raw_identities[token] = resolve_item_tokens(token)
         scene_ids: set[str] = set()
-        for ids in raw_identities.values():
-            scene_ids.update(ids)
+        for token_ids in raw_identities.values():
+            scene_ids.update(token_ids)
         layer_ids = scene_layer_item_ids.get(number, set())
         if not layer_ids and not scene_ids:
             continue
@@ -930,14 +933,14 @@ async def scan(session: Any, project: Any) -> dict[str, Any]:
             )
         missing = layer_ids - scene_ids
         if missing:
-            names: list[str] = []
+            add_names: list[str] = []
             for identity in sorted(missing):
                 label = item_label(identity)
-                if label and label not in names:
-                    names.append(label)
-            if names:
+                if label and label not in add_names:
+                    add_names.append(label)
+            if add_names:
                 item_deltas.setdefault(number, {}).setdefault("add", []).extend(
-                    names
+                    add_names
                 )
 
     # unknown / unused items
@@ -957,7 +960,7 @@ async def scan(session: Any, project: Any) -> dict[str, Any]:
     for scene_number, binding in bindings.items():
         if isinstance(binding, Mapping):
             register_location(binding.get("location_id"), int(scene_number), "привязка")
-    for code, card in backgrounds.items():
+    for _code, card in backgrounds.items():
         attrs = card if isinstance(card, Mapping) else {}
         for field in ("location_id", "location_reference_code"):
             value = _text(attrs.get(field))
@@ -1027,8 +1030,8 @@ async def scan(session: Any, project: Any) -> dict[str, Any]:
         locations_to_add[loc] = desc or f"Локация «{loc}»."
     bindings_to_add: dict[str, str] = {}
     for frame in frames:
-        number = str(int(getattr(frame, "number", 0) or 0))
-        if number in bindings:
+        scene_key = str(int(getattr(frame, "number", 0) or 0))
+        if scene_key in bindings:
             continue
         location_id = ""
         attrs = frame.attrs if isinstance(frame.attrs, Mapping) else {}
@@ -1038,7 +1041,7 @@ async def scan(session: Any, project: Any) -> dict[str, Any]:
             if location_id:
                 break
         if location_id:
-            bindings_to_add[number] = location_id
+            bindings_to_add[scene_key] = location_id
 
     problems: list[dict[str, Any]] = []
     # unknown characters
@@ -1072,10 +1075,10 @@ async def scan(session: Any, project: Any) -> dict[str, Any]:
     for code, scenes in sorted(original_unknown_items.items()):
         if code in item_alias_conflicts:
             continue
-        new_code = item_renumbered.get(code)
+        renumbered = item_renumbered.get(code)
         tail = (
-            f" После выравнивания свободных кодов карточка будет добавлена как {new_code}."
-            if new_code
+            f" После выравнивания свободных кодов карточка будет добавлена как {renumbered}."
+            if renumbered
             else ""
         )
         problems.append(
@@ -1090,24 +1093,24 @@ async def scan(session: Any, project: Any) -> dict[str, Any]:
                 ),
                 evidence=(
                     f"Сцены: {sorted(scenes)}; имя из данных: "
-                    f"{item_display.get(code) or '—'}; новый код: {new_code or code}."
+                    f"{item_display.get(code) or '—'}; новый код: {renumbered or code}."
                 ),
                 should=(
                     "Добавить карточку предмета и включить его в нужные сцены/слои."
-                    + (f" Использовать свободный код {new_code}." if new_code else "")
+                    + (f" Использовать свободный код {renumbered}." if renumbered else "")
                 ),
                 rebuild=["Предметы", "Сцены", "Логика", "Пространство", "Шоты"],
             )
         )
     for code, targets in sorted(item_alias_conflicts.items()):
         target = next(iter(targets))
-        scenes = sorted(item_conflict_scenes.get(code, set()))
+        conflict_scenes = sorted(item_conflict_scenes.get(code, set()))
         problems.append(
             _problem(
                 code=f"INT_Предметы_конфликт_кода_{code}",
                 category="другое",
                 owner="Предметы",
-                scenes=scenes,
+                scenes=conflict_scenes,
                 what=(
                     f"Код {code} используется для предмета «{item_display.get(code) or code}», "
                     f"но такой предмет уже есть под кодом {target}."
@@ -1124,15 +1127,15 @@ async def scan(session: Any, project: Any) -> dict[str, Any]:
             )
         )
     for identity, bucket in sorted(unknown_names_final.items()):
-        scenes = sorted(bucket.get("scenes") or set())
+        name_scenes = sorted(bucket.get("scenes") or set())
         problems.append(
             _problem(
                 code=f"INT_Предметы_пропущенный_предмет_имя_{_hash(identity)}",
                 category="пропущенный_предмет",
                 owner="Предметы",
-                scenes=scenes,
+                scenes=name_scenes,
                 what=f"Предмет «{bucket.get('name')}» используется в данных, но не заведён в реестре.",
-                evidence=f"Сцены: {scenes}; код в данных не указан.",
+                evidence=f"Сцены: {name_scenes}; код в данных не указан.",
                 should="Добавить карточку предмета и включить его в нужные сцены/слои.",
                 rebuild=["Предметы", "Сцены", "Логика", "Пространство", "Шоты"],
             )
@@ -1176,16 +1179,16 @@ async def scan(session: Any, project: Any) -> dict[str, Any]:
                 rebuild=["Локации"],
             )
         )
-    for scene_number, delta in sorted(cast_deltas.items()):
+    for delta_scene, delta in sorted(cast_deltas.items()):
         if delta.get("remove"):
             problems.append(
                 _problem(
-                    code=f"INT_Персонажи_лишний_в_сцене_{scene_number}",
+                    code=f"INT_Персонажи_лишний_в_сцене_{delta_scene}",
                     category="лишний_персонаж_в_сцене",
                     owner="Сцены",
-                    scenes=[scene_number],
+                    scenes=[delta_scene],
                     what="В составе сцены есть персонажи, которые не задействованы в её логике, пространстве, шотах и речи.",
-                    evidence=f"Сцена {scene_number}: {', '.join(delta['remove'])}.",
+                    evidence=f"Сцена {delta_scene}: {', '.join(delta['remove'])}.",
                     should="Убрать лишних из состава сцены или добавить действие с ними.",
                     rebuild=["Сцены"],
                 )
@@ -1193,26 +1196,26 @@ async def scan(session: Any, project: Any) -> dict[str, Any]:
         if delta.get("add"):
             problems.append(
                 _problem(
-                    code=f"INT_Персонажи_пропущен_в_сцене_{scene_number}",
+                    code=f"INT_Персонажи_пропущен_в_сцене_{delta_scene}",
                     category="невидимый_участник",
                     owner="Сцены",
-                    scenes=[scene_number],
+                    scenes=[delta_scene],
                     what="Персонаж задействован в слоях сцены, но отсутствует в её составе.",
-                    evidence=f"Сцена {scene_number}: {', '.join(delta['add'])}.",
+                    evidence=f"Сцена {delta_scene}: {', '.join(delta['add'])}.",
                     should="Добавить участника в состав сцены.",
                     rebuild=["Сцены"],
                 )
             )
-    for scene_number, delta in sorted(item_deltas.items()):
+    for delta_scene, delta in sorted(item_deltas.items()):
         if delta.get("remove"):
             problems.append(
                 _problem(
-                    code=f"INT_Предметы_лишний_в_сцене_{scene_number}",
+                    code=f"INT_Предметы_лишний_в_сцене_{delta_scene}",
                     category="лишний_предмет_в_сцене",
                     owner="Сцены",
-                    scenes=[scene_number],
+                    scenes=[delta_scene],
                     what="В составе сцены есть предметы, которые не используются в её логике, пространстве и шотах.",
-                    evidence=f"Сцена {scene_number}: {', '.join(delta['remove'])}.",
+                    evidence=f"Сцена {delta_scene}: {', '.join(delta['remove'])}.",
                     should="Убрать лишние из состава сцены или добавить действие/предмет в слои.",
                     rebuild=["Сцены"],
                 )
@@ -1220,12 +1223,12 @@ async def scan(session: Any, project: Any) -> dict[str, Any]:
         if delta.get("add"):
             problems.append(
                 _problem(
-                    code=f"INT_Предметы_пропущен_в_сцене_{scene_number}",
+                    code=f"INT_Предметы_пропущен_в_сцене_{delta_scene}",
                     category="пропущенный_предмет",
                     owner="Сцены",
-                    scenes=[scene_number],
+                    scenes=[delta_scene],
                     what="Предмет используется в слоях сцены, но отсутствует в её составе.",
-                    evidence=f"Сцена {scene_number}: {', '.join(delta['add'])}.",
+                    evidence=f"Сцена {delta_scene}: {', '.join(delta['add'])}.",
                     should="Добавить предмет в состав сцены.",
                     rebuild=["Сцены"],
                 )

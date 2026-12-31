@@ -39,7 +39,7 @@ def validate_passport(passport: Any) -> list[str]:
                 errors.append(f"{kind} #{index}: must be an object")
                 continue
             ident = row.get("id")
-            if not _text(ident):
+            if not isinstance(ident, str) or not _text(ident):
                 errors.append(f"{kind} #{index}: missing id")
             elif ident in ids:
                 errors.append(f"duplicate spatial id {ident}")
