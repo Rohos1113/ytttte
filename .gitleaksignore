@@ -124,3 +124,28 @@ ddc0be9f5f349a5811eb0020419cf4848c434644:tests/test_assembled_prompt_shortening.
 ddc0be9f5f349a5811eb0020419cf4848c434644:tests/test_assembled_prompt_shortening.py:generic-api-key:91
 ddc0be9f5f349a5811eb0020419cf4848c434644:tests/test_direct_location_registry.py:generic-api-key:56
 6a0a716cefa7f55a1eac9bc57d4c367e91a02bee:tests/test_voice_lab.py:generic-api-key:70
+
+# 2026-12-31 squash production-689 в main (68d46e31): те же известные
+# ложные срабатывания, но squash-коммит заново добавил строки и сдвинул
+# номера. Ничего нового: пустые PAY52_GPT_KEY=/CRYPTO_WEBHOOK_SECRET=,
+# PAY52_*_KEY=, имена api_model/local_key/node_key и тестовые строки.
+68d46e31818912d7bd623382040d402afbb71af4:.env.example:generic-api-key:65
+68d46e31818912d7bd623382040d402afbb71af4:app/settings.py:generic-api-key:154
+68d46e31818912d7bd623382040d402afbb71af4:deploy/studio/env.template:generic-api-key:91
+68d46e31818912d7bd623382040d402afbb71af4:node_groups/actual_cinema_mode.json:generic-api-key:271
+68d46e31818912d7bd623382040d402afbb71af4:node_groups/actual_cinema_mode.json:generic-api-key:284
+68d46e31818912d7bd623382040d402afbb71af4:node_groups/actual_cinema_mode.json:generic-api-key:332
+68d46e31818912d7bd623382040d402afbb71af4:node_groups/full-pipeline.json:generic-api-key:224
+68d46e31818912d7bd623382040d402afbb71af4:node_groups/full-pipeline.json:generic-api-key:280
+68d46e31818912d7bd623382040d402afbb71af4:node_groups/scenario_intake_start.json:generic-api-key:167
+68d46e31818912d7bd623382040d402afbb71af4:scripts/_qa_verify_fixes50.py:generic-api-key:64
+68d46e31818912d7bd623382040d402afbb71af4:tests/agents/test_chat_task_summary.py:generic-api-key:334
+68d46e31818912d7bd623382040d402afbb71af4:tests/test_assembled_prompt_node.py:generic-api-key:105
+68d46e31818912d7bd623382040d402afbb71af4:tests/test_assembled_prompt_node.py:generic-api-key:134
+68d46e31818912d7bd623382040d402afbb71af4:tests/test_assembled_prompt_shortening.py:generic-api-key:57
+68d46e31818912d7bd623382040d402afbb71af4:tests/test_assembled_prompt_shortening.py:generic-api-key:98
+68d46e31818912d7bd623382040d402afbb71af4:tests/test_backup_db.py:generic-api-key:182
+68d46e31818912d7bd623382040d402afbb71af4:tests/test_direct_location_registry.py:generic-api-key:61
+68d46e31818912d7bd623382040d402afbb71af4:web/src/lib/node-model-catalog.ts:generic-api-key:383
+68d46e31818912d7bd623382040d402afbb71af4:web/src/lib/node-model-catalog.ts:generic-api-key:396
+68d46e31818912d7bd623382040d402afbb71af4:web/src/lib/node-model-catalog.ts:generic-api-key:409
