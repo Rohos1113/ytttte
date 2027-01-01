@@ -278,11 +278,11 @@ const OAUTH_ERROR_KEYS: Record<string, string> = {
   google_failed: "auth.oauth_error_google_failed",
 };
 
-function oauthErrorFromLocation(): string | null {
+function oauthErrorKeyFromLocation(): string | null {
   if (typeof window === "undefined") return null;
   const code = new URLSearchParams(location.search).get("oauth_error");
   if (!code) return null;
-  return getTranslation(OAUTH_ERROR_KEYS[code] ?? "auth.oauth_error_google_failed");
+  return OAUTH_ERROR_KEYS[code] ?? "auth.oauth_error_google_failed";
 }
 
 function GoogleIcon() {
@@ -333,7 +333,7 @@ export function LoginPage() {
   const [err, setErr] = useState<string | null>(null); const [loading, setLoading] = useState(false); const [ok, setOk] = useState(false);
   const [oauthErr, setOauthErr] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
-  useEffect(() => { setOauthErr(oauthErrorFromLocation()); }, []);
+  useEffect(() => { setOauthErr(oauthErrorKeyFromLocation()); }, []);
   const next = typeof window !== "undefined"
     ? safeAuthNext(new URLSearchParams(location.search).get("next"), "/")
     : "/";
@@ -354,7 +354,7 @@ export function LoginPage() {
   return (
     <Shell title={t("auth.login_title")} sub={t("auth.login_sub")} foot={<>{t("auth.no_account")} <L href="/register">{t("auth.register_link")}</L></>}>
       <form onSubmit={submit} noValidate>
-        {oauthErr ? <Alert kind="error">{oauthErr}</Alert> : null}
+        {oauthErr ? <Alert kind="error">{t(oauthErr)}</Alert> : null}
         {reset ? <Alert kind="ok">{t("auth.login_reset_done")}</Alert> : null}
         {err ? <Alert kind="error">{err}</Alert> : null}
         {ok ? <Alert kind="ok">{t("auth.login_ok")}</Alert> : null}
@@ -380,7 +380,7 @@ export function RegisterPage() {
   const [msg, setMsg] = useState<string | null>(null);
   const [oauthErr, setOauthErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  useEffect(() => { setOauthErr(oauthErrorFromLocation()); }, []);
+  useEffect(() => { setOauthErr(oauthErrorKeyFromLocation()); }, []);
   const next = typeof window !== "undefined"
     ? safeAuthNext(new URLSearchParams(location.search).get("next"), "/")
     : "/";
@@ -425,7 +425,7 @@ export function RegisterPage() {
     <Shell title={t("auth.register_title")} sub={t("auth.register_sub")} foot={<>{t("auth.have_account")} <L href="/login">{t("auth.login_link")}</L></>}>
       {step === "form" ? (
         <form onSubmit={sendCode} noValidate>
-          {oauthErr ? <Alert kind="error">{oauthErr}</Alert> : null}
+          {oauthErr ? <Alert kind="error">{t(oauthErr)}</Alert> : null}
           {err ? <Alert kind="error">{err}</Alert> : null}
           <GoogleAuth intent="register" next={next} label={t("auth.google_register")} />
           <Field name="name" label={t("auth.name_label")} icon={<User className="h-5 w-5" />} value={f.name} onChange={set("name")} autoComplete="name" placeholder={t("auth.name_placeholder")} />
