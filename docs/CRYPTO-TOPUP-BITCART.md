@@ -107,7 +107,7 @@ export BITCART_CRYPTOS=btc,eth,trx,ltc,bch
 - взять **store_id** (из URL страницы магазина или ответа API);
 - создать **API-токен** (в админке, раздел настроек сервера/токенов; точный путь — по UI, swagger
   на `https://pay.<домен>/api`). Права — только на инвойсы и чтение магазинов, `full_control`
-  не давать. Токен идёт в заголовке `Authorization: <token>`.
+  не давать. Токен идёт в заголовке `Authorization: Bearer <token>`.
 
 ### 2.6. Плагин ETH payments (для USDT/ETH/TRX)
 
@@ -177,7 +177,7 @@ $2000/мес; точные цифры видны в панели при поку
   1. Проверки: включено, min ≤ сумма ≤ max, число открытых инвойсов арендатора < N.
   2. `INSERT crypto_invoices(status='new')` — сначала наша строка, потом внешний вызов (при
      ошибке Bitcart строка остаётся `error`, деньги не теряются).
-  3. `POST {BITCART_URL}/api/invoices`, `Authorization: <token>`, тело:
+  3. `POST {BITCART_URL}/api/invoices`, `Authorization: Bearer <token>`, тело:
      `{"price": amount_usd, "currency": "USD", "store_id": "...", "order_id": "<crypto_invoice.id>",
        "notification_url": f"{PUBLIC_BASE}/api/crypto/webhook/{secret}",
        "redirect_url": f"{PUBLIC_BASE}/home", "expiration": 30}`.

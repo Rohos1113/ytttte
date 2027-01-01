@@ -239,7 +239,11 @@ async def test_create_sends_exactly_the_contract_payload(
 async def test_created_invoice_carries_methods_for_the_modal(
     configured: None, fake_bitcart: FakeBitcart
 ) -> None:
-    """Методы оплаты разобраны терпимо: монета, сеть, адрес, QR, label."""
+    """Методы оплаты разобраны терпимо: монета, сеть, адрес, label.
+
+    `tron:<адрес>` без контракта — не ссылка на TRC-20, поэтому `uri` пустой:
+    модалка покажет адрес и сумму, а не отправит клиента в нативный TRX.
+    """
     invoice = await _create()
     assert invoice.external_id == "bitcart-inv-1"
     assert invoice.methods == [
@@ -249,7 +253,7 @@ async def test_created_invoice_carries_methods_for_the_modal(
             "label": "USDT (TRON)",
             "amount": "10.0",
             "address": "TXyz1234567890",
-            "uri": "tron:TXyz1234567890?amount=10",
+            "uri": "",
             "required_confirmations": 1,
             "sender_address_required": False,
         }
@@ -259,6 +263,51 @@ async def test_created_invoice_carries_methods_for_the_modal(
     assert (invoice.asset, invoice.network) == ("usdt", "tron")
     assert invoice.address == "TXyz1234567890"
     assert invoice.expected_amount == "10.0"
+
+
+def test_normalize_methods_reads_token_symbol_and_safe_tron_uri() -> None:
+    """Живой Bitcart: `currency` — код сети (`trx`/`bnb`), токен — в `symbol`.
+
+    Для TRC-20 шлюз отдаёт `tron:<адрес>` без контракта: такой URI кошелёк
+    воспримет как перевод TRX, поэтому в метод он не попадает. Флаг
+    `sender_address_required` живёт в `wallet`, а не в самом платеже.
+    """
+    methods = cp.normalize_methods(
+        {
+            "required_confirmations": 2,
+            "payments": [
+                {
+                    "currency": "trx",
+                    "symbol": "USDT",
+                    "label": "USDT (TRC-20)",
+                    "amount": "10.006565",
+                    "payment_address": "TSyntheticTronAddress000000000000",
+                    "payment_url": "tron:TSyntheticTronAddress000000000000",
+                    "wallet": {"network": "tron:728126428", "sender_address_required": True},
+                },
+                {
+                    "currency": "bnb",
+                    "symbol": "USDT",
+                    "label": "USDT (BEP-20)",
+                    "amount": "10.00656424",
+                    "payment_address": "0x0000000000000000000000000000000000000001",
+                    "payment_url": (
+                        "ethereum:0x55d398326f99059fF775485246999027B3197955@56/transfer"
+                        "?address=0x0000000000000000000000000000000000000001&uint256=1000656424"
+                    ),
+                    "wallet": {"network": "eip155:56", "sender_address_required": True},
+                },
+            ],
+        }
+    )
+    assert [(m["asset"], m["network"], m["label"]) for m in methods] == [
+        ("usdt", "tron", "USDT (TRC-20)"),
+        ("usdt", "bsc", "USDT (BEP-20)"),
+    ]
+    assert methods[0]["uri"] == ""
+    assert methods[0]["sender_address_required"] is True
+    assert methods[1]["uri"].startswith("ethereum:0x55d398326f99059fF775485246999027B3197955@56/transfer")
+    assert methods[1]["sender_address_required"] is True
 
 
 async def test_no_public_base_means_no_notification_url(
@@ -892,11 +941,12 @@ async def test_raw_never_keeps_the_webhook_secret(
     assert TOKEN not in dumped
 
 
-async def test_bitcart_client_sends_token_without_bearer(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_bitcart_client_sends_bearer_token(monkeypatch: pytest.MonkeyPatch) -> None:
     """Заголовок, адрес и таймаут клиента — контракт §6.
 
-    `Authorization: <token>` без `Bearer`; таймаут задан целиком (зависший
-    коннект к чужому инстансу — тоже отказ); токена нет в `repr`.
+    `Authorization: Bearer <token>` — так требует живой Bitcart; таймаут задан
+    целиком (зависший коннект к чужому инстансу — тоже отказ); токена нет в
+    `repr`.
     """
     real_client = httpx.AsyncClient
     seen: dict[str, Any] = {}
@@ -918,7 +968,7 @@ async def test_bitcart_client_sends_token_without_bearer(monkeypatch: pytest.Mon
 
     assert seen["method"] == "POST"
     assert seen["url"] == "https://pay.example.test/api/invoices"
-    assert seen["headers"]["authorization"] == TOKEN
+    assert seen["headers"]["authorization"] == f"Bearer {TOKEN}"
     assert seen["body"] == {"price": "10.00"}
     timeout = seen["kwargs"]["timeout"]
     assert isinstance(timeout, httpx.Timeout)

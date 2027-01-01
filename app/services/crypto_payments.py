@@ -334,21 +334,45 @@ def normalize_methods(invoice: dict) -> list[dict]:
         address = str(payment.get("payment_address") or payment.get("lookup_field") or "").strip()
         if not address:
             continue
-        asset, network = _split_asset(payment.get("currency"), wallet.get("network") or payment.get("network"))
+        wallet_network = wallet.get("network") or payment.get("network")
+        asset, network = _split_asset(payment.get("currency"), wallet_network)
+        # Bitcart кладёт в `currency` код сети (`trx`/`bnb`), а токен называет
+        # в `symbol` (`USDT`). Без этого модалка показывала «TRX (TRON)» вместо
+        # «USDT (TRON)» и рисовала иконку нативной монеты.
+        symbol = str(payment.get("symbol") or "").strip()
+        if symbol:
+            symbol_asset, symbol_network = _split_asset(symbol, wallet_network)
+            if symbol_asset:
+                asset = symbol_asset
+            if not network and symbol_network:
+                network = symbol_network
+        uri = str(payment.get("payment_url") or "").strip()
+        # TRON-демон Bitcart для TRC-20 всегда отдаёт `tron:<адрес>` без
+        # контракта и суммы — такой URI кошелёк воспримет как перевод TRX.
+        # Не показываем его как ссылку на токен: модалка использует адрес и
+        # сумму, а предупреждение требует выбрать USDT TRC-20 вручную.
+        if network == "tron" and asset != "trx":
+            uri = ""
+        # Шлюз уже знает человеческое имя кошелька (`USDT (TRC-20)`); берём его,
+        # когда есть, чтобы не показывать «USDT (TRON)» вместо стандарта.
+        gateway_label = str(payment.get("label") or "").strip()
+        sender_required = payment.get("sender_address_required")
+        if sender_required is None:
+            sender_required = wallet.get("sender_address_required")
+        if sender_required is None:
+            sender_required = invoice_sender_required
         methods.append(
             {
                 "asset": asset,
                 "network": network,
-                "label": _method_label(asset, network),
+                "label": gateway_label or _method_label(asset, network),
                 "amount": _amount_str(payment.get("amount")),
                 "address": address,
-                "uri": str(payment.get("payment_url") or "").strip(),
+                "uri": uri,
                 "required_confirmations": _as_int(
                     payment.get("required_confirmations", invoice_confirmations)
                 ),
-                "sender_address_required": bool(
-                    payment.get("sender_address_required", invoice_sender_required)
-                ),
+                "sender_address_required": bool(sender_required),
             }
         )
     return methods
