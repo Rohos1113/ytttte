@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppShell } from "@/components/shell/app-shell";
 import { SiteEntryGate } from "@/components/shell/site-entry-gate";
 import { ProjectSidebar } from "@/components/sidebar/project-sidebar";
@@ -29,6 +29,23 @@ function HomePageInner() {
   const [gptOpen, setGptOpen] = useState(false);
 
   useGlobalEvents();
+
+  // На мобильном панель проектов по умолчанию свёрнута, чтобы не сжимать
+  // рабочую область; открывается поверх по кнопке в рельсе. Явный выбор
+  // пользователя (localStorage) не переопределяем.
+  const sidebarAutoCollapsedRef = useRef(false);
+  useEffect(() => {
+    if (sidebarAutoCollapsedRef.current) return;
+    sidebarAutoCollapsedRef.current = true;
+    if (window.innerWidth >= 768) return;
+    try {
+      if (window.localStorage.getItem("vp-studio-sidebar-collapsed") === null) {
+        setSidebarCollapsed(true);
+      }
+    } catch {
+      // localStorage может быть недоступен
+    }
+  }, [setSidebarCollapsed]);
 
   // Синхронизация состояния модалок/экранов со студийной шиной событий (Topbar и др.)
   useEffect(() => {

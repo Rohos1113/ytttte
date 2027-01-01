@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect } from "react";
 import { create } from "zustand";
 
 import commonRu from "../locales/ru/common.json" with { type: "json" };
@@ -16,6 +17,8 @@ import hitlRu from "../locales/ru/hitl.json" with { type: "json" };
 import hitlEn from "../locales/en/hitl.json" with { type: "json" };
 import projectsRu from "../locales/ru/projects.json" with { type: "json" };
 import projectsEn from "../locales/en/projects.json" with { type: "json" };
+import authRu from "../locales/ru/auth.json" with { type: "json" };
+import authEn from "../locales/en/auth.json" with { type: "json" };
 
 export type Locale = "ru" | "en";
 
@@ -32,6 +35,7 @@ const DICTIONARIES: Record<Locale, Record<string, unknown>> = {
     params: paramsRu,
     hitl: hitlRu,
     projects: projectsRu,
+    auth: authRu,
   },
   en: {
     common: commonEn,
@@ -41,20 +45,28 @@ const DICTIONARIES: Record<Locale, Record<string, unknown>> = {
     params: paramsEn,
     hitl: hitlEn,
     projects: projectsEn,
+    auth: authEn,
   },
 };
+
+function syncDocumentLang(locale: Locale): Locale {
+  // После F5 layout отдаёт статический lang="ru"; синхронизируем с выбранной
+  // локалью сразу при инициализации стора, не дожидаясь клика по переключателю.
+  if (typeof document !== "undefined") document.documentElement.lang = locale;
+  return locale;
+}
 
 function getStoredLocale(): Locale {
   if (typeof window === "undefined") return DEFAULT_LOCALE;
   try {
     const saved = localStorage.getItem(LOCALE_STORAGE_KEY);
-    if (saved === "ru" || saved === "en") return saved;
+    if (saved === "ru" || saved === "en") return syncDocumentLang(saved);
     const browserLang = navigator.language?.toLowerCase() || "";
-    if (browserLang.startsWith("en")) return "en";
+    if (browserLang.startsWith("en")) return syncDocumentLang("en");
   } catch {
     // LocalStorage может быть заблокирован в incognito/iframe
   }
-  return DEFAULT_LOCALE;
+  return syncDocumentLang(DEFAULT_LOCALE);
 }
 
 interface I18nStore {
@@ -137,6 +149,12 @@ export function getTranslation(
 export function useTranslation() {
   const locale = useI18nStore((s) => s.locale);
   const setLocale = useI18nStore((s) => s.setLocale);
+
+  // Гидратация статической страницы возвращает <html lang="ru"> из layout,
+  // поэтому синхронизируем язык документа уже после монтирования и при смене локали.
+  useEffect(() => {
+    syncDocumentLang(locale);
+  }, [locale]);
 
   const t = (
     key: string,

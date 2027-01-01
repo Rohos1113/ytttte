@@ -237,7 +237,9 @@ jobs:
         # Контейнер может подняться и упасть на миграциях, и узнают об этом
         # от оператора.
         env:
-          URL: ${{ github.ref_name == 'test' && 'https://v2.studio.zukiemi.space' || vars.STUDIO_URL }}
+          # Ветка test выкладывается в app-v2; после переключения Caddy на неё
+          # это и есть боевой via-film.com, поэтому проверяем STUDIO_URL.
+          URL: ${{ vars.STUDIO_URL || 'https://via-film.com' }}
         run: |
           if [ -z "$URL" ]; then
             echo "::warning::vars.STUDIO_URL не задан — проверить снаружи нечем"

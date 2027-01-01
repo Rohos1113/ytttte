@@ -276,7 +276,7 @@ export function PaymentsPanel({ onClose }: { onClose: () => void }) {
             {free.reason ? ` · ${free.reason}` : ""}
           </div>
         ) : null}
-        <div className="mt-3 flex gap-2">
+        <div className="mt-3 flex flex-wrap gap-2">
           <Btn primary onClick={() => setCryptoModalOpen(true)}>Пополнить</Btn>
           {["500", "2000", "10000"].map((v) => (
             <Btn key={v} onClick={() => setCryptoModalOpen(true)}>+{v}</Btn>

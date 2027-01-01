@@ -991,6 +991,8 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
   const qc = useQueryClient();
   const [mediaType, setMediaType] = useState<OutseeMediaType>("image");
   const [feedKind, setFeedKind] = useState<OutseeFeedKind>("all");
+  /** История на узких экранах — выдвижная панель поверх рабочей области. */
+  const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const [imageSlug, setImageSlug] = useState("gpt-image-2");
   const [videoSlug, setVideoSlug] = useState("veo-3-1-lite");
   const [audioSlug, setAudioSlug] = useState("kie:suno-music");
@@ -3331,6 +3333,11 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
     });
   }, [open, selectedId, historyItems]);
 
+  // Закрытие генерации сбрасывает мобильную панель истории.
+  useEffect(() => {
+    if (!open) setMobileHistoryOpen(false);
+  }, [open]);
+
   if (!open) return null;
 
   const TypeIcon = ({ id }: { id: OutseeMediaType }) => {
@@ -3341,20 +3348,38 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
 
   return (
     <div className="fixed inset-y-0 right-0 left-16 z-[80] flex flex-col bg-[#0a0a0a] text-white">
-      <header className="flex h-[52px] shrink-0 items-center justify-between border-b border-white/10 bg-[#0d0d11]/90 px-4 backdrop-blur-xl">
-        <div className="flex items-center gap-3">
+      <header className="flex h-[52px] shrink-0 items-center justify-between border-b border-white/10 bg-[#0d0d11]/90 px-3 backdrop-blur-xl lg:px-4">
+        <div className="flex items-center gap-2 lg:gap-3">
           <button
             type="button"
-            onClick={() => onOpenChange(false)}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] text-white/70 transition hover:bg-white/[0.08] hover:text-white"
+            onClick={() => {
+              setMobileHistoryOpen(false);
+              onOpenChange(false);
+            }}
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.03] text-white/70 transition hover:bg-white/[0.08] hover:text-white"
           >
             <X className="h-4 w-4" />
           </button>
+          <button
+            type="button"
+            onClick={() => setMobileHistoryOpen((v) => !v)}
+            aria-label="История"
+            title="История"
+            aria-pressed={mobileHistoryOpen}
+            className={cn(
+              "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition lg:hidden",
+              mobileHistoryOpen
+                ? "border-[#2dd4bf]/50 bg-[#2dd4bf]/15 text-[#2dd4bf]"
+                : "border-white/10 bg-white/[0.03] text-white/70 hover:bg-white/[0.08] hover:text-white",
+            )}
+          >
+            <History className="h-4 w-4" />
+          </button>
           <div className="flex items-center gap-2">
-            <Layers className="h-4 w-4" style={{ color: OUTSEE_ACCENT }} />
+            <Layers className="hidden h-4 w-4 sm:block" style={{ color: OUTSEE_ACCENT }} />
             <div className="leading-tight">
               <div className="text-sm font-bold tracking-tight text-white/95">Генерация</div>
-              <div className="text-[10px] uppercase tracking-[0.16em] text-white/40">
+              <div className="hidden text-[10px] uppercase tracking-[0.16em] text-white/40 sm:block">
                 outsee create · глобально
               </div>
             </div>
@@ -3386,7 +3411,14 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
 
       <div className="flex min-h-0 flex-1">
         {/* History + feed filter */}
-        <aside className="flex w-[250px] shrink-0 flex-col border-r border-white/10 bg-[#0a0a0d]/95 backdrop-blur-xl lg:w-[290px]">
+        <aside
+          className={cn(
+            "w-[250px] shrink-0 flex-col border-r border-white/10 bg-[#0a0a0d]/95 backdrop-blur-xl lg:flex lg:w-[290px]",
+            mobileHistoryOpen
+              ? "fixed top-[52px] bottom-0 left-16 z-[90] flex shadow-[0_20px_60px_rgba(0,0,0,0.8)]"
+              : "hidden",
+          )}
+        >
           <div className="flex items-center gap-2 border-b border-white/[0.08] px-3.5 py-2.5">
             <History className="h-3.5 w-3.5 text-white/50" />
             <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-white/50">
@@ -3405,6 +3437,15 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
             <span className="ml-auto font-mono text-[10px] text-white/40 font-semibold">
               {historyItems.length}
             </span>
+            <button
+              type="button"
+              onClick={() => setMobileHistoryOpen(false)}
+              aria-label="Закрыть историю"
+              title="Закрыть историю"
+              className="ml-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-white/10 text-white/60 transition hover:bg-white/[0.08] hover:text-white lg:hidden"
+            >
+              <X className="h-3 w-3" />
+            </button>
           </div>
           <div className="space-y-2 border-b border-white/[0.08] px-2.5 py-2.5">
             <div>
@@ -3545,7 +3586,10 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
                       key={item.id}
                       role="button"
                       tabIndex={0}
-                      onClick={() => setSelectedId(item.id)}
+                      onClick={() => {
+                        setSelectedId(item.id);
+                        setMobileHistoryOpen(false);
+                      }}
                       onDoubleClick={() => applyHistoryConfig(item)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
@@ -4040,7 +4084,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
               {/* выбор модели при открытом помощнике: док скрыт, поэтому отдельный якорь у правой панели */}
               {assistantOpen && mediaType === "image" && modelOpen && (
                 <div
-                  className="absolute bottom-full right-3 z-50 mb-2 w-[520px] lg:right-5"
+                  className="absolute bottom-full right-3 z-50 mb-2 w-[min(520px,calc(100vw-88px))] lg:right-5"
                   ref={modelRef2}
                 >
                   <ModelPickerPopover
@@ -4057,7 +4101,7 @@ export function OutseeCreateWorkspace({ open, onOpenChange, projectId }: Props) 
               )}
               <div
                 className={cn(
-                  "min-w-0 flex-1 rounded-2xl border border-white/15 bg-[#121216]/95 backdrop-blur-2xl shadow-[0_20px_60px_rgba(0,0,0,0.85)] ring-1 ring-white/10",
+                  "min-w-0 flex-1 rounded-2xl border border-white/15 bg-[#121216]/95 backdrop-blur-2xl max-lg:backdrop-blur-none shadow-[0_20px_60px_rgba(0,0,0,0.85)] ring-1 ring-white/10",
                   assistantOpen && mediaType === "image" && "hidden",
                 )}
               >
@@ -6276,9 +6320,14 @@ function ModelPickerPopover({
 
   return (
     <div
-      className="absolute bottom-full left-0 z-50 mb-3 flex max-h-[76vh] flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#121216]/95 backdrop-blur-2xl shadow-[0_25px_70px_rgba(0,0,0,0.85)] ring-1 ring-white/10"
+      className="absolute bottom-full left-0 z-50 mb-3 flex max-h-[76vh] flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#121216]/95 backdrop-blur-2xl shadow-[0_25px_70px_rgba(0,0,0,0.85)] ring-1 ring-white/10 max-lg:fixed max-lg:inset-x-2 max-lg:bottom-2 max-lg:z-[120] max-lg:mb-0"
       style={{
-        width: mediaType === "video" ? 760 : mediaType === "audio" ? 560 : 700,
+        width:
+          mediaType === "video"
+            ? "min(760px, calc(100vw - 16px))"
+            : mediaType === "audio"
+              ? "min(560px, calc(100vw - 16px))"
+              : "min(700px, calc(100vw - 16px))",
         // Окно фиксированной высоты: длинные списки моделей прокручиваются внутри,
         // а не растягивают меню выбора модели.
         height: "min(480px, 72vh)",
@@ -6324,7 +6373,7 @@ function ModelPickerPopover({
         /* Аудио: слева движки Suno / ElevenLabs, справа прокручиваемый список действий */
         <div className="flex min-h-0 flex-1">
           <div
-            className="w-[188px] shrink-0 overflow-y-auto border-r border-white/[0.08] p-2"
+            className="w-[188px] shrink-0 overflow-y-auto border-r border-white/[0.08] p-2 max-lg:w-[112px]"
             role="tablist"
             aria-label="Движки"
           >
@@ -6430,7 +6479,7 @@ function ModelPickerPopover({
         /* Видео/Фото: слева бренды, справа модели выбранного бренда */
         <div className="flex min-h-0 flex-1">
           <div
-            className="w-[214px] shrink-0 overflow-y-auto border-r border-white/[0.08] p-2"
+            className="w-[214px] shrink-0 overflow-y-auto border-r border-white/[0.08] p-2 max-lg:w-[128px]"
             role="tablist"
             aria-label="Бренды"
           >

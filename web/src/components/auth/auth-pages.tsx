@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { safeAuthNext } from "@/lib/safe-next";
+import { getTranslation, useTranslation } from "@/lib/i18n";
+import { LanguageSwitcher } from "@/components/ui/language-switcher";
 import { ArrowLeft, Check, CircleAlert, Eye, EyeOff, Loader2, Lock, Mail, MailCheck, User } from "lucide-react";
 
 export const AUTH_TOKEN_KEY = "vp-auth-token";
@@ -9,6 +11,42 @@ const A = "#2dd4bf";
 const FONT = { fontFamily: "Rubik, sans-serif" } as const;
 
 export type AuthUser = { id: number; email: string; username: string; name: string; role: string; email_verified: boolean; created_at: number; last_login?: number | null };
+
+/** Серверные ошибки приходят по-русски; переводим известные тексты, остальные показываем как есть. */
+function translateAuthError(raw: string): string {
+  const msg = raw.trim();
+  let m = msg.match(/^слишком много неудачных попыток, подождите (\d+) с$/i);
+  if (m) return getTranslation("auth.error_too_many_attempts", { seconds: m[1] });
+  m = msg.match(/^Повторный код можно запросить через (\d+) с$/i);
+  if (m) return getTranslation("auth.error_resend_wait", { seconds: m[1] });
+  m = msg.match(/^Неверный код\. Осталось попыток: (\d+)$/i);
+  if (m) return getTranslation("auth.error_code_wrong", { left: m[1] });
+  m = msg.match(/^пароль короче (\d+) символов/i);
+  if (m) return getTranslation("auth.error_password_short", { min: m[1] });
+  m = msg.match(/^пароль длиннее (\d+) символов/i);
+  if (m) return getTranslation("auth.error_password_long", { max: m[1] });
+  const normalized = msg.toLowerCase();
+  if (normalized.startsWith("учётных записей в этой установке нет")) return getTranslation("auth.error_accounts_disabled");
+  const exact: Record<string, string> = {
+    "неверный адрес или пароль": "auth.error_invalid_credentials",
+    "учётные записи отключены": "auth.error_accounts_disabled",
+    "некорректный адрес электронной почты": "auth.error_invalid_email",
+    "учётная запись с таким адресом уже зарегистрирована": "auth.error_email_taken",
+    "не удалось отправить письмо с кодом. попробуйте позже.": "auth.error_send_failed",
+    "введите код подтверждения": "auth.error_code_required",
+    "код не найден или истёк срок его действия. запросите новый код.": "auth.error_code_expired",
+    "превышено количество попыток. запросите новый код.": "auth.error_attempts_exceeded",
+    "неверный код. попытки исчерпаны, запросите новый код.": "auth.error_code_wrong_final",
+    "пароль не должен начинаться или заканчиваться пробелом": "auth.error_password_spaces",
+    "этот пароль встречается в списках подбора первым": "auth.error_password_common",
+    "в пароле меньше пяти разных символов": "auth.error_password_variety",
+    "пользователь с таким адресом не найден": "auth.error_user_not_found",
+    "нужен вход": "auth.error_auth_required",
+    "текущий пароль не подошёл": "auth.error_invalid_credentials",
+  };
+  const key = exact[normalized];
+  return key ? getTranslation(key) : msg;
+}
 
 export function getToken(): string | null {
   try { return localStorage.getItem(AUTH_TOKEN_KEY); } catch { return null; }
@@ -35,7 +73,7 @@ export async function authApi<T = any>(path: string, body?: unknown, method?: st
   try { data = await r.json(); } catch {}
   if (!r.ok) {
     const d = data?.detail;
-    throw new Error(typeof d === "string" ? d : Array.isArray(d) ? "Проверьте поля формы" : `Ошибка ${r.status}`);
+    throw new Error(typeof d === "string" ? translateAuthError(d) : Array.isArray(d) ? getTranslation("auth.error_fields") : getTranslation("auth.error_status", { status: r.status }));
   }
   return data as T;
 }
@@ -91,18 +129,22 @@ function pwValid(p: string) { return p.length >= 8 && /[A-Za-zА-Яа-я]/.test(
 
 /* ---------- UI ---------- */
 /** Кадры на странице входа: первый — широкий (на всю ширину колонки), остальные — квадратные. */
-const SHELL_SHOTS: { src: string; alt: string; wide?: boolean }[] = [
-  { src: "/login/knight.webp", alt: "Рыцарь в золотой маске", wide: true },
-  { src: "/login/origami-birds.webp", alt: "Оригами-птицы в библиотеке" },
-  { src: "/login/penthouse-bedroom.webp", alt: "Спальня в пентхаусе с видом на город" },
-  { src: "/login/soldiers-defeated.webp", alt: "Побеждённые солдаты" },
-  { src: "/login/astronaut-planet.webp", alt: "Космонавт на тёмной планете" },
+const SHELL_SHOTS: { src: string; altKey: string; wide?: boolean }[] = [
+  { src: "/login/knight.webp", altKey: "auth.shot_knight", wide: true },
+  { src: "/login/origami-birds.webp", altKey: "auth.shot_origami" },
+  { src: "/login/penthouse-bedroom.webp", altKey: "auth.shot_penthouse" },
+  { src: "/login/soldiers-defeated.webp", altKey: "auth.shot_soldiers" },
+  { src: "/login/astronaut-planet.webp", altKey: "auth.shot_astronaut" },
 ];
 
 function Shell({ title, sub, children, foot }: { title: string; sub?: string; children: React.ReactNode; foot?: React.ReactNode }) {
+  const { t } = useTranslation();
   return (
-    <div className="min-h-screen w-full bg-[#070909] text-white" style={FONT}>
+    <div className="relative min-h-screen w-full bg-[#070909] text-white" style={FONT}>
       <style>{`@keyframes viaIn{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}@keyframes viaGlow{0%,100%{opacity:.35}50%{opacity:.6}}.via-in{animation:viaIn .45s cubic-bezier(.2,.8,.2,1) both}`}</style>
+      <div className="absolute right-4 top-4 z-20 flex items-center gap-2 sm:right-6 sm:top-6">
+        <LanguageSwitcher variant="compact" />
+      </div>
       <div className="grid min-h-screen lg:grid-cols-[1.05fr_1fr]">
         <aside className="relative hidden overflow-hidden lg:block">
           <div className="absolute inset-0" style={{ background: `radial-gradient(60% 50% at 30% 30%, ${A}22, transparent 70%), radial-gradient(50% 40% at 80% 90%, ${A}14, transparent 70%)`, animation: "viaGlow 6s ease-in-out infinite" }} />
@@ -111,8 +153,8 @@ function Shell({ title, sub, children, foot }: { title: string; sub?: string; ch
               <img src="/via-logo.png" alt="VIA" className="h-9 w-auto select-none" draggable={false} />
             </a>
             <div className="mt-8 mb-8">
-              <h2 className="text-[40px] font-semibold leading-[1.1]">Контент-завод<br /><span style={{ color: A }}>мультфильмов и сериалов</span></h2>
-              <p className="mt-4 max-w-md text-[17px] text-zinc-400">Сценарий, персонажи, кадры, анимация, озвучка и монтаж — в одном пайплайне.</p>
+              <h2 className="text-[40px] font-semibold leading-[1.1]">{t("auth.aside_title_1")}<br /><span style={{ color: A }}>{t("auth.aside_title_2")}</span></h2>
+              <p className="mt-4 max-w-md text-[17px] text-zinc-400">{t("auth.aside_sub")}</p>
             </div>
             <div className="mt-auto grid grid-cols-2 gap-3">
               {SHELL_SHOTS.map((shot) => (
@@ -121,7 +163,7 @@ function Shell({ title, sub, children, foot }: { title: string; sub?: string; ch
                   className={`overflow-hidden rounded-[16px] border border-white/10 bg-black/20 ${shot.wide ? "col-span-2 aspect-[16/7]" : "aspect-[4/3]"}`}
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={shot.src} alt={shot.alt} className="h-full w-full object-cover" />
+                  <img src={shot.src} alt={t(shot.altKey)} className="h-full w-full object-cover" />
                 </div>
               ))}
             </div>
@@ -147,19 +189,20 @@ function Field({ label, icon, value, onChange, type = "text", error, ok, placeho
   label: string; icon: React.ReactNode; value: string; onChange: (v: string) => void; type?: string; error?: string | null; ok?: boolean;
   placeholder?: string; autoComplete?: string; name: string; reveal?: boolean; hint?: React.ReactNode;
 }) {
+  const { t } = useTranslation();
   const [show, setShow] = useState(false);
-  const t = reveal ? (show ? "text" : "password") : type;
+  const inputType = reveal ? (show ? "text" : "password") : type;
   const border = error ? "border-red-500/60" : ok ? "border-teal-400/40" : "border-white/10 focus-within:border-teal-400/50";
   return (
     <label className="mb-5 block">
       <span className="mb-2 block text-[15px] text-zinc-300">{label}</span>
       <span className={`flex h-[56px] items-center gap-3 rounded-[14px] border bg-white/[0.03] px-4 transition-colors duration-200 ${border}`}>
         <span className="text-zinc-500">{icon}</span>
-        <input name={name} type={t} value={value} placeholder={placeholder} autoComplete={autoComplete} onChange={(e) => onChange(e.target.value)}
+        <input name={name} type={inputType} value={value} placeholder={placeholder} autoComplete={autoComplete} onChange={(e) => onChange(e.target.value)}
           className="h-full min-w-0 flex-1 bg-transparent text-[17px] text-white outline-none placeholder:text-zinc-600" />
         {ok && !error ? <Check className="h-5 w-5" style={{ color: A }} /> : null}
         {reveal ? (
-          <button type="button" aria-label={show ? "Скрыть пароль" : "Показать пароль"} onClick={() => setShow((s) => !s)} className="text-zinc-500 transition-colors hover:text-zinc-200">
+          <button type="button" aria-label={show ? t("auth.hide_password") : t("auth.show_password")} onClick={() => setShow((s) => !s)} className="text-zinc-500 transition-colors hover:text-zinc-200">
             {show ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
           </button>
         ) : null}
@@ -170,14 +213,15 @@ function Field({ label, icon, value, onChange, type = "text", error, ok, placeho
 }
 
 function Strength({ pw }: { pw: string }) {
+  const { t } = useTranslation();
   const s = pwScore(pw);
-  const labels = ["Очень слабый", "Слабый", "Средний", "Хороший", "Надёжный"];
+  const labels = [t("auth.strength_0"), t("auth.strength_1"), t("auth.strength_2"), t("auth.strength_3"), t("auth.strength_4")];
   const colors = ["#ef4444", "#f97316", "#eab308", "#5eead4", A];
   if (!pw) return null;
   return (
     <div className="-mt-3 mb-5">
       <div className="flex gap-1.5">{[0, 1, 2, 3].map((i) => <div key={i} className="h-1.5 flex-1 rounded-full transition-all duration-300" style={{ background: i < Math.max(1, s) ? colors[s] : "rgba(255,255,255,.08)" }} />)}</div>
-      <div className="mt-1.5 text-[14px]" style={{ color: colors[s] }}>Надёжность: {labels[s]}</div>
+      <div className="mt-1.5 text-[14px]" style={{ color: colors[s] }}>{t("auth.strength_prefix", { label: labels[s] })}</div>
     </div>
   );
 }
@@ -199,6 +243,7 @@ const L = ({ href, children }: { href: string; children: React.ReactNode }) => <
 
 /* ---------- pages ---------- */
 export function LoginPage() {
+  const { t } = useTranslation();
   const [login, setLogin] = useState(""); const [pw, setPw] = useState("");
   const [err, setErr] = useState<string | null>(null); const [loading, setLoading] = useState(false); const [ok, setOk] = useState(false);
   const [touched, setTouched] = useState(false);
@@ -220,22 +265,23 @@ export function LoginPage() {
     } catch (e: any) { setErr(e.message); } finally { setLoading(false); }
   }
   return (
-    <Shell title="Вход в VIA" sub="Рады видеть Вас снова!" foot={<>Нет аккаунта? <L href="/register">Зарегистрироваться</L></>}>
+    <Shell title={t("auth.login_title")} sub={t("auth.login_sub")} foot={<>{t("auth.no_account")} <L href="/register">{t("auth.register_link")}</L></>}>
       <form onSubmit={submit} noValidate>
-        {reset ? <Alert kind="ok">Пароль изменён. Войдите с новым паролем.</Alert> : null}
+        {reset ? <Alert kind="ok">{t("auth.login_reset_done")}</Alert> : null}
         {err ? <Alert kind="error">{err}</Alert> : null}
-        {ok ? <Alert kind="ok">Вход выполнен, открываем студию…</Alert> : null}
-        <Field name="login" label="Email" icon={<Mail className="h-5 w-5" />} value={login} onChange={setLogin} type="email" autoComplete="username" placeholder="you@mail.com" error={touched && !login.trim() ? "Введите email" : null} />
-        <Field name="password" label="Пароль" icon={<Lock className="h-5 w-5" />} value={pw} onChange={setPw} reveal autoComplete="current-password" placeholder="••••••••" error={touched && !pw ? "Введите пароль" : null} />
-        <div className="-mt-2 mb-6 text-right text-[15px]"><L href="/forgot-password">Забыли пароль?</L></div>
-        <Submit loading={loading}>Войти</Submit>
-        <a href="/home" className="mt-4 flex h-[52px] items-center justify-center gap-2 rounded-[14px] border border-white/10 text-[16px] text-zinc-400 transition-colors hover:text-zinc-200"><ArrowLeft className="h-4 w-4" />На главную</a>
+        {ok ? <Alert kind="ok">{t("auth.login_ok")}</Alert> : null}
+        <Field name="login" label={t("auth.email")} icon={<Mail className="h-5 w-5" />} value={login} onChange={setLogin} type="email" autoComplete="username" placeholder="you@mail.com" error={touched && !login.trim() ? t("auth.enter_email") : null} />
+        <Field name="password" label={t("auth.password")} icon={<Lock className="h-5 w-5" />} value={pw} onChange={setPw} reveal autoComplete="current-password" placeholder="••••••••" error={touched && !pw ? t("auth.enter_password") : null} />
+        <div className="-mt-2 mb-6 text-right text-[15px]"><L href="/forgot-password">{t("auth.login_forgot")}</L></div>
+        <Submit loading={loading}>{t("auth.login_submit")}</Submit>
+        <a href="/home" className="mt-4 flex h-[52px] items-center justify-center gap-2 rounded-[14px] border border-white/10 text-[16px] text-zinc-400 transition-colors hover:text-zinc-200"><ArrowLeft className="h-4 w-4" />{t("auth.to_home")}</a>
       </form>
     </Shell>
   );
 }
 
 export function RegisterPage() {
+  const { t } = useTranslation();
   const [f, setF] = useState({ name: "", email: "", password: "", confirm: "", code: "" });
   const [agree, setAgree] = useState(false);
   const [step, setStep] = useState<"form" | "code">("form");
@@ -245,12 +291,12 @@ export function RegisterPage() {
   const [msg, setMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const set = (k: keyof typeof f) => (v: string) => setF((p) => ({ ...p, [k]: v }));
-  const e = useMemo(() => ({
-    email: !f.email ? "Введите email" : !EMAIL_RE.test(f.email) ? "Некорректный email" : null,
-    password: !f.password ? "Придумайте пароль" : !pwValid(f.password) ? "Минимум 8 символов, буквы и цифры" : null,
-    confirm: f.confirm !== f.password || !f.confirm ? "Пароли не совпадают" : null,
-    agree: !agree ? "Нужно согласие" : null,
-  }), [f, agree]);
+  const e = {
+    email: !f.email ? t("auth.enter_email") : !EMAIL_RE.test(f.email) ? t("auth.invalid_email") : null,
+    password: !f.password ? t("auth.password_create") : !pwValid(f.password) ? t("auth.password_rules") : null,
+    confirm: f.confirm !== f.password || !f.confirm ? t("auth.passwords_mismatch") : null,
+    agree: !agree ? t("auth.agree_error") : null,
+  };
   const show = (k: keyof typeof e, v: string) => (touched || v ? e[k] : null);
   async function sendCode(ev: React.FormEvent) {
     ev.preventDefault(); setTouched(true); setErr(null); setMsg(null);
@@ -261,12 +307,12 @@ export function RegisterPage() {
       await authApi("/register/send-code", { email: f.email.trim(), password: f.password, display_name: f.name.trim() });
       setSentTo(f.email.trim());
       setStep("code");
-      setMsg(`Код отправлен на ${f.email.trim()}. Он действует 15 минут.`);
+      setMsg(t("auth.code_sent", { email: f.email.trim() }));
     } catch (x: any) { setErr(x.message); } finally { setLoading(false); }
   }
   async function confirm(ev: React.FormEvent) {
     ev.preventDefault(); setErr(null);
-    if (f.code.trim().length < 4) { setErr("Введите код из письма"); return; }
+    if (f.code.trim().length < 4) { setErr(t("auth.enter_code")); return; }
     setLoading(true);
     try {
       const r = await authApi<{ token?: string | null; email?: string; role?: string }>("/register/confirm", {
@@ -282,28 +328,28 @@ export function RegisterPage() {
     } catch (x: any) { setErr(x.message); } finally { setLoading(false); }
   }
   return (
-    <Shell title="Создать аккаунт" sub="Пара минут — и можно собирать первый ролик" foot={<>Уже есть аккаунт? <L href="/login">Войти</L></>}>
+    <Shell title={t("auth.register_title")} sub={t("auth.register_sub")} foot={<>{t("auth.have_account")} <L href="/login">{t("auth.login_link")}</L></>}>
       {step === "form" ? (
         <form onSubmit={sendCode} noValidate>
           {err ? <Alert kind="error">{err}</Alert> : null}
-          <Field name="name" label="Имя (необязательно)" icon={<User className="h-5 w-5" />} value={f.name} onChange={set("name")} autoComplete="name" placeholder="Как к вам обращаться" />
-          <Field name="email" label="Email" icon={<Mail className="h-5 w-5" />} value={f.email} onChange={set("email")} type="email" autoComplete="email" placeholder="you@mail.com" error={show("email", f.email)} ok={!e.email} />
-          <Field name="password" label="Пароль" icon={<Lock className="h-5 w-5" />} value={f.password} onChange={set("password")} reveal autoComplete="new-password" placeholder="Минимум 8 символов" error={show("password", f.password)} />
+          <Field name="name" label={t("auth.name_label")} icon={<User className="h-5 w-5" />} value={f.name} onChange={set("name")} autoComplete="name" placeholder={t("auth.name_placeholder")} />
+          <Field name="email" label={t("auth.email")} icon={<Mail className="h-5 w-5" />} value={f.email} onChange={set("email")} type="email" autoComplete="email" placeholder="you@mail.com" error={show("email", f.email)} ok={!e.email} />
+          <Field name="password" label={t("auth.password")} icon={<Lock className="h-5 w-5" />} value={f.password} onChange={set("password")} reveal autoComplete="new-password" placeholder={t("auth.password_placeholder")} error={show("password", f.password)} />
           <Strength pw={f.password} />
-          <Field name="confirm" label="Повторите пароль" icon={<Lock className="h-5 w-5" />} value={f.confirm} onChange={set("confirm")} reveal autoComplete="new-password" error={show("confirm", f.confirm)} ok={!e.confirm} />
+          <Field name="confirm" label={t("auth.password_confirm")} icon={<Lock className="h-5 w-5" />} value={f.confirm} onChange={set("confirm")} reveal autoComplete="new-password" error={show("confirm", f.confirm)} ok={!e.confirm} />
           <label className="mb-6 flex cursor-pointer items-start gap-3 text-[15px] text-zinc-400">
             <input type="checkbox" name="agree" checked={agree} onChange={(x) => setAgree(x.target.checked)} className="mt-1 h-4 w-4 accent-teal-400" />
-            <span>Принимаю условия использования и политику конфиденциальности{touched && e.agree ? <span className="block text-red-400">{e.agree}</span> : null}</span>
+            <span>{t("auth.agree_text")}{touched && e.agree ? <span className="block text-red-400">{e.agree}</span> : null}</span>
           </label>
-          <Submit loading={loading}>Получить код на почту</Submit>
+          <Submit loading={loading}>{t("auth.get_code")}</Submit>
         </form>
       ) : (
         <form onSubmit={confirm} noValidate>
           {msg ? <Alert kind="ok">{msg}</Alert> : null}
           {err ? <Alert kind="error">{err}</Alert> : null}
-          <Field name="code" label="Код из письма" icon={<MailCheck className="h-5 w-5" />} value={f.code} onChange={set("code")} autoComplete="one-time-code" placeholder="123456" />
-          <Submit loading={loading}>Зарегистрироваться</Submit>
-          <button type="button" onClick={() => { setStep("form"); setMsg(null); setErr(null); }} className="mt-4 h-[52px] w-full rounded-[14px] border border-white/10 text-[16px] text-zinc-400 transition-colors hover:text-zinc-200">Изменить данные</button>
+          <Field name="code" label={t("auth.code_label")} icon={<MailCheck className="h-5 w-5" />} value={f.code} onChange={set("code")} autoComplete="one-time-code" placeholder="123456" />
+          <Submit loading={loading}>{t("auth.register_submit")}</Submit>
+          <button type="button" onClick={() => { setStep("form"); setMsg(null); setErr(null); }} className="mt-4 h-[52px] w-full rounded-[14px] border border-white/10 text-[16px] text-zinc-400 transition-colors hover:text-zinc-200">{t("auth.change_data")}</button>
         </form>
       )}
     </Shell>
@@ -311,15 +357,17 @@ export function RegisterPage() {
 }
 
 export function VerifyEmailPage() {
+  const { t } = useTranslation();
   // В этом бэкенде почта подтверждается кодом прямо в регистрации — отдельного шага нет.
   return (
-    <Shell title="Подтверждение не требуется" sub="Почта подтверждается кодом во время регистрации" foot={<><L href="/login">Ко входу</L></>}>
-      <a href="/login" className="flex h-[56px] items-center justify-center rounded-[14px] border text-[17px] font-medium" style={{ borderColor: A + "55", background: A + "1f", color: "#ccfbf1" }}>Войти</a>
+    <Shell title={t("auth.verify_title")} sub={t("auth.verify_sub")} foot={<><L href="/login">{t("auth.to_login")}</L></>}>
+      <a href="/login" className="flex h-[56px] items-center justify-center rounded-[14px] border text-[17px] font-medium" style={{ borderColor: A + "55", background: A + "1f", color: "#ccfbf1" }}>{t("auth.login_button")}</a>
     </Shell>
   );
 }
 
 export function ForgotPasswordPage() {
+  const { t } = useTranslation();
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [pw, setPw] = useState("");
@@ -328,7 +376,7 @@ export function ForgotPasswordPage() {
   const [err, setErr] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const bad = !email ? "Введите email" : !EMAIL_RE.test(email) ? "Некорректный email" : null;
+  const bad = !email ? t("auth.enter_email") : !EMAIL_RE.test(email) ? t("auth.invalid_email") : null;
   async function sendCode(ev: React.FormEvent) {
     ev.preventDefault(); setTouched(true); setErr(null); setMsg(null);
     if (bad) return;
@@ -336,13 +384,13 @@ export function ForgotPasswordPage() {
     try {
       await authApi("/reset-password/send-code", { email: email.trim() });
       setStep("code");
-      setMsg(`Если аккаунт с таким адресом есть, код уже отправлен на ${email.trim()}.`);
+      setMsg(t("auth.forgot_sent", { email: email.trim() }));
     } catch (x: any) { setErr(x.message); } finally { setLoading(false); }
   }
   async function confirm(ev: React.FormEvent) {
     ev.preventDefault(); setErr(null);
-    if (code.trim().length < 4) { setErr("Введите код из письма"); return; }
-    if (!pwValid(pw)) { setErr("Пароль: минимум 8 символов, буквы и цифры"); return; }
+    if (code.trim().length < 4) { setErr(t("auth.enter_code")); return; }
+    if (!pwValid(pw)) { setErr(t("auth.password_min_hint")); return; }
     setLoading(true);
     try {
       await authApi("/reset-password/confirm", { email: email.trim(), code: code.trim(), new_password: pw });
@@ -350,21 +398,21 @@ export function ForgotPasswordPage() {
     } catch (x: any) { setErr(x.message); } finally { setLoading(false); }
   }
   return (
-    <Shell title="Восстановление пароля" sub={step === "email" ? "Пришлём код на почту" : "Введите код и новый пароль"} foot={<><L href="/login">← Вернуться ко входу</L></>}>
+    <Shell title={t("auth.forgot_title")} sub={step === "email" ? t("auth.forgot_sub_email") : t("auth.forgot_sub_code")} foot={<><L href="/login">{t("auth.back_login")}</L></>}>
       {step === "email" ? (
         <form onSubmit={sendCode} noValidate>
           {err ? <Alert kind="error">{err}</Alert> : null}
-          <Field name="email" label="Email" icon={<Mail className="h-5 w-5" />} value={email} onChange={setEmail} type="email" autoComplete="email" placeholder="you@mail.com" error={touched ? bad : null} />
-          <Submit loading={loading}>Получить код</Submit>
+          <Field name="email" label={t("auth.email")} icon={<Mail className="h-5 w-5" />} value={email} onChange={setEmail} type="email" autoComplete="email" placeholder="you@mail.com" error={touched ? bad : null} />
+          <Submit loading={loading}>{t("auth.get_code_short")}</Submit>
         </form>
       ) : (
         <form onSubmit={confirm} noValidate>
           {msg ? <Alert kind="ok">{msg}</Alert> : null}
           {err ? <Alert kind="error">{err}</Alert> : null}
-          <Field name="code" label="Код из письма" icon={<MailCheck className="h-5 w-5" />} value={code} onChange={setCode} autoComplete="one-time-code" placeholder="123456" />
-          <Field name="password" label="Новый пароль" icon={<Lock className="h-5 w-5" />} value={pw} onChange={setPw} reveal autoComplete="new-password" placeholder="Минимум 8 символов" />
+          <Field name="code" label={t("auth.code_label")} icon={<MailCheck className="h-5 w-5" />} value={code} onChange={setCode} autoComplete="one-time-code" placeholder="123456" />
+          <Field name="password" label={t("auth.new_password")} icon={<Lock className="h-5 w-5" />} value={pw} onChange={setPw} reveal autoComplete="new-password" placeholder={t("auth.password_placeholder")} />
           <Strength pw={pw} />
-          <Submit loading={loading}>Сменить пароль</Submit>
+          <Submit loading={loading}>{t("auth.change_password")}</Submit>
         </form>
       )}
     </Shell>

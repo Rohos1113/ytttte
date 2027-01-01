@@ -537,7 +537,7 @@ export function ProjectSidebar({
   return (
     <div
       aria-hidden={collapsed}
-      className="relative flex min-h-0 shrink-0 overflow-hidden"
+      className="relative flex min-h-0 shrink-0 overflow-hidden max-lg:absolute max-lg:inset-y-0 max-lg:left-16 max-lg:z-[70]"
       style={{
         width: collapsed ? 0 : sidebarWidth,
         transition: slideAnimating ? `width ${SLIDE_MS}ms ${SLIDE_EASE}` : undefined,

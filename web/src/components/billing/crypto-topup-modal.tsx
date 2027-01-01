@@ -309,7 +309,7 @@ export function CryptoTopupModal({ onClose, onCredited }: { onClose: () => void;
       role="dialog"
       aria-modal="true"
       aria-label="Пополнение криптовалютой"
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[30000] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
