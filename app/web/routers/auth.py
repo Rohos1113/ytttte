@@ -27,9 +27,19 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
+import hmac
+import json
+import logging
+import secrets
 import time
+from urllib.parse import quote, unquote, urlencode, urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,6 +48,16 @@ from app.web.deps import get_session
 from app.web.identity import COOKIE_NAME
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+LOGGER = logging.getLogger(__name__)
+
+#: Google OAuth 2.0 / OpenID Connect. Токен-обмен идёт только по HTTPS и
+#: только с нашим Client Secret; ID-токен проверяет tokeninfo самого Google.
+GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GOOGLE_TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo"
+#: Короткая cookie, привязывающая state к браузеру, который начал вход.
+GOOGLE_OAUTH_COOKIE = "vp_oauth_state"
+OAUTH_STATE_TTL_SEC = 600
 
 #: Сколько неудач подряд по одному адресу до временной блокировки.
 MAX_ATTEMPTS = 8
@@ -116,6 +136,198 @@ def _set_cookie(response: Response, token: str) -> None:
         secure=bool(settings.session_cookie_secure),
         path="/",
     )
+
+
+# ── Google OAuth: «Войти через Google» и регистрация в один шаг ─────────────
+
+
+class GoogleOAuthError(RuntimeError):
+    """Поток Google не сложился. `code` — ключ ошибки для страницы входа."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def _b64e(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64d(raw: str) -> bytes:
+    return base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+
+
+def _sign_state(payload: dict) -> str:
+    """Подписать state тем же секретом, что и сессию: подделать нельзя."""
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    signature = hmac.new(settings.studio_session_secret.encode("utf-8"), raw, hashlib.sha256).digest()
+    return f"{_b64e(raw)}.{_b64e(signature)}"
+
+
+def _verify_state(raw: str) -> dict | None:
+    """Проверить подпись и срок state; вернуть payload или None."""
+    try:
+        encoded, signature = raw.split(".", 1)
+        payload_raw = _b64d(encoded)
+        got = _b64d(signature)
+    except (ValueError, TypeError, binascii.Error):
+        return None
+    expected = hmac.new(settings.studio_session_secret.encode("utf-8"), payload_raw, hashlib.sha256).digest()
+    if not hmac.compare_digest(got, expected):
+        return None
+    try:
+        payload = json.loads(payload_raw)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    issued = payload.get("iat")
+    if not isinstance(issued, (int, float)) or abs(time.time() - float(issued)) > OAUTH_STATE_TTL_SEC:
+        return None
+    if not isinstance(payload.get("nonce"), str) or not payload["nonce"]:
+        return None
+    return payload
+
+
+def _safe_next(raw: str | None, fallback: str = "/") -> str:
+    """Только свой относительный путь — зеркало `web/src/lib/safe-next.ts`."""
+    value = (raw or "").strip()
+    for _ in range(3):
+        if "%" not in value:
+            break
+        try:
+            decoded = unquote(value)
+        except Exception:  # noqa: BLE001 — битое кодирование не должно ронять вход
+            return fallback
+        if decoded == value:
+            break
+        value = decoded
+    if not value or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return fallback
+    if not value.startswith("/") or value.startswith("//") or value.startswith("/\\"):
+        return fallback
+    if "\\" in value or "://" in value:
+        return fallback
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return fallback
+    if parts.scheme or parts.netloc:
+        return fallback
+    result = parts.path or "/"
+    if parts.query:
+        result += "?" + parts.query
+    if parts.fragment:
+        result += "#" + parts.fragment
+    if result.startswith("//") or result.startswith("/\\"):
+        return fallback
+    return result
+
+
+def _oauth_error_page(intent: str) -> str:
+    return "/register" if intent == "register" else "/login"
+
+
+def _oauth_deny(intent: str, code: str) -> RedirectResponse:
+    """Вернуть человека на форму с понятной ошибкой и погасить state-cookie."""
+    response = RedirectResponse(f"{_oauth_error_page(intent)}?oauth_error={quote(code, safe='')}", status_code=302)
+    response.delete_cookie(GOOGLE_OAUTH_COOKIE, path="/api/auth/google")
+    return response
+
+
+def _oauth_state_cookie(response: Response, nonce: str) -> None:
+    response.set_cookie(
+        GOOGLE_OAUTH_COOKIE,
+        nonce,
+        max_age=OAUTH_STATE_TTL_SEC,
+        httponly=True,
+        samesite="lax",
+        secure=bool(settings.session_cookie_secure),
+        path="/api/auth/google",
+    )
+
+
+async def _google_profile_from_code(code: str) -> dict:
+    """Обменять code на ID-токен и проверить его у Google.
+
+    Возвращает только подтверждённые данные: `sub`, `email`, `name`. Токены
+    и Client Secret не логируются и наружу не отдаются. Проверки `aud`, `iss`,
+    `exp` и `email_verified` обязательны: без них чужой ID-токен или
+    неподтверждённая почта открыли бы вход в чужую учётку.
+    """
+    client_id = (settings.google_oauth_client_id or "").strip()
+    client_secret = (settings.google_oauth_client_secret or "").strip()
+    redirect_uri = settings.google_oauth_redirect
+    if not (client_id and client_secret and redirect_uri):
+        raise GoogleOAuthError("google_unavailable")
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            token_resp = await client.post(
+                GOOGLE_TOKEN_URL,
+                data={
+                    "code": code,
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                    "redirect_uri": redirect_uri,
+                    "grant_type": "authorization_code",
+                },
+                headers={"Accept": "application/json"},
+            )
+            if token_resp.status_code != 200:
+                raise GoogleOAuthError("google_failed")
+            token_data = token_resp.json()
+            id_token = token_data.get("id_token") if isinstance(token_data, dict) else None
+            if not isinstance(id_token, str) or not id_token:
+                raise GoogleOAuthError("google_failed")
+            info_resp = await client.get(
+                GOOGLE_TOKENINFO_URL,
+                params={"id_token": id_token},
+                headers={"Accept": "application/json"},
+            )
+            if info_resp.status_code != 200:
+                raise GoogleOAuthError("google_failed")
+            info = info_resp.json()
+    except GoogleOAuthError:
+        raise
+    except (httpx.HTTPError, ValueError, TypeError) as exc:
+        # Ни текста ответа, ни токена: только класс сбоя.
+        LOGGER.warning("google oauth: token exchange failed (%s)", type(exc).__name__)
+        raise GoogleOAuthError("google_failed") from exc
+
+    if not isinstance(info, dict):
+        raise GoogleOAuthError("google_failed")
+    if str(info.get("aud") or "") != client_id:
+        LOGGER.warning("google oauth: id_token audience mismatch")
+        raise GoogleOAuthError("google_failed")
+    if str(info.get("iss") or "") not in {"accounts.google.com", "https://accounts.google.com"}:
+        LOGGER.warning("google oauth: id_token issuer mismatch")
+        raise GoogleOAuthError("google_failed")
+    verified = info.get("email_verified")
+    if not (verified is True or str(verified).lower() == "true"):
+        raise GoogleOAuthError("google_email_unverified")
+    exp = info.get("exp")
+    if exp is None:
+        LOGGER.warning("google oauth: id_token has no expiry")
+        raise GoogleOAuthError("google_failed")
+    try:
+        expires_at = float(exp)
+    except (TypeError, ValueError):
+        LOGGER.warning("google oauth: id_token expiry is malformed")
+        raise GoogleOAuthError("google_failed") from None
+    if expires_at + int(settings.session_leeway_sec) < time.time():
+        LOGGER.warning("google oauth: id_token expired")
+        raise GoogleOAuthError("google_failed")
+
+    email = str(info.get("email") or "").strip().lower()
+    if not email or "@" not in email:
+        raise GoogleOAuthError("google_failed")
+    name = str(info.get("name") or "").strip()[:120]
+    return {
+        "sub": str(info.get("sub") or ""),
+        "email": email,
+        "name": name or email.split("@", 1)[0],
+    }
 
 
 @router.post("/login")
@@ -385,6 +597,144 @@ async def reset_password_confirm(
     }
 
 
+@router.get("/google/start")
+async def google_start(
+    next_path: str = Query("/", alias="next", max_length=2048),
+    intent: str = Query("login", max_length=16),
+) -> RedirectResponse:
+    """Увести браузер на согласие Google и запомнить, куда вернуть человека.
+
+    `state` подписан и привязан к короткой HttpOnly-cookie: без неё чужой
+    сайт не сможет подсунуть свой code в чужой браузер (login CSRF).
+    """
+    mode = intent if intent in {"login", "register"} else "login"
+    if not settings.google_oauth_enabled:
+        return _oauth_deny(mode, "google_unavailable")
+
+    nonce = secrets.token_urlsafe(24)
+    state = _sign_state(
+        {
+            "nonce": nonce,
+            "next": _safe_next(next_path, "/"),
+            "intent": mode,
+            "iat": int(time.time()),
+        }
+    )
+    query = urlencode(
+        {
+            "client_id": settings.google_oauth_client_id.strip(),
+            "redirect_uri": settings.google_oauth_redirect,
+            "response_type": "code",
+            "scope": "openid email profile",
+            "state": state,
+            "access_type": "online",
+            "prompt": "select_account",
+        }
+    )
+    response = RedirectResponse(f"{GOOGLE_AUTH_URL}?{query}", status_code=302)
+    _oauth_state_cookie(response, nonce)
+    return response
+
+
+@router.get("/google/callback")
+async def google_callback(
+    request: Request,
+    code: str = Query("", max_length=4096),
+    state: str = Query("", max_length=4096),
+    error: str = Query("", max_length=200),
+    session: AsyncSession = Depends(get_session),
+) -> RedirectResponse:
+    """Вернуть человека с Google: проверить state, обменять code, выдать сессию.
+
+    Существующая учётка с подтверждённой Google почтой просто входит (роль и
+    баланс сохраняются). Новый адрес заводит member-аккаунт со счётом и
+    стартовыми кредитами — регистрация через Google в один шаг.
+    """
+    from sqlalchemy.exc import IntegrityError
+
+    from app.models import _now
+    from app.services import studio_users
+    from app.services.studio_auth import identity_of, issue_token
+
+    if not settings.google_oauth_enabled:
+        return _oauth_deny("login", "google_unavailable")
+
+    payload = _verify_state(state) if state else None
+    intent = "register" if payload and payload.get("intent") == "register" else "login"
+    if payload is None:
+        LOGGER.warning("google oauth: state rejected")
+        return _oauth_deny(intent, "google_state")
+    cookie_nonce = request.cookies.get(GOOGLE_OAUTH_COOKIE, "")
+    if not cookie_nonce or not hmac.compare_digest(cookie_nonce, str(payload.get("nonce") or "")):
+        LOGGER.warning("google oauth: state cookie mismatch")
+        return _oauth_deny(intent, "google_state")
+    if error:
+        LOGGER.info("google oauth: provider returned error=%s", error[:80])
+        return _oauth_deny(intent, "google_denied" if error == "access_denied" else "google_failed")
+    if not code:
+        return _oauth_deny(intent, "google_failed")
+
+    try:
+        profile = await _google_profile_from_code(code)
+    except GoogleOAuthError as exc:
+        LOGGER.warning("google oauth: %s", exc.code)
+        return _oauth_deny(intent, exc.code)
+
+    email = studio_users.normalize_email(profile["email"])
+    next_url = _safe_next(str(payload.get("next") or "/"), "/")
+    try:
+        existing = await studio_users.find_by_email(session, email)
+        if existing is not None:
+            if not existing.is_active:
+                LOGGER.warning("google oauth: account is deactivated")
+                return _oauth_deny(intent, "google_disabled")
+            existing.last_login_at = _now()
+            if not existing.email_verified:
+                existing.email_verified = True
+            user = existing
+        else:
+            try:
+                user = await studio_users.create_external_user(
+                    session,
+                    email=email,
+                    display_name=profile.get("name", ""),
+                )
+            except studio_users.UserError:
+                # Адрес успели завести параллельным запросом — входим в него.
+                await session.rollback()
+                raced = await studio_users.find_by_email(session, email)
+                if raced is None:
+                    raise
+                if not raced.is_active:
+                    return _oauth_deny(intent, "google_disabled")
+                raced.last_login_at = _now()
+                user = raced
+            else:
+                user.last_login_at = _now()
+        identity = identity_of(user)
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        raced = await studio_users.find_by_email(session, email)
+        if raced is None:
+            return _oauth_deny(intent, "google_failed")
+        if not raced.is_active:
+            return _oauth_deny(intent, "google_disabled")
+        raced.last_login_at = _now()
+        identity = identity_of(raced)
+        await session.commit()
+    except studio_users.UserError:
+        await session.rollback()
+        LOGGER.warning("google oauth: could not provision account")
+        return _oauth_deny(intent, "google_failed")
+
+    token = issue_token(identity)
+    response = RedirectResponse(next_url, status_code=302)
+    _set_cookie(response, token)
+    response.delete_cookie(GOOGLE_OAUTH_COOKIE, path="/api/auth/google")
+    return response
+
+
 @router.get("/status")
 async def auth_status() -> dict:
     """Какой режим входа действует. Единственная ручка до токена.
@@ -398,4 +748,5 @@ async def auth_status() -> dict:
         "accounts": settings.accounts_enabled,
         "sso": settings.accounts_enabled,
         "smtp_configured": settings.smtp_configured,
+        "google_oauth": settings.google_oauth_enabled,
     }

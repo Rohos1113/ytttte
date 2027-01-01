@@ -66,6 +66,11 @@ PUBLIC_PATHS: frozenset[str] = frozenset(
         # Сброс пароля
         "/api/auth/reset-password/send-code",
         "/api/auth/reset-password/confirm",
+        # Вход и регистрация через Google: start уводит на Google, callback
+        # возвращает браузер и ставит cookie сессии. Оба пути доступны без
+        # токена по определению — иначе войти через Google нельзя.
+        "/api/auth/google/start",
+        "/api/auth/google/callback",
     }
 )
 

@@ -59,8 +59,6 @@ async def create_user(
     display_name: str = "",
 ) -> StudioUser:
     """Завести учётку и счёт под ней. Пароль проверяется на стойкость."""
-    from app.services import credit_ledger as cl
-
     addr = normalize_email(email)
     if not addr or "@" not in addr:
         raise UserError(f"адрес {email!r} не похож на почтовый")
@@ -88,6 +86,54 @@ async def create_user(
     # flush, а не commit: вызывающий решает границу транзакции. Но id нужен
     # прямо сейчас — счёт заводится под него.
     await session.flush()
+    await _provision_account(session, user)
+    return user
+
+
+async def create_external_user(
+    session: Any,
+    *,
+    email: str,
+    display_name: str = "",
+    role: str = ROLE_MEMBER,
+) -> StudioUser:
+    """Завести учётку, вошедшую через внешнего провайдера (Google).
+
+    Пароля нет намеренно: `password_hash=""` не совпадёт ни с одним argon2-
+    хешем, поэтому войти по паролю в такую учётку нельзя, пока человек не
+    задаст пароль через «Забыли пароль?». Адрес уже подтверждён Google
+    (`email_verified`), повторный код на почту не нужен.
+
+    Счёт и стартовые кредиты заводятся тем же путём, что и при обычной
+    регистрации: человек без счёта не должен существовать.
+    """
+    addr = normalize_email(email)
+    if not addr or "@" not in addr:
+        raise UserError(f"адрес {email!r} не похож на почтовый")
+    if role not in ROLES:
+        raise UserError(f"роль {role!r} неизвестна; есть: {', '.join(sorted(ROLES))}")
+    if await find_by_email(session, addr) is not None:
+        raise UserError(f"учётка {addr} уже заведена")
+
+    user = StudioUser(
+        id=new_user_id(),
+        email=addr,
+        password_hash="",
+        role=role,
+        display_name=(display_name or "").strip(),
+        is_active=True,
+        token_epoch=0,
+        email_verified=True,
+    )
+    session.add(user)
+    await session.flush()
+    await _provision_account(session, user)
+    return user
+
+
+async def _provision_account(session: Any, user: StudioUser) -> None:
+    """Счёт и стартовые кредиты под свежезаведённую учётку."""
+    from app.services import credit_ledger as cl
 
     # Арендатор назначается ЯВНО, и это не перестраховка. `studio_users` вне
     # RLS — это список арендаторов, а не их данные, — а `credit_accounts` под
@@ -104,7 +150,6 @@ async def create_user(
         await rebind_tenant(session)
         await cl.ensure_account(session, user.id)
         await _grant_start_credits(session, user)
-    return user
 
 
 async def find_by_email(session: Any, email: str) -> StudioUser | None:

@@ -620,6 +620,17 @@ class Settings(BaseSettings):
     # это не касается: у него не бесконечный баланс, а отсутствие кассы.
     tenant_start_credits: float = Field(0.0, alias="TENANT_START_CREDITS")
 
+    # ── Вход через Google (OAuth 2.0 / OpenID Connect) ─────────────────────
+    # Client ID и Client Secret создаются в Google Cloud Console →
+    # APIs & Services → Credentials → OAuth client ID (Web application).
+    # Redirect URI должен совпадать с `GOOGLE_OAUTH_REDIRECT_URI`; пусто —
+    # собирается как `<STUDIO_PUBLIC_URL>/api/auth/google/callback`.
+    # Пока ключей нет, кнопки Google на страницах входа скрыты, а ручки
+    # отвечают ошибкой — вход по почте и паролю работает как прежде.
+    google_oauth_client_id: str = Field("", alias="GOOGLE_OAUTH_CLIENT_ID")
+    google_oauth_client_secret: str = Field("", alias="GOOGLE_OAUTH_CLIENT_SECRET")
+    google_oauth_redirect_uri: str = Field("", alias="GOOGLE_OAUTH_REDIRECT_URI")
+
     # ── Бесплатный уровень (docs/SAAS-PIVOT.md §5.7) ──────────────────────
     # Бесплатно всё до первой генерации видео НА АККАУНТЕ. Граница по
     # аккаунту, а не по проекту: иначе подарок повторяется с каждым новым
@@ -815,6 +826,30 @@ class Settings(BaseSettings):
         Это состояние сегодняшней установки, и ломать его незачем.
         """
         return bool(self.studio_session_secret.strip())
+
+    @property
+    def google_oauth_redirect(self) -> str:
+        """Адрес callback для Google OAuth: заданный явно или из публичного URL."""
+        explicit = (self.google_oauth_redirect_uri or "").strip()
+        if explicit:
+            return explicit
+        base = self.studio_public_base
+        return f"{base}/api/auth/google/callback" if base else ""
+
+    @property
+    def google_oauth_enabled(self) -> bool:
+        """Можно ли показывать кнопки Google и открывать OAuth-поток.
+
+        Нужны все три части: включённые учётные записи, Client ID/Secret и
+        redirect URI. Половина настроенного OAuth хуже, чем никакого: кнопка
+        увела бы человека на страницу ошибки Google.
+        """
+        return bool(
+            self.accounts_enabled
+            and (self.google_oauth_client_id or "").strip()
+            and (self.google_oauth_client_secret or "").strip()
+            and self.google_oauth_redirect
+        )
 
     @property
     def resend_configured(self) -> bool:

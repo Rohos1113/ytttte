@@ -20,6 +20,7 @@ export interface AuthStatus {
   accounts?: boolean;
   sso?: boolean;
   smtp_configured?: boolean;
+  google_oauth?: boolean;
   brand?: string;
 }
 
