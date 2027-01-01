@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { UserPrefsApplier, applyUserPrefs } from "@/components/panels/top/user-panel";
 import { logout as authLogout, useAuthUser } from "@/components/auth/auth-pages";
+import { useTranslation } from "@/lib/i18n";
 import { toThumbnailUrl } from "@/lib/thumbnail-url";
 
 const A = "#2dd4bf";
@@ -63,9 +64,9 @@ function Stat({ label, value, hint, sample }: { label: string; value: React.Reac
     </div>
   );
 }
-function Btn({ children, onClick, accent, danger, disabled, title, type = "button" }: { children: React.ReactNode; onClick?: () => void; accent?: boolean; danger?: boolean; disabled?: boolean; title?: string; type?: "button" | "submit" }) {
+function Btn({ children, onClick, accent, danger, disabled, title, testId, type = "button" }: { children: React.ReactNode; onClick?: () => void; accent?: boolean; danger?: boolean; disabled?: boolean; title?: string; testId?: string; type?: "button" | "submit" }) {
   return (
-    <button type={type} onClick={onClick} disabled={disabled} title={title}
+    <button type={type} onClick={onClick} disabled={disabled} title={title} data-testid={testId}
       className={"inline-flex items-center justify-center gap-2 rounded-[10px] px-3.5 py-2 text-[14px] transition-all duration-200 disabled:cursor-not-allowed disabled:opacity-45 " +
         (danger ? "bg-white/[0.04] text-zinc-300 hover:bg-red-500/12 hover:text-red-300" : accent ? "" : "bg-white/[0.05] text-zinc-200 hover:bg-white/[0.09]")}
       style={accent ? { background: A + "24", color: A } : undefined}>
@@ -638,6 +639,9 @@ function Header({ d }: { d: D }) {
 /* ---------- page ---------- */
 export function ProfilePage() {
   const d = useData();
+  const { t } = useTranslation();
+  const { user } = useAuthUser();
+  const [leaving, setLeaving] = useState(false);
   const [tab, setTab] = useState<TabId>("overview");
   useEffect(() => {
     const h = location.hash.replace("#", "") as TabId;
@@ -667,8 +671,14 @@ export function ProfilePage() {
           <a href="/" className="inline-flex items-center gap-2 rounded-[10px] bg-white/[0.05] px-3.5 py-2 text-[14px] text-zinc-200 transition-colors hover:bg-white/[0.09]"><ArrowLeft className="h-4 w-4" />В студию</a>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src="/via-logo.png" alt="VIA" className="h-6 opacity-80" />
-          <div className="flex-1" />
-          <span className="text-[13px] text-zinc-500">Профиль</span>
+          <div className="ml-auto flex items-center gap-2">
+            <span className="hidden text-[13px] text-zinc-500 sm:inline">Профиль</span>
+            {user ? (
+              <Btn danger disabled={leaving} testId="profile-logout" onClick={async () => { setLeaving(true); await authLogout(); location.href = "/login"; }}>
+                <LogOut className="h-4 w-4" />{t("auth.logout")}
+              </Btn>
+            ) : null}
+          </div>
         </div>
         <Header d={d} />
         <div className="grid gap-4 lg:grid-cols-[250px_1fr]">
@@ -689,6 +699,7 @@ export function ProfilePage() {
 }
 
 function AuthAccountBox() {
+  const { t } = useTranslation();
   const { user, loading } = useAuthUser();
   const [busy, setBusy] = useState(false);
   if (loading) return <div className="mt-1 text-[13px] text-zinc-500">Проверка входа…</div>;
@@ -702,7 +713,7 @@ function AuthAccountBox() {
   return (
     <div className="mt-1 flex flex-wrap items-center gap-3 rounded-[10px] bg-black/20 px-3 py-2.5" data-testid="auth-user">
       <div className="min-w-0 flex-1"><div className="text-[14px] text-white">{user.name || user.username} <span className="text-zinc-500">@{user.username}</span></div><div className="text-[12px] text-zinc-500">{user.email}{user.email_verified ? " · подтверждён" : " · не подтверждён"}{(user as any).plan ? ` · тариф ${(user as any).plan}` : ""}</div></div>
-      <Btn danger disabled={busy} onClick={async () => { setBusy(true); await authLogout(); location.href = "/login"; }}><LogOut className="h-4 w-4" />Выйти</Btn>
+      <Btn danger disabled={busy} testId="security-logout" onClick={async () => { setBusy(true); await authLogout(); location.href = "/login"; }}><LogOut className="h-4 w-4" />{t("auth.logout")}</Btn>
     </div>
   );
 }
