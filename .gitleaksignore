@@ -117,3 +117,23 @@ c7e88c94fb7a613b9e9d6e2c34e65e5621f4c907:node_groups/full-pipeline.json:generic-
 # 4) f0d388945: имя настройки "pay52_claude_low_key" в app/services/pay52_routes.py (не секрет).
 f0d388945a8447563d7226b5be3041afe1bd8185:app/services/pay52_routes.py:generic-api-key:144
 f0d388945a8447563d7226b5be3041afe1bd8185:app/services/pay52_routes.py:generic-api-key:155
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 68d46e318: история ветки test (перенесена из старого контура). Все находки —
+# ложные: имена переменных и alias'ы, пустой placeholder в env.template, ключи
+# нод и id моделей в коде/тестах, фиктивный sk-LIVEKEY в тесте маскирования.
+# Настоящих секретов среди них нет; новые находки гейт по-прежнему ловит.
+# ─────────────────────────────────────────────────────────────────────────────
+68d46e31818912d7bd623382040d402afbb71af4:app/settings.py:generic-api-key:154
+68d46e31818912d7bd623382040d402afbb71af4:deploy/studio/env.template:generic-api-key:91
+68d46e31818912d7bd623382040d402afbb71af4:scripts/_qa_verify_fixes50.py:generic-api-key:64
+68d46e31818912d7bd623382040d402afbb71af4:tests/agents/test_chat_task_summary.py:generic-api-key:334
+68d46e31818912d7bd623382040d402afbb71af4:tests/test_assembled_prompt_node.py:generic-api-key:105
+68d46e31818912d7bd623382040d402afbb71af4:tests/test_assembled_prompt_node.py:generic-api-key:134
+68d46e31818912d7bd623382040d402afbb71af4:tests/test_assembled_prompt_shortening.py:generic-api-key:57
+68d46e31818912d7bd623382040d402afbb71af4:tests/test_assembled_prompt_shortening.py:generic-api-key:98
+68d46e31818912d7bd623382040d402afbb71af4:tests/test_backup_db.py:generic-api-key:182
+68d46e31818912d7bd623382040d402afbb71af4:tests/test_direct_location_registry.py:generic-api-key:61
+68d46e31818912d7bd623382040d402afbb71af4:web/src/lib/node-model-catalog.ts:generic-api-key:383
+68d46e31818912d7bd623382040d402afbb71af4:web/src/lib/node-model-catalog.ts:generic-api-key:396
+68d46e31818912d7bd623382040d402afbb71af4:web/src/lib/node-model-catalog.ts:generic-api-key:409
