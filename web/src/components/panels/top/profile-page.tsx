@@ -65,7 +65,7 @@ function Card({ title, icon, right, children, className = "" }: { title?: string
   return (
     <section className={"rounded-[16px] border border-white/[0.07] bg-white/[0.03] p-4 " + className}>
       {title ? (
-        <div className="mb-3 flex items-center gap-2">
+        <div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1">
           {icon ? <span style={{ color: A }}>{icon}</span> : null}
           <span className="text-[13px] font-medium uppercase tracking-[0.08em] text-zinc-400">{title}</span>
           <div className="flex-1" />
@@ -226,7 +226,7 @@ function Overview({ d, go }: { d: D; go: (t: TabId) => void }) {
       <Card title={t("Генерации и расход · 30 дней")} icon={<Activity className="h-4 w-4" />} right={<span className="text-[12px] text-zinc-500">{t("объёмы — реальные, $ — по тарифам-образцам")}<Sample /></span>}>
         {d.stats.isLoading ? <Skel h={170} /> : days.length ? <UsageChart days={days} /> : <Empty text={t("Нет данных за 30 дней")} />}
       </Card>
-      <div className="grid gap-3 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         <Card title={t("Последние проекты")} icon={<Clapperboard className="h-4 w-4" />} right={<button className="text-[13px] hover:underline" style={{ color: A }} onClick={() => go("projects")}>{t("Все →")}</button>}>
           <ProjectList d={d} limit={4} />
         </Card>
@@ -344,7 +344,7 @@ function MyNodes() {
       </Card>
       <Card title={t("Мои элементы библиотеки")} icon={<Sparkles className="h-4 w-4" />} right={<span className="text-[12px] text-zinc-500">{countItems(locale, fmt, items.length, { one: "item", many: "items" })}</span>}>
         {lib.isLoading ? <Skel h={120} /> : lib.isError ? <ErrorBox err={lib.error} retry={() => lib.refetch()} /> : items.length === 0 ? <Empty text={t("Сохранённых нод и промтов в библиотеке пока нет")} /> : (
-          <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
             {items.slice(0, 30).map((it) => {
               const name = String(it.name ?? it.title ?? it.slug ?? `#${it.id}`);
               const kind = String(it.kind ?? it.item_type ?? it.type ?? "");
@@ -663,7 +663,7 @@ function Header({ d }: { d: D }) {
           {err ? <div className="mt-1.5 text-[13px] text-red-300">{err}</div> : null}
         </div>
         {!editing ? (
-          <div className="flex gap-2 pb-1">
+          <div className="flex w-full gap-2 pb-1 sm:w-auto">
             <Btn onClick={() => { setName(p?.name ?? ""); setHandle(p?.handle ?? ""); setEditing(true); }}><Pencil className="h-4 w-4" />{t("Редактировать")}</Btn>
             <Btn onClick={() => fileRef.current?.click()}><Upload className="h-4 w-4" />{t("Аватар")}</Btn>
             {p?.avatar_url ? <Btn danger onClick={() => delAv.mutate()} title={t("Удалить аватар")}><Trash2 className="h-4 w-4" /></Btn> : null}
@@ -719,7 +719,7 @@ export function ProfilePage() {
           </div>
         </div>
         <Header d={d} />
-        <div className="grid gap-4 lg:grid-cols-[250px_1fr]">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[250px_1fr]">
           <nav className="flex flex-row gap-1 overflow-x-auto lg:sticky lg:top-4 lg:flex-col lg:self-start">
             {TABS.map((tabDef) => (
               <button key={tabDef.id} type="button" data-profile-tab={tabDef.id} onClick={() => go(tabDef.id)}
