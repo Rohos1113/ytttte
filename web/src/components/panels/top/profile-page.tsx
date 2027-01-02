@@ -415,7 +415,7 @@ function Keys({ d }: { d: D }) {
               <div key={k.id} className="rounded-[10px] bg-black/20 px-3 py-2.5 transition-all">
                 <div className="flex items-center gap-3">
                   <Lock className="h-4 w-4 text-zinc-500" />
-                  <div className="min-w-0 flex-1"><div className="text-[14px] text-white">{k.label}</div><div className="font-mono text-[12px] text-zinc-500">{k.env} · {k.masked || t("не задан")}</div></div>
+                  <div className="min-w-0 flex-1"><div className="text-[14px] text-white">{t(k.label)}</div><div className="font-mono text-[12px] text-zinc-500">{k.env} · {k.masked || t("не задан")}</div></div>
                   <ConnState s={k.configured ? "ok" : "off"} />
                   <Btn onClick={() => { setEdit(edit === k.id ? null : k.id); setVal(""); setErr(null); }}><Pencil className="h-3.5 w-3.5" />{k.configured ? t("Изменить") : t("Добавить")}</Btn>
                 </div>

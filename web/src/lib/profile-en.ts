@@ -78,6 +78,7 @@ const profileEn: Record<string, string> = {
   "ошибка": "error",
   "проверка…": "checking…",
   "GPT / текст": "GPT / text",
+  "GPT / Текст": "GPT / Text",
   "модель не выбрана": "no model selected",
   "ключ не задан": "key not set",
   "кредитов": "credits",

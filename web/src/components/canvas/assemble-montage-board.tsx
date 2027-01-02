@@ -42,6 +42,7 @@ import {
   type SceneAnchorRow,
 } from "@/lib/api";
 import { errorMessageFromUnknown } from "@/lib/error-message";
+import { useTranslation } from "@/lib/i18n";
 import {
   montageOpSelectKey,
   montageOpsToApply,
@@ -5157,10 +5158,20 @@ export function AssembleMontageTrigger({
   active?: boolean;
   busy?: boolean;
 }) {
+  const { locale } = useTranslation();
+  const isEn = locale === "en";
   return (
     <button
       type="button"
-      title={busy ? "Монтаж выполняется — панель можно открыть" : "Панель монтажа"}
+      title={
+        busy
+          ? isEn
+            ? "Montage in progress — panel can be opened"
+            : "Монтаж выполняется — панель можно открыть"
+          : isEn
+            ? "Montage panel"
+            : "Панель монтажа"
+      }
       className={cn(
         "nodrag nopan nowheel absolute left-1/2 z-40 flex -translate-x-1/2 items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-semibold shadow-md backdrop-blur transition",
         "-top-9",
@@ -5183,7 +5194,7 @@ export function AssembleMontageTrigger({
       ) : (
         <Clapperboard className="h-3.5 w-3.5" />
       )}
-      {busy ? "Монтаж…" : "Монтаж"}
+      {isEn ? (busy ? "Montage…" : "Montage") : busy ? "Монтаж…" : "Монтаж"}
     </button>
   );
 }

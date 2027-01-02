@@ -33,6 +33,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn, formatRelativeTime } from "@/lib/utils";
+import { formatRelative } from "@/lib/profile-format";
 import { formatProjectStatus } from "@/lib/format-labels";
 import { projectDisplayName } from "@/lib/project-display";
 import { NewProjectWizard } from "@/components/sidebar/new-project-wizard";
@@ -1247,7 +1248,7 @@ function ProjectRow({
             <span className="text-zinc-400">{locale === "en" ? "Created" : "Создан"}</span>
             <span className="text-zinc-200">{fmtDate(project.created_at)}</span>
             <span className="text-zinc-400">{locale === "en" ? "Used" : "Использован"}</span>
-            <span className="text-zinc-200" title={formatRelativeTime(project.updated_at)}>
+            <span className="text-zinc-200" title={locale === "en" ? formatRelative(locale, project.updated_at) : formatRelativeTime(project.updated_at)}>
               {fmtDate(project.updated_at)}
             </span>
           </div>
