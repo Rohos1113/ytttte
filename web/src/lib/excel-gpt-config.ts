@@ -1,3 +1,5 @@
+import type { Locale } from "./i18n.ts";
+
 export type ExcelGptInputSource =
   | "project_xlsx"
   | "upload"
@@ -73,13 +75,17 @@ export function isImageUploadName(fileName?: string | null): boolean {
   return /\.(png|jpe?g|webp|gif)$/i.test(fileName);
 }
 
-export function attachmentLabel(source: ExcelGptInputSource, fileName?: string): string {
+export function attachmentLabel(
+  source: ExcelGptInputSource,
+  fileName?: string,
+  locale?: Locale,
+): string {
   if (source === "voiceover") return "voiceover.txt";
   if (source === "hero_refs") return "characters/*";
   if (source === "scene_images") return "scenes/*";
   if (source === "image") return fileName?.trim() || "image.png";
   if (source === "upload") return fileName?.trim() || "upload.xlsx";
-  return "Кадры проекта";
+  return locale === "en" ? "Project frames" : "Кадры проекта";
 }
 
 /** Номер слота 1..5 из node_key (n_excel_gpt_2) или meta/canvas. */
@@ -101,24 +107,43 @@ export function excelGptPromptStepCode(_slotIndex?: number): string {
   return EXCEL_GPT_STEP_CODE;
 }
 
-export function excelGptAttachmentChipTitle(source: ExcelGptInputSource): string {
+export function excelGptAttachmentChipTitle(
+  source: ExcelGptInputSource,
+  locale?: Locale,
+): string {
+  const en = locale === "en";
   if (source === "voiceover") return "Voiceover";
-  if (source === "upload") return "Загрузка";
-  if (source === "image") return "Изображение";
-  if (source === "hero_refs") return "Рефы";
-  if (source === "scene_images") return "Кадры";
-  return "Кадры";
+  if (source === "upload") return en ? "Upload" : "Загрузка";
+  if (source === "image") return en ? "Image" : "Изображение";
+  if (source === "hero_refs") return en ? "Refs" : "Рефы";
+  if (source === "scene_images") return en ? "Frames" : "Кадры";
+  return en ? "Frames" : "Кадры";
 }
 
-export function workModeLabel(mode?: ExcelGptWorkMode | null): string {
-  const found = WORK_MODE_OPTIONS.find((o) => o.value === (mode || "assist"));
+const WORK_MODE_LABEL_EN: Record<ExcelGptWorkMode, string> = {
+  assist: "Participates in the work",
+  review: "Checks the result",
+  transform: "Transforms input",
+};
+
+export function workModeLabel(
+  mode?: ExcelGptWorkMode | null,
+  locale?: Locale,
+): string {
+  const m = mode || "assist";
+  if (locale === "en") return WORK_MODE_LABEL_EN[m];
+  const found = WORK_MODE_OPTIONS.find((o) => o.value === m);
   return found?.title ?? "Участвует в работе";
 }
 
 /** Короткий chip на карточке канваса. */
-export function workModeChip(mode?: ExcelGptWorkMode | null): string {
+export function workModeChip(
+  mode?: ExcelGptWorkMode | null,
+  locale?: Locale,
+): string {
+  const en = locale === "en";
   const m = mode || "assist";
-  if (m === "review") return "Проверка";
-  if (m === "transform") return "Преобразование";
-  return "Участие";
+  if (m === "review") return en ? "Review" : "Проверка";
+  if (m === "transform") return en ? "Transform" : "Преобразование";
+  return en ? "Assist" : "Участие";
 }

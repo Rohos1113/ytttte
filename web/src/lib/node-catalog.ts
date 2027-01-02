@@ -5,6 +5,11 @@
 
 import type { NodeType } from "./types";
 import { getTranslation, useI18nStore, type Locale } from "./i18n.ts";
+import {
+  NODE_CATALOG_EN,
+  localizeNodeDescription,
+  localizeNodeLabel,
+} from "./node-label-i18n.ts";
 
 export type NodeCategory =
   | "planning"
@@ -328,6 +333,11 @@ export function getNodeCategoryLabel(category: NodeCategory, localeOverride?: Lo
 }
 
 export function formatNodeTypeLabel(type: string, localeOverride?: Locale): string {
+  const locale = localeOverride || useI18nStore.getState().locale;
+  // EN-эталон из main: «Script», «Breakdown», «Voice-over» и т. д.
+  if (locale === "en" && NODE_CATALOG_EN[type]?.label) {
+    return NODE_CATALOG_EN[type].label;
+  }
   const key = `canvas.nodes.${type}`;
   const translated = getTranslation(key, undefined, localeOverride);
   if (translated !== key) {
@@ -335,7 +345,6 @@ export function formatNodeTypeLabel(type: string, localeOverride?: Locale): stri
   }
   const spec = NODE_CATALOG[type];
   if (spec) return spec.label;
-  const locale = localeOverride || useI18nStore.getState().locale;
   return type
     .replace(/_/g, " ")
     .replace(/\b\w/g, (c) => c.toUpperCase())
@@ -349,7 +358,13 @@ export function isDefaultNodeLabel(type: string, label: string | undefined): boo
   const ruLabel = getTranslation(`canvas.nodes.${type}`, undefined, "ru");
   const enLabel = getTranslation(`canvas.nodes.${type}`, undefined, "en");
   const catalogLabel = NODE_CATALOG[type]?.label;
-  return trimmed === ruLabel || trimmed === enLabel || trimmed === catalogLabel;
+  const catalogEnLabel = NODE_CATALOG_EN[type]?.label;
+  return (
+    trimmed === ruLabel ||
+    trimmed === enLabel ||
+    trimmed === catalogLabel ||
+    trimmed === catalogEnLabel
+  );
 }
 
 export function resolveDisplayNodeLabel(
@@ -358,18 +373,33 @@ export function resolveDisplayNodeLabel(
   localeOverride?: Locale,
 ): string {
   if (userLabel && !isDefaultNodeLabel(type, userLabel)) {
-    return userLabel.trim();
+    return localizeNodeLabel(userLabel, localeOverride);
   }
   return formatNodeTypeLabel(type, localeOverride);
+}
+
+/** Описание ноды: сначала пользовательское (с EN-переводом дефолтных), затем каталог. */
+export function resolveDisplayNodeDescription(
+  type: string,
+  userDescription: string | undefined,
+  localeOverride?: Locale,
+): string {
+  const custom = userDescription?.trim();
+  if (custom) return localizeNodeDescription(custom, localeOverride);
+  return getNodeSpec(type, localeOverride).description;
 }
 
 export function getNodeSpec(type: string, localeOverride?: Locale): NodeSpec {
   const base = NODE_CATALOG[type];
   const label = formatNodeTypeLabel(type, localeOverride);
+  const locale = localeOverride || useI18nStore.getState().locale;
   const descKey = `canvas.descriptions.${type}`;
   const translatedDesc = getTranslation(descKey, undefined, localeOverride);
+  const enDescription =
+    locale === "en" ? NODE_CATALOG_EN[type]?.description : undefined;
   const description =
-    translatedDesc !== descKey ? translatedDesc : base?.description ?? "";
+    enDescription ??
+    (translatedDesc !== descKey ? translatedDesc : base?.description ?? "");
 
   if (base) {
     return {

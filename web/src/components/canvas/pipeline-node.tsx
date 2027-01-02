@@ -29,7 +29,12 @@ import {
   SD_AGENT_LABELS,
   getSdAgentLabel,
   resolveDisplayNodeLabel,
+  resolveDisplayNodeDescription,
 } from "@/lib/node-catalog";
+import {
+  isDefaultPromptTitle,
+  localizePromptTitle,
+} from "@/lib/node-label-i18n";
 import { useTranslation, getTranslation } from "@/lib/i18n";
 import { getNodeIcon } from "@/lib/node-icons";
 import { groupHue } from "@/lib/group-color";
@@ -126,6 +131,8 @@ function NodeExecutionTimer({
   startedAt?: string | null;
   finishedAt?: string | null;
 }) {
+  const { locale } = useTranslation();
+  const isEn = locale === "en";
   const [now, setNow] = useState(() => Date.now());
   const localStartRef = useRef<number | null>(null);
   const localDurationRef = useRef<number | null>(null);
@@ -164,7 +171,7 @@ function NodeExecutionTimer({
     const timeStr = `${m}:${s.toString().padStart(2, "0")}`;
     return (
       <span
-        title="Время выполнения ноды"
+        title={isEn ? "Node execution time" : "Время выполнения ноды"}
         className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-amber-400/60 bg-[#17140e]/95 px-2.5 py-0.5 text-[11px] font-mono font-semibold text-amber-300 shadow-[0_0_18px_rgba(245,158,11,0.35)] backdrop-blur-md tabular-nums"
       >
         <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
@@ -188,10 +195,20 @@ function NodeExecutionTimer({
     if (durSec != null) {
       const m = Math.floor(durSec / 60);
       const s = durSec % 60;
-      const timeStr = m > 0 ? `${m}м ${s}с` : `${s}с`;
+      const timeStr = isEn
+        ? m > 0
+          ? `${m}m ${s}s`
+          : `${s}s`
+        : m > 0
+          ? `${m}м ${s}с`
+          : `${s}с`;
       return (
         <span
-          title={`Итоговое время выполнения: ${durSec}с`}
+          title={
+            isEn
+              ? `Total execution time: ${durSec}s`
+              : `Итоговое время выполнения: ${durSec}с`
+          }
           className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-emerald-500/50 bg-[#0d1612]/95 px-2.5 py-0.5 text-[10.5px] font-mono font-medium text-emerald-300 shadow-[0_0_16px_rgba(16,185,129,0.25)] backdrop-blur-md tabular-nums"
         >
           ⏱ {timeStr}
@@ -210,11 +227,12 @@ function NodeProgressBadge({
   progress: number;
   status: NodeRunStatus;
 }) {
+  const { locale } = useTranslation();
   if (!progress || progress <= 0) return null;
   const failed = status === "failed";
   return (
     <span
-      title="Процент выполнения"
+      title={locale === "en" ? "Completion percentage" : "Процент выполнения"}
       className={cn(
         "pointer-events-auto inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-mono font-semibold shadow backdrop-blur-md tabular-nums",
         failed
@@ -259,7 +277,10 @@ export function PipelineNode({ data, selected }: NodeProps) {
             ? {
                 ...s,
                 preferredFile: `sd_${agentName}`,
-                title: `Промт: ${SD_AGENT_LABELS[agentName] ?? agentName}`,
+                title:
+                  locale === "en"
+                    ? `Prompt: ${getSdAgentLabel(agentName, locale)}`
+                    : `Промт: ${SD_AGENT_LABELS[agentName] ?? agentName}`,
               }
             : s,
         )
@@ -520,7 +541,10 @@ export function PipelineNode({ data, selected }: NodeProps) {
                     }
                   : undefined
               }
-              description={(d.description && d.description.trim()) || spec.description || fallbackDescription(d.type, title)}
+              description={
+                resolveDisplayNodeDescription(d.type, d.description, locale) ||
+                fallbackDescription(d.type, title)
+              }
               settingsLines={isPublish ? [] : buildSettingsLines(d, slots, isExcelGpt, isSdAgent, agentName, locale)}
               nodeKey={d.nodeKey}
               onOpenSettings={openSettings}
@@ -620,7 +644,7 @@ export function PipelineNode({ data, selected }: NodeProps) {
                     e.preventDefault();
                     actions.setVMenuNodeKey(vMenuOpen ? null : d.nodeKey);
                   }}
-                  title="Меню промтов (V)"
+                  title={locale === "en" ? "Prompts menu (V)" : "Меню промтов (V)"}
                 >
                   V
                 </button>
@@ -716,31 +740,36 @@ export function PipelineNode({ data, selected }: NodeProps) {
               </span>
               <span className={cn("status-pill", statusConfig.bg, statusConfig.text)}>
                 {running ? <Loader2 className="h-2.5 w-2.5 animate-spin" /> : <StatusIcon className="h-2.5 w-2.5" />}
-                {statusConfig.label}
+                {locale === "en" ? STATUS_LABEL_EN[d.status] : statusConfig.label}
               </span>
               {isShotsReportNode(d.nodeKey) ? (
                 <span className="mt-0.5 rounded-full border border-sky-400/25 bg-sky-500/10 px-1 py-0.5 text-[8px] font-medium text-sky-100/90">
-                  HTML-отчёт
+                  {locale === "en" ? "HTML report" : "HTML-отчёт"}
                 </span>
               ) : isExcelGptNode(d.type) ? (
                 <div className="mt-0.5 flex max-w-full flex-wrap justify-center gap-0.5">
                   <span className="rounded-full border border-violet-400/25 bg-violet-500/10 px-1 py-0.5 text-[8px] font-medium text-violet-100/90">
-                    {d.role ? roleChip(d.role) : workModeChip(d.workMode)}
+                    {d.role
+                      ? roleChip(d.role, locale)
+                      : workModeChip(d.workMode, locale)}
                   </span>
                   {isBranchingRole(d.role || d.workMode) ? (
                     <span className="rounded-full border border-amber-400/30 bg-amber-500/10 px-1 py-0.5 text-[8px] font-medium text-amber-100/90">
-                      ок · не ок
+                      {locale === "en" ? "ok · not ok" : "ок · не ок"}
                     </span>
                   ) : (
                     <span className="rounded-full border border-emerald-400/20 bg-emerald-500/10 px-1 py-0.5 text-[8px] font-medium text-emerald-100/90">
-                      {excelGptAttachmentChipTitle(d.inputSource ?? "project_xlsx")}
+                      {excelGptAttachmentChipTitle(
+                        d.inputSource ?? "project_xlsx",
+                        locale,
+                      )}
                     </span>
                   )}
                 </div>
               ) : null}
               {disabled && (
                 <span className="text-[9px] font-medium uppercase tracking-wider text-amber-400">
-                  отключена
+                  {locale === "en" ? "disabled" : "отключена"}
                 </span>
               )}
               {d.error && d.status === "failed" && (
@@ -793,6 +822,7 @@ function VTrigger({
 
 /** Невидимая полоса справа: тянуть выходные связи с края, без точки. */
 function SideSourceStrip({ nodeKey }: { nodeKey: string }) {
+  const { locale } = useTranslation();
   return (
     <div
       className="group/out pointer-events-none absolute inset-y-0 -right-2 z-20 w-4"
@@ -802,7 +832,7 @@ function SideSourceStrip({ nodeKey }: { nodeKey: string }) {
         type="source"
         position={Position.Right}
         id="out"
-        title="Тяни связь с правого края"
+        title={locale === "en" ? "Drag a link from the right edge" : "Тяни связь с правого края"}
         className={cn(
           "!pointer-events-auto !left-auto !right-0 !top-0 !h-full !w-3 !translate-x-0 !translate-y-0",
           "!cursor-crosshair !rounded-none !border-0 !bg-transparent !opacity-0",
@@ -817,6 +847,8 @@ function SideSourceStrip({ nodeKey }: { nodeKey: string }) {
 
 /** Невидимая полоса слева: принимать связи на весь левый край, без точки. */
 function SideTargetStrip({ nodeKey }: { nodeKey: string }) {
+  const { locale } = useTranslation();
+  const isEn = locale === "en";
   return (
     <div
       className="group/in pointer-events-none absolute inset-y-0 -left-2 z-20 w-4"
@@ -826,7 +858,7 @@ function SideTargetStrip({ nodeKey }: { nodeKey: string }) {
         type="target"
         position={Position.Left}
         id="in"
-        title="Подключи сюда с левого края"
+        title={isEn ? "Connect here from the left edge" : "Подключи сюда с левого края"}
         className={cn(
           "!pointer-events-auto !left-0 !right-auto !top-0 !h-full !w-3 !translate-x-0 !translate-y-0",
           "!cursor-crosshair !rounded-none !border-0 !bg-transparent !opacity-0",
@@ -837,8 +869,8 @@ function SideTargetStrip({ nodeKey }: { nodeKey: string }) {
       <div className="pointer-events-none absolute inset-y-1 left-0 w-0.5 rounded-full bg-emerald-400/0 transition group-hover/in:bg-emerald-400/45" />
       <button
         type="button"
-        title="Отсоединить вход"
-        aria-label="Отсоединить вход"
+        title={isEn ? "Detach input" : "Отсоединить вход"}
+        aria-label={isEn ? "Detach input" : "Отсоединить вход"}
         className="nodrag pointer-events-auto absolute left-0 top-1 z-30 flex h-4 w-4 -translate-x-1/2 items-center justify-center rounded-full border border-destructive/60 bg-destructive text-destructive-foreground opacity-0 shadow ring-1 ring-background transition group-hover/in:opacity-100"
         onMouseDown={(e) => {
           e.preventDefault();
@@ -896,6 +928,16 @@ const STATUS_CONFIG: Record<
   done: { icon: CheckCircle2, label: "готово", bg: "bg-emerald-500/15 border-emerald-400/30", text: "text-emerald-300" },
   failed: { icon: AlertCircle, label: "ошибка", bg: "bg-red-500/15 border-red-400/30", text: "text-red-300" },
   skipped: { icon: MinusCircle, label: "пропуск", bg: "bg-white/[0.04] border-white/5", text: "text-zinc-500" },
+};
+
+const STATUS_LABEL_EN: Record<NodeRunStatus, string> = {
+  pending: "pending",
+  queued: "queued",
+  running: "running",
+  waiting_hitl: "review",
+  done: "done",
+  failed: "failed",
+  skipped: "skipped",
 };
 
 function truncate(s: string, n: number): string {
@@ -1353,14 +1395,23 @@ function buildSettingsLines(
     out.push(
       getTranslation(
         "canvas.actions.modePrefix",
-        { mode: d.role ? roleChip(d.role) : workModeChip(d.workMode) },
+        {
+          mode: d.role
+            ? roleChip(d.role, localeOverride)
+            : workModeChip(d.workMode, localeOverride),
+        },
         localeOverride,
       ),
     );
     out.push(
       getTranslation(
         "canvas.actions.inputPrefix",
-        { input: excelGptAttachmentChipTitle(d.inputSource ?? "project_xlsx") },
+        {
+          input: excelGptAttachmentChipTitle(
+            d.inputSource ?? "project_xlsx",
+            localeOverride,
+          ),
+        },
         localeOverride,
       ),
     );
@@ -1379,10 +1430,15 @@ function buildSettingsLines(
   }
   const main = slots.find((x) => x.title)?.title;
   if (main) {
+    const localizedMain = localizePromptTitle(main, localeOverride);
     out.push(
-      main.startsWith("Промт") || main.startsWith("Prompt")
-        ? main
-        : getTranslation("canvas.actions.promptPrefix", { prompt: main }, localeOverride),
+      isDefaultPromptTitle(main)
+        ? localizedMain
+        : getTranslation(
+            "canvas.actions.promptPrefix",
+            { prompt: localizedMain },
+            localeOverride,
+          ),
     );
   }
   if (d.slotIndex != null) {

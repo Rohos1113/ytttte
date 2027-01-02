@@ -15,6 +15,7 @@ import {
   X as XIcon,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import {
   DEFAULT_TEXT_MODEL_ID,
@@ -122,6 +123,12 @@ const EFFORTS: { id: ReasoningEffortUi; label: string; note: string }[] = [
   { id: "ultra", label: "ultra", note: "максимум (xhigh)" },
 ];
 const ACC = "#2fd5b5";
+const EFFORT_NOTES_EN: Record<ReasoningEffortUi, string> = {
+  low: "fast, cheap",
+  med: "default",
+  high: "more detail",
+  ultra: "maximum (xhigh)",
+};
 
 export function normalizeEffort(v?: string | null): ReasoningEffortUi {
   const x = (v || "").trim().toLowerCase();
@@ -133,13 +140,29 @@ export function normalizeEffort(v?: string | null): ReasoningEffortUi {
   return "med";
 }
 
-function vendorNote(m: CatalogModel): string {
+function vendorNote(m: CatalogModel, locale: "ru" | "en"): string {
   if (m.kind === "text") {
-    return `${formatUsdPrice(m.pricing.input_usd_per_m)} вход · ${formatUsdPrice(m.pricing.output_usd_per_m)} выход / 1M`;
+    return locale === "en"
+      ? `${formatUsdPrice(m.pricing.input_usd_per_m, locale)} input · ${formatUsdPrice(m.pricing.output_usd_per_m, locale)} output / 1M`
+      : `${formatUsdPrice(m.pricing.input_usd_per_m)} вход · ${formatUsdPrice(m.pricing.output_usd_per_m)} выход / 1M`;
   }
-  if (m.kind === "image") return `${formatUsdPrice(m.pricing.usd_per_image)} за изображение`;
-  if (m.pricing.usd_per_video != null) return `${formatUsdPrice(m.pricing.usd_per_video)} за ролик`;
-  return m.provider === "kie" ? "видео · Kie" : "видео · VIA";
+  if (m.kind === "image") {
+    return locale === "en"
+      ? `${formatUsdPrice(m.pricing.usd_per_image, locale)} per image`
+      : `${formatUsdPrice(m.pricing.usd_per_image)} за изображение`;
+  }
+  if (m.pricing.usd_per_video != null) {
+    return locale === "en"
+      ? `${formatUsdPrice(m.pricing.usd_per_video, locale)} per clip`
+      : `${formatUsdPrice(m.pricing.usd_per_video)} за ролик`;
+  }
+  return m.provider === "kie"
+    ? locale === "en"
+      ? "video · Kie"
+      : "видео · Kie"
+    : locale === "en"
+      ? "video · VIA"
+      : "видео · VIA";
 }
 
 export function NodeModelPicker({
@@ -159,6 +182,7 @@ export function NodeModelPicker({
   aspectRatio?: string | null;
   reasoningEffort?: string | null;
 }) {
+  const { locale } = useTranslation();
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const fallbackId = defaultModelIdForNodeType(nodeType);
@@ -183,9 +207,9 @@ export function NodeModelPicker({
   const effort = normalizeEffort(reasoningEffort);
   const media = mediaOptionsForModel(selectedId);
   const priceBit = selected?.pricing.usd_per_video
-    ? `${formatUsdPrice(selected.pricing.usd_per_video)}/клип`
+    ? `${formatUsdPrice(selected.pricing.usd_per_video, locale)}/${locale === "en" ? "clip" : "клип"}`
     : selected?.pricing.usd_per_image
-      ? `${formatUsdPrice(selected.pricing.usd_per_image)}/фото`
+      ? `${formatUsdPrice(selected.pricing.usd_per_image, locale)}/${locale === "en" ? "photo" : "фото"}`
       : null;
   const isSelectedT2V =
     selected?.kind === "video" &&
@@ -206,6 +230,7 @@ export function NodeModelPicker({
             media.qualities.map((q) => q.id),
             media.defaultQuality,
           ),
+          locale,
         )
       : null,
     media?.aspects.length
@@ -217,7 +242,7 @@ export function NodeModelPicker({
     <>
       <button
         type="button"
-        title="Выбрать модель"
+        title={locale === "en" ? "Select model" : "Выбрать модель"}
         data-vp-model-btn
         className={cn(
           "nodrag nopan nowheel mt-1 flex w-full min-w-0 items-center gap-1.5 rounded-lg border px-2 py-1 text-left transition-all duration-200",
@@ -298,6 +323,8 @@ function ModelNodeMenu({
   imageQuality?: string | null;
   aspectRatio?: string | null;
 }) {
+  const { locale } = useTranslation();
+  const isEn = locale === "en";
   const [mounted, setMounted] = useState(false);
   const [vis, setVis] = useState(false);
   const selectedModel = findCatalogModel(catalog, selectedId) ?? findCatalogModel(localCatalog(), selectedId);
@@ -349,7 +376,7 @@ function ModelNodeMenu({
       new CustomEvent("canvas-patch-node-data", { detail: { nodeKey, patch: { reasoningEffort: id } } }),
     );
     window.dispatchEvent(new CustomEvent("canvas-save-workflow"));
-    toast.success(`Сила мышления: ${id}`);
+    toast.success(isEn ? `Thinking effort: ${id}` : `Сила мышления: ${id}`);
   };
 
   return createPortal(
@@ -381,12 +408,12 @@ function ModelNodeMenu({
           <div className="pointer-events-none absolute inset-0 bg-black/80 backdrop-blur-[2px]" />
           <div className="relative z-[1] flex h-full items-center px-4 pr-14 text-[17px] font-medium leading-[1.2] text-white [text-shadow:0_1px_6px_rgba(0,0,0,0.8)]">
             <span className="truncate">
-              Модель: {(selectedModel?.label || selectedId || "").replace(/-vip$/i, "").replace(/^gpt-image-2$/i, "GPT Image 2")}
+              {isEn ? "Model" : "Модель"}: {(selectedModel?.label || selectedId || "").replace(/-vip$/i, "").replace(/^gpt-image-2$/i, "GPT Image 2")}
             </span>
           </div>
           <button
             type="button"
-            title="Закрыть"
+            title={isEn ? "Close" : "Закрыть"}
             onClick={onClose}
             className="absolute right-2 top-1/2 z-[1] flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md bg-black/45 text-white/85 backdrop-blur-sm hover:bg-black/70 hover:text-white"
           >
@@ -398,8 +425,8 @@ function ModelNodeMenu({
             <div className="grid grid-cols-2 border border-white/10">
               {(
                 [
-                  ["models", "Модели"],
-                  ["thinking", "Сила мышления"],
+                  ["models", isEn ? "Models" : "Модели"],
+                  ["thinking", isEn ? "Thinking effort" : "Сила мышления"],
                 ] as const
               ).map(([id, label]) => (
                 <button
@@ -458,9 +485,13 @@ function ModelNodeMenu({
                     patchNodeModel(nodeKey, patch);
                     onClose();
                     if (isText) {
-                      toast.success(`Модель «${m.label}» применена к этой ноде`);
+                      toast.success(
+                        isEn
+                          ? `Model “${m.label}” applied to this node`
+                          : `Модель «${m.label}» применена к этой ноде`,
+                      );
                     } else {
-                      toast.success(`Модель: ${m.label}`);
+                      toast.success(isEn ? `Model: ${m.label}` : `Модель: ${m.label}`);
                     }
                   }}
                 />
@@ -492,13 +523,17 @@ function ModelNodeMenu({
                   >
                     {e.label}
                   </span>
-                  <span className="flex-1 text-[14px] text-white/55">{e.note}</span>
+                  <span className="flex-1 text-[14px] text-white/55">
+                    {isEn ? EFFORT_NOTES_EN[e.id] : e.note}
+                  </span>
                   {active ? <Check className="h-5 w-5 text-[#2fd5b5]" /> : null}
                 </button>
               );
             })}
             <p className="px-1 pt-1 text-[13px] leading-snug text-white/45">
-              Сохраняется для этой ноды и передаётся в запрос как reasoning_effort (ultra → xhigh).
+              {isEn
+                ? "Saved for this node and passed to the request as reasoning_effort (ultra → xhigh)."
+                : "Сохраняется для этой ноды и передаётся в запрос как reasoning_effort (ultra → xhigh)."}
             </p>
           </div>
         )}
@@ -523,6 +558,8 @@ function ModelRow({
   aspectRatio?: string | null;
   onApply: (patch: NodeMediaPatch) => void;
 }) {
+  const { locale } = useTranslation();
+  const isEn = locale === "en";
   const media = mediaOptionsForModel(model.id);
   const hasMediaMenus = Boolean(
     media && (media.resolutions.length || media.qualities.length || media.aspects.length),
@@ -567,7 +604,7 @@ function ModelRow({
             </span>
           </div>
           <div className="mt-0.5 truncate text-[13px] text-white/50">
-            {model.provider} · {vendorNote(model)}
+            {model.provider} · {vendorNote(model, locale)}
           </div>
         </div>
         {selected ? <Check className="h-5 w-5 shrink-0" style={{ color: ACC }} /> : null}
@@ -577,7 +614,7 @@ function ModelRow({
           <div className="flex gap-2">
             {media.resolutions.length ? (
               <MiniMenu
-                label="Качество"
+                label={isEn ? "Quality" : "Качество"}
                 value={resolution}
                 options={media.resolutions.map((r) => ({ id: r, label: r }))}
                 onChange={setResolution}
@@ -585,15 +622,18 @@ function ModelRow({
             ) : null}
             {media.qualities.length ? (
               <MiniMenu
-                label="Детализация"
+                label={isEn ? "Detail" : "Детализация"}
                 value={quality}
-                options={media.qualities}
+                options={media.qualities.map((q) => ({
+                  id: q.id,
+                  label: qualityLabel(q.id, locale),
+                }))}
                 onChange={(id) => setQuality(id as MediaQualityId)}
               />
             ) : null}
             {media.aspects.length ? (
               <MiniMenu
-                label="Соотношение"
+                label={isEn ? "Aspect ratio" : "Соотношение"}
                 value={aspect}
                 options={media.aspects.map((a) => ({ id: a, label: a }))}
                 onChange={setAspect}
@@ -605,7 +645,7 @@ function ModelRow({
             onClick={apply}
             className="w-full rounded-[10px] border border-[#2fd5b5]/45 bg-[#2fd5b5]/15 px-3 py-2.5 text-[14px] font-medium text-[#9ff5e4] hover:bg-[#2fd5b5]/25"
           >
-            Выбрать
+            {isEn ? "Select" : "Выбрать"}
           </button>
         </div>
       ) : null}

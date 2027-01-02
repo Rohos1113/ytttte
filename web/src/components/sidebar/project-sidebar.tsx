@@ -1225,7 +1225,15 @@ function ProjectRow({
                 ? "text-violet-300 border border-violet-500/30"
                 : "text-cyan-300 border border-cyan-500/30",
             )}
-            title={project.pipeline_mode === "v2" ? "Режиссёрский монтаж (v2)" : "Классический пайплайн (v1)"}
+            title={
+              locale === "en"
+                ? project.pipeline_mode === "v2"
+                  ? "Director's cut (v2)"
+                  : "Classic pipeline (v1)"
+                : project.pipeline_mode === "v2"
+                  ? "Режиссёрский монтаж (v2)"
+                  : "Классический пайплайн (v1)"
+            }
           >
             {project.pipeline_mode === "v2" ? "🎬 v2" : "🔹 v1"}
           </span>
@@ -1236,9 +1244,9 @@ function ProjectRow({
             {badge ? <div className="mt-0.5 truncate text-[13px] text-zinc-400">{badge}</div> : null}
           </div>
           <div className="mb-0.5 grid shrink-0 grid-cols-[auto_auto] gap-x-1.5 text-right text-[13px] leading-[1.4] tabular-nums [text-shadow:0_1px_2px_rgba(0,0,0,0.9)]">
-            <span className="text-zinc-400">Создан</span>
+            <span className="text-zinc-400">{locale === "en" ? "Created" : "Создан"}</span>
             <span className="text-zinc-200">{fmtDate(project.created_at)}</span>
-            <span className="text-zinc-400">Использован</span>
+            <span className="text-zinc-400">{locale === "en" ? "Used" : "Использован"}</span>
             <span className="text-zinc-200" title={formatRelativeTime(project.updated_at)}>
               {fmtDate(project.updated_at)}
             </span>

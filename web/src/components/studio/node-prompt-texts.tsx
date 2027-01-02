@@ -14,6 +14,8 @@ import { Loader2, Save } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { errorMessageFromUnknown } from "@/lib/error-message";
+import { useTranslation } from "@/lib/i18n";
+import { localizePromptTitle } from "@/lib/node-label-i18n";
 import { Button } from "@/components/ui/button";
 
 export type PromptTextSlot = {
@@ -53,6 +55,8 @@ function PromptTextBlock({
   stepCode: string;
   title: string;
 }) {
+  const { locale } = useTranslation();
+  const isEn = locale === "en";
   const qc = useQueryClient();
   const [draft, setDraft] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -97,7 +101,9 @@ function PromptTextBlock({
       await qc.invalidateQueries({ queryKey: ["prompt-file"] });
       await qc.invalidateQueries({ queryKey: ["prompt-files"] });
       await qc.invalidateQueries({ queryKey: ["prompt-resolve"] });
-      toast.success(`Промт «${name}» сохранён`);
+      toast.success(
+        isEn ? `Prompt “${name}” saved` : `Промт «${name}» сохранён`,
+      );
     } catch (e) {
       toast.error(errorMessageFromUnknown(e));
     } finally {
@@ -118,7 +124,11 @@ function PromptTextBlock({
       await qc.invalidateQueries({ queryKey: ["prompt-file"] });
       await qc.invalidateQueries({ queryKey: ["prompt-files"] });
       await qc.invalidateQueries({ queryKey: ["prompt-resolve"] });
-      toast.success(`Файл промта переименован: ${info.name}.md`);
+      toast.success(
+        isEn
+          ? `Prompt file renamed: ${info.name}.md`
+          : `Файл промта переименован: ${info.name}.md`,
+      );
     } catch (e) {
       setNameDraft(name);
       toast.error(errorMessageFromUnknown(e));
@@ -142,9 +152,13 @@ function PromptTextBlock({
             }
           }}
           spellCheck={false}
-          title="Имя файла промта. Enter — переименовать"
+          title={
+            isEn
+              ? "Prompt file name. Enter — rename"
+              : "Имя файла промта. Enter — переименовать"
+          }
           className="h-7 min-w-0 flex-1 rounded-md border border-white/10 bg-[#0a0a0a] px-2 text-[12px] text-white outline-none focus:border-white/30"
-          placeholder="имя файла промта"
+          placeholder={isEn ? "prompt file name" : "имя файла промта"}
         />
         <span className="shrink-0 text-[11px] text-white/40">{renaming ? "…" : sourceLabel ?? ""}</span>
       </div>
@@ -156,12 +170,30 @@ function PromptTextBlock({
         }}
         spellCheck={false}
         className="h-52 w-full resize-y whitespace-pre-wrap rounded-lg border border-white/[0.08] bg-[#111114] p-2.5 font-mono text-[12.5px] leading-relaxed text-white/85 outline-none focus:border-white/25"
-        placeholder={body.isLoading ? "Загрузка…" : "Текст промта…"}
+        placeholder={
+          body.isLoading
+            ? isEn
+              ? "Loading…"
+              : "Загрузка…"
+            : isEn
+              ? "Prompt text…"
+              : "Текст промта…"
+        }
       />
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] text-white/35">
-          {draft ? `${draft.length} симв · ` : ""}
-          {body.isError ? "промт не читается — правка сохранится поверх" : dirty ? "есть несохранённые изменения" : "сохранено"}
+          {draft ? `${draft.length} ${isEn ? "chars" : "симв"} · ` : ""}
+          {body.isError
+            ? isEn
+              ? "prompt cannot be read — edits will be saved over it"
+              : "промт не читается — правка сохранится поверх"
+            : dirty
+              ? isEn
+                ? "unsaved changes"
+                : "есть несохранённые изменения"
+              : isEn
+                ? "saved"
+                : "сохранено"}
         </span>
         <Button
           size="sm"
@@ -171,7 +203,7 @@ function PromptTextBlock({
           onClick={() => void save()}
         >
           {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-          Сохранить промт
+          {isEn ? "Save prompt" : "Сохранить промт"}
         </Button>
       </div>
     </section>
@@ -187,6 +219,7 @@ export function NodePromptTexts({
   nodeKey: string;
   nodeType: string;
 }) {
+  const { locale } = useTranslation();
   const slots = promptTextSlotsFor(nodeType);
   if (!slots.length) return null;
   return (
@@ -198,7 +231,7 @@ export function NodePromptTexts({
           nodeKey={nodeKey}
           slotId={slot.slotId}
           stepCode={slot.stepCode}
-          title={slot.title}
+          title={localizePromptTitle(slot.title, locale)}
         />
       ))}
     </div>

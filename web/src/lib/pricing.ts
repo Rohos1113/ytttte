@@ -2,8 +2,10 @@
 export type PlanLimits = { credits: number; videos?: number; llm: number; agents?: number; img: number; vid: number; storage: string };
 export type Plan = { id: string; name: string; price: number; group: "trial" | "factory"; note: string; limits: PlanLimits; perks?: string[]; base?: string; hot?: boolean };
 
-export const fmtRub = (n: number) => n.toLocaleString("ru-RU").replace(/\u00a0|,/g, " ") + " ₽";
-export const fmtNum = (n: number) => n.toLocaleString("ru-RU").replace(/\u00a0|,/g, " ");
+// ₽ остаётся валютой тарифов; для EN меняется только формат разрядов (en-US).
+export const fmtNum = (n: number, locale: string = "ru") =>
+  locale === "en" ? n.toLocaleString("en-US") : n.toLocaleString("ru-RU").replace(/\u00a0|,/g, " ");
+export const fmtRub = (n: number, locale: string = "ru") => `${fmtNum(n, locale)} ₽`;
 
 export const PLAN_GROUPS = {
   trial: { title: "Попробовать", sub: "Разовые пакеты только для генерации" },
@@ -27,7 +29,7 @@ export const PLANS: Plan[] = [
 export const limitRows = (l: PlanLimits, locale: string = "ru"): [string, string][] => {
   const isEn = locale === "en";
   return [
-    [isEn ? "Credits" : "Кредиты", fmtNum(l.credits)],
+    [isEn ? "Credits" : "Кредиты", fmtNum(l.credits, locale)],
     ...(l.videos ? [[isEn ? "Videos" : "Видео", isEn ? `up to ${l.videos}` : `до ${l.videos}`] as [string, string]] : []),
     [isEn ? "LLM streams" : "Потоки LLM", String(l.llm)],
     ...(l.agents ? [[isEn ? "Orchestrator agents" : "Агенты через оркестратор", String(l.agents)] as [string, string]] : []),

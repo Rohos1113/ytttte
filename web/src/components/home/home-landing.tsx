@@ -3,6 +3,7 @@
 import type React from "react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { PLANS, fmtRub, limitRows, getPlanGroupInfo, type Plan } from "@/lib/pricing";
+import { homeText } from "@/lib/home-i18n";
 import { FactoryCard, FactoryStyles, IndustrialDivider } from "@/components/home/factory-cards";
 import { LanguageSwitcher } from "@/components/ui/language-switcher";
 import { useTranslation, type Locale } from "@/lib/i18n";
@@ -280,11 +281,11 @@ const PlanCard = ({ p, i, locale = "ru" }: { p: Plan; i: number; locale?: Locale
     <Reveal delay={i * 70} className="h-full">
       <div className={`group flex h-full flex-col rounded-[1.6rem] p-6 ring-1 transition duration-300 hover:-translate-y-1 hover:bg-[#2bb8a0]/[0.06] hover:ring-[#2bb8a0]/35 ${p.hot ? "bg-[#2bb8a0]/[0.06] ring-[#2bb8a0]/30" : "bg-white/[0.03] ring-white/[0.07]"}`}>
         <div className="flex items-center justify-between">
-          <div className="text-xl font-medium text-white">{p.name}</div>
+          <div className="text-xl font-medium text-white">{homeText(locale, p.name)}</div>
           {p.hot && <span className="rounded-full bg-[#2bb8a0]/15 px-2.5 py-0.5 text-xs text-[#9fe9da]">{isEn ? "popular" : "популярный"}</span>}
         </div>
-        <div className="mt-1 text-sm text-white/45">{p.note}</div>
-        <div className="mt-5 text-3xl font-bold text-white">{fmtRub(p.price)}<span className="text-base font-normal text-white/40">{p.group === "factory" ? (isEn ? " / month" : " / месяц") : (isEn ? " one-time" : " разово")}</span></div>
+        <div className="mt-1 text-sm text-white/45">{homeText(locale, p.note)}</div>
+        <div className="mt-5 text-3xl font-bold text-white">{fmtRub(p.price, locale)}<span className="text-base font-normal text-white/40">{p.group === "factory" ? (isEn ? " / month" : " / месяц") : (isEn ? " one-time" : " разово")}</span></div>
         <dl className="mt-5 space-y-1.5 text-sm">
           {limitRows(p.limits, locale).map(([k, v]) => (
             <div key={k} className="flex justify-between gap-3 border-b border-white/[0.05] pb-1.5"><dt className="text-white/50">{k}</dt><dd className="text-white/85">{v}</dd></div>
@@ -292,8 +293,8 @@ const PlanCard = ({ p, i, locale = "ru" }: { p: Plan; i: number; locale?: Locale
         </dl>
         {p.perks && (
           <ul className="mt-5 space-y-1.5 text-sm text-white/70">
-            {p.base && <li className="text-[#5fd6bf]/80">{isEn ? `Everything in ${p.base}, plus:` : `Всё из ${p.base}, плюс:`}</li>}
-            {p.perks.map((x) => <li key={x} className="flex gap-2"><span className="text-[#5fd6bf]">✓</span>{x}</li>)}
+            {p.base && <li className="text-[#5fd6bf]/80">{isEn ? `Everything in ${homeText(locale, p.base)}, plus:` : `Всё из ${p.base}, плюс:`}</li>}
+            {p.perks.map((x) => <li key={x} className="flex gap-2"><span className="text-[#5fd6bf]">✓</span>{homeText(locale, x)}</li>)}
           </ul>
         )}
         <div className="mt-auto pt-6"><a href={`/register?plan=${p.id}`} className={`flex h-11 w-full items-center justify-center rounded-xl text-[15px] font-medium ring-1 transition duration-300 ${p.hot ? "bg-[#2bb8a0]/20 text-[#bff3e8] ring-[#2bb8a0]/40 hover:bg-[#2bb8a0]/30" : "bg-white/[0.04] text-white/75 ring-white/10 hover:bg-[#2bb8a0]/15 hover:text-[#bff3e8] hover:ring-[#2bb8a0]/30"}`}>{isEn ? "Select" : "Выбрать"}</a></div>

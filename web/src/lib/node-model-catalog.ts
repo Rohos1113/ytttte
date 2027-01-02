@@ -182,9 +182,13 @@ export function formatUsd(value: number | null | undefined): string {
   return value.toFixed(4).replace(/0+$/, "").replace(/\.$/, "") || "0";
 }
 
-export function formatUsdPrice(value: number | null | undefined): string {
+export function formatUsdPrice(
+  value: number | null | undefined,
+  locale?: "ru" | "en",
+): string {
   const n = formatUsd(value);
-  return n === "—" ? n : `${n} кр.`;
+  if (n === "—") return n;
+  return `${n} ${locale === "en" ? "cr." : "кр."}`;
 }
 
 export function defaultModelIdForNodeType(nodeType: string | null | undefined): string {

@@ -12,6 +12,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { StarRating } from "@/components/ui/star-rating";
 import { errorMessageFromUnknown } from "@/lib/error-message";
+import {
+  localizePromptDescription,
+  localizePromptTitle,
+} from "@/lib/node-label-i18n";
 import { Plus } from "lucide-react";
 import type { NodeGroupSummary } from "@/lib/types";
 import {
@@ -256,7 +260,7 @@ function NodeDetailPane({ type, onAdd }: { type: string; onAdd: () => void }) {
           {slots.length ? (
             <div className="mt-2 flex flex-wrap gap-1">
               {slots.map((sl) => (
-                <span key={sl.id} title={sl.description} className="rounded-full border border-white/10 bg-white/[0.03] px-2 py-0.5 text-[10px] text-white/75">{sl.title}</span>
+                <span key={sl.id} title={sl.description ? localizePromptDescription(sl.description, locale) : localizePromptTitle(sl.title, locale)} className="rounded-full border border-white/10 bg-white/[0.03] px-2 py-0.5 text-[10px] text-white/75">{localizePromptTitle(sl.title, locale)}</span>
               ))}
             </div>
           ) : null}

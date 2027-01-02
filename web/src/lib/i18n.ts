@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { create } from "zustand";
 
 import commonRu from "../locales/ru/common.json" with { type: "json" };
@@ -25,6 +25,8 @@ export type Locale = "ru" | "en";
 export const LOCALES: Locale[] = ["ru", "en"];
 export const DEFAULT_LOCALE: Locale = "ru";
 export const LOCALE_STORAGE_KEY = "via:locale";
+/** Общий пользовательский профиль настроек; `lang` синхронизируется с `via:locale`. */
+const PREFS_STORAGE_KEY = "vp-user-prefs";
 
 const DICTIONARIES: Record<Locale, Record<string, unknown>> = {
   ru: {
@@ -49,24 +51,53 @@ const DICTIONARIES: Record<Locale, Record<string, unknown>> = {
   },
 };
 
-function syncDocumentLang(locale: Locale): Locale {
-  // После F5 layout отдаёт статический lang="ru"; синхронизируем с выбранной
-  // локалью сразу при инициализации стора, не дожидаясь клика по переключателю.
-  if (typeof document !== "undefined") document.documentElement.lang = locale;
-  return locale;
+function readPrefsLang(): Locale | null {
+  try {
+    const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    const lang = (parsed as { lang?: unknown } | null)?.lang;
+    return lang === "ru" || lang === "en" ? lang : null;
+  } catch {
+    return null;
+  }
 }
 
+function writePrefsLang(locale: Locale): void {
+  try {
+    let current: Record<string, unknown> = {};
+    const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+    if (raw) {
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          current = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // битый JSON перезапишем валидным объектом
+      }
+    }
+    // theme/fontScale/неизвестные поля сохраняются; меняется только lang.
+    localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify({ ...current, lang: locale }));
+  } catch {
+    // LocalStorage может быть заблокирован в incognito/iframe
+  }
+}
+
+/** Источник правды — `via:locale`; при его отсутствии берём `vp-user-prefs.lang`. */
 function getStoredLocale(): Locale {
   if (typeof window === "undefined") return DEFAULT_LOCALE;
   try {
     const saved = localStorage.getItem(LOCALE_STORAGE_KEY);
-    if (saved === "ru" || saved === "en") return syncDocumentLang(saved);
+    if (saved === "ru" || saved === "en") return saved;
+    const fromPrefs = readPrefsLang();
+    if (fromPrefs) return fromPrefs;
     const browserLang = navigator.language?.toLowerCase() || "";
-    if (browserLang.startsWith("en")) return syncDocumentLang("en");
+    if (browserLang.startsWith("en")) return "en";
   } catch {
     // LocalStorage может быть заблокирован в incognito/iframe
   }
-  return syncDocumentLang(DEFAULT_LOCALE);
+  return DEFAULT_LOCALE;
 }
 
 interface I18nStore {
@@ -81,8 +112,10 @@ export const useI18nStore = create<I18nStore>((set) => ({
     try {
       localStorage.setItem(LOCALE_STORAGE_KEY, locale);
     } catch {}
+    writePrefsLang(locale);
     if (typeof document !== "undefined") {
       document.documentElement.lang = locale;
+      document.documentElement.setAttribute("data-lang", locale);
     }
     set({ locale });
     if (typeof window !== "undefined") {
@@ -147,13 +180,23 @@ export function getTranslation(
  * Основной хук для компонентов React.
  */
 export function useTranslation() {
-  const locale = useI18nStore((s) => s.locale);
+  // Гидратационно-безопасно: на сервере/при гидратации отдаём статический ru,
+  // после монтирования useSyncExternalStore перечитывает localStorage и
+  // переключает на сохранённый/выбранный язык (в т.ч. без F5).
+  const locale = useSyncExternalStore(
+    useI18nStore.subscribe,
+    () => useI18nStore.getState().locale,
+    () => DEFAULT_LOCALE,
+  );
   const setLocale = useI18nStore((s) => s.setLocale);
 
   // Гидратация статической страницы возвращает <html lang="ru"> из layout,
   // поэтому синхронизируем язык документа уже после монтирования и при смене локали.
   useEffect(() => {
-    syncDocumentLang(locale);
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = locale;
+      document.documentElement.setAttribute("data-lang", locale);
+    }
   }, [locale]);
 
   const t = (

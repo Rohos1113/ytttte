@@ -14,6 +14,7 @@ import {
 } from "@/lib/control-mode";
 import { defaultPromptSlots } from "@/lib/node-prompts";
 import { getNodeSpec, resolveDisplayNodeLabel } from "@/lib/node-catalog";
+import { localizePromptTitle } from "@/lib/node-label-i18n";
 import { nodeSupportsGptText } from "@/lib/gpt-text-steps";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
@@ -106,7 +107,7 @@ export function AiControlEdgeDialog({
                 className="h-7 text-[11px]"
                 onClick={() => onOpenPrompt(targetKey, targetType)}
               >
-                {slot.title}
+                {localizePromptTitle(slot.title, locale)}
               </Button>
             ))}
             <Button

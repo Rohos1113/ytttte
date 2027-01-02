@@ -308,6 +308,13 @@ export function resolutionToProjectId(resolution: string): string {
   return resolution.trim().toLowerCase();
 }
 
-export function qualityLabel(id: string | null | undefined): string {
-  return NODE_IMAGE_QUALITY_OPTIONS.find((q) => q.id === id)?.label ?? id ?? "";
+export function qualityLabel(
+  id: string | null | undefined,
+  locale?: "ru" | "en",
+): string {
+  const found = NODE_IMAGE_QUALITY_OPTIONS.find((q) => q.id === id);
+  if (locale === "en" && found) {
+    return found.id === "low" ? "low" : found.id === "high" ? "max" : "medium";
+  }
+  return found?.label ?? id ?? "";
 }

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Bot, ChevronDown, ChevronUp } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { useTranslation } from "@/lib/i18n";
 import { isBranchingRole, roleChip } from "@/lib/gpt-operator";
 import { GptOperatorMenuPanel } from "./gpt-operator-menu";
 import { cn } from "@/lib/utils";
@@ -18,6 +19,8 @@ export function GptOperatorCardPanel({
   nodeKey: string;
   onOpenStudio?: () => void;
 }) {
+  const { locale } = useTranslation();
+  const isEn = locale === "en";
   /** По умолчанию свёрнут — карточка компактная, пульт по клику. */
   const [open, setOpen] = useState(false);
   const resolve = useQuery({
@@ -41,21 +44,32 @@ export function GptOperatorCardPanel({
         <Bot className="h-4 w-4 shrink-0 text-violet-400" />
         <span className="min-w-0 flex-1">
           <span className="block text-xs sm:text-[13px] font-bold text-zinc-100">
-            Пульт оператора
+            {isEn ? "Operator panel" : "Пульт оператора"}
           </span>
           <span className="mt-1 block text-[11px] sm:text-xs text-zinc-300 font-medium leading-normal">
-            {roleChip(data?.role)}
-            {isBranchingRole(data?.role) ? " · ок/не ок" : ""}
-            {" · "}файлов {data?.okFileCount ?? "…"}
-            {data && !data.consistent ? " · рассинхрон" : ""}
+            {roleChip(data?.role, locale)}
+            {isBranchingRole(data?.role) ? (isEn ? " · ok/not ok" : " · ок/не ок") : ""}
+            {" · "}
+            {isEn ? "files" : "файлов"} {data?.okFileCount ?? "…"}
+            {data && !data.consistent ? (isEn ? " · mismatch" : " · рассинхрон") : ""}
             {data?.branching && isBranchingRole(data.role)
-              ? ` · ветки ${data.branching.hasPass ? "ок" : "—"}/${data.branching.hasFail ? "неок" : "—"}`
+              ? isEn
+                ? ` · branches ${data.branching.hasPass ? "ok" : "—"}/${data.branching.hasFail ? "not ok" : "—"}`
+                : ` · ветки ${data.branching.hasPass ? "ок" : "—"}/${data.branching.hasFail ? "неок" : "—"}`
               : ""}
             {data?.analysis?.verdict
-              ? ` · вердикт ${data.analysis.verdict === "pass" ? "ок" : "не ок"}`
+              ? isEn
+                ? ` · verdict ${data.analysis.verdict === "pass" ? "ok" : "not ok"}`
+                : ` · вердикт ${data.analysis.verdict === "pass" ? "ок" : "не ок"}`
               : ""}
             {" · "}
-            {open ? "свернуть" : "открыть роли / файлы / выход"}
+            {open
+              ? isEn
+                ? "collapse"
+                : "свернуть"
+              : isEn
+                ? "open roles / files / output"
+                : "открыть роли / файлы / выход"}
           </span>
         </span>
         {open ? (

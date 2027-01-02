@@ -270,7 +270,17 @@ export function edgeKindLabel(kind?: string | null): string {
   return found?.short ?? "связь";
 }
 
-export function roleChip(role?: string | null): string {
+const ROLE_CHIP_EN: Record<string, string> = {
+  assist: "Participates",
+  review: "Checks",
+  transform: "Reworks",
+  extract: "Extracts data",
+  compare: "Compares",
+  gate: "Gate",
+};
+
+export function roleChip(role?: string | null, locale?: "ru" | "en"): string {
+  if (locale === "en") return ROLE_CHIP_EN[role || "assist"] ?? "Participates";
   const found = ROLE_OPTIONS.find((o) => o.value === role);
   return found?.title ?? "Участвует";
 }

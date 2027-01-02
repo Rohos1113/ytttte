@@ -1,6 +1,7 @@
 "use client";
 import type { ReactNode } from "react";
 import { PLANS, fmtRub, fmtNum, type Plan } from "@/lib/pricing";
+import { homeText } from "@/lib/home-i18n";
 
 const T = "#5fd6bf";
 const MAX = PLANS.find((p) => p.id === "conveyor")!.limits;
@@ -80,14 +81,14 @@ export function FactoryCard({ p, locale = "ru" }: { p: Plan; locale?: string }) 
       <div className="relative flex items-start justify-between gap-3">
         <div>
           <div className="text-[11px] uppercase tracking-[0.2em] text-[#5fd6bf]/70">{"▮".repeat(t.lvl)}<span className="text-white/15">{"▮".repeat(4 - t.lvl)}</span> · {tag}</div>
-          <div className="mt-1 text-2xl font-semibold text-white">{p.name}</div>
-          <div className="text-sm text-white/45">{p.note}</div>
+          <div className="mt-1 text-2xl font-semibold text-white">{homeText(locale, p.name)}</div>
+          <div className="text-sm text-white/45">{homeText(locale, p.note)}</div>
         </div>
         {flag && <span className="rounded-full px-2.5 py-0.5 text-xs text-[#062a24]" style={{ background: "linear-gradient(90deg,#5fd6bf,#2bb8a0)" }}>{isEn ? "Flagship" : "Флагман"}</span>}
       </div>
       <div className="relative mt-3 opacity-90 transition duration-500 group-hover:opacity-100"><Emblem id={p.id} size={110} /></div>
-      <div className="relative mt-2 text-3xl font-bold text-white">{fmtRub(p.price)}<span className="text-base font-normal text-white/40">{isEn ? " / month" : " / месяц"}</span></div>
-      <div className="relative text-sm text-white/55">{fmtNum(l.credits)} {isEn ? "credits" : "кредитов"} · {isEn ? l.storage.replace("ГБ", "GB").replace("ТБ", "TB") : l.storage}</div>
+      <div className="relative mt-2 text-3xl font-bold text-white">{fmtRub(p.price, locale)}<span className="text-base font-normal text-white/40">{isEn ? " / month" : " / месяц"}</span></div>
+      <div className="relative text-sm text-white/55">{fmtNum(l.credits, locale)} {isEn ? "credits" : "кредитов"} · {isEn ? l.storage.replace("ГБ", "GB").replace("ТБ", "TB") : l.storage}</div>
       <div className="relative mt-4 grid grid-cols-2 gap-x-4 gap-y-3 rounded-2xl bg-black/20 p-3 ring-1 ring-white/[0.05]">
         <div className="col-span-2 text-[11px] uppercase tracking-[0.2em] text-[#5fd6bf]/70">{isEn ? "Streams & Agents" : "Потоки и агенты"}</div>
         <Gauge k={isEn ? "LLM Streams" : "Потоки LLM"} v={l.llm} max={MAX.llm} lvl={t.lvl} />
@@ -96,10 +97,10 @@ export function FactoryCard({ p, locale = "ru" }: { p: Plan; locale?: string }) 
         <Gauge k={isEn ? "Video Streams" : "Потоки видео"} v={l.vid} max={MAX.vid} lvl={t.lvl} />
       </div>
       <ul className="relative mt-4 space-y-1.5 text-sm text-white/75">
-        {p.base && <li className="text-[#5fd6bf]/80">{isEn ? `Everything in ${p.base}, plus:` : `Всё из ${p.base}, плюс:`}</li>}
-        {p.perks?.map((x) => <li key={x} className="flex items-center gap-2"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-lg bg-[#2bb8a0]/10 ring-1 ring-[#2bb8a0]/20">{PERK_ICON(x)}</span>{x}</li>)}
+        {p.base && <li className="text-[#5fd6bf]/80">{isEn ? `Everything in ${homeText(locale, p.base)}, plus:` : `Всё из ${p.base}, плюс:`}</li>}
+        {p.perks?.map((x) => <li key={x} className="flex items-center gap-2"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-lg bg-[#2bb8a0]/10 ring-1 ring-[#2bb8a0]/20">{PERK_ICON(x)}</span>{homeText(locale, x)}</li>)}
       </ul>
-      <div className="relative mt-auto pt-6"><a href={`/register?plan=${p.id}`} className={`flex h-11 w-full items-center justify-center rounded-xl text-[15px] font-medium ring-1 transition duration-300 ${flag ? "bg-[#2bb8a0]/25 text-[#d5f8f0] ring-[#5fd6bf]/50 hover:bg-[#2bb8a0]/35" : "bg-white/[0.04] text-white/80 ring-[#2bb8a0]/25 hover:bg-[#2bb8a0]/15 hover:text-[#bff3e8]"}`}>{isEn ? `Launch ${p.name}` : `Запустить ${p.name.toLowerCase()}`}</a></div>
+      <div className="relative mt-auto pt-6"><a href={`/register?plan=${p.id}`} className={`flex h-11 w-full items-center justify-center rounded-xl text-[15px] font-medium ring-1 transition duration-300 ${flag ? "bg-[#2bb8a0]/25 text-[#d5f8f0] ring-[#5fd6bf]/50 hover:bg-[#2bb8a0]/35" : "bg-white/[0.04] text-white/80 ring-[#2bb8a0]/25 hover:bg-[#2bb8a0]/15 hover:text-[#bff3e8]"}`}>{isEn ? `Launch ${homeText(locale, p.name)}` : `Запустить ${p.name.toLowerCase()}`}</a></div>
     </div>
   );
 }

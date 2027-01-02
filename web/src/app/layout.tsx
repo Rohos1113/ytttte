@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 import { Providers } from "./providers";
 import { BrandScrub } from "@/components/brand-scrub";
+import { PageMetaSync } from "@/lib/page-meta";
 
 export const metadata: Metadata = {
   title: "VIA - видеостудия",
@@ -24,6 +25,7 @@ export default function RootLayout({
     <html lang="ru" suppressHydrationWarning className="dark">
       <body className="antialiased font-sans">
         <Providers>{children}</Providers>
+        <PageMetaSync />
         <BrandScrub />
       </body>
     </html>
